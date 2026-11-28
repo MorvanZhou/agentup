@@ -12,8 +12,6 @@ import {
   browserUseProfileDir,
   injectBrowserUseMcp,
   normalizeBrowserPath,
-  readBrowserUseSettings,
-  writeBrowserUseSettings,
   type BrowserUseLaunchHost,
 } from "../src/session/mcp/browser-platform.js";
 import { playwrightBrowsersDir, playwrightMcpLaunchPath } from "../src/session/mcp/playwright-platform.js";
@@ -35,7 +33,6 @@ it("defaults to headed chrome profile with theater init-script via bridge", () =
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "agentup-browser-"));
   const chrome = "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe";
   const host = winHost([chrome]);
-  expect(readBrowserUseSettings(root)).toEqual({ mode: "profile" });
   const upstream = browserUpstreamArgs(root, host);
   const profile = browserUseProfileDir(root, "chrome");
   expect(upstream).toEqual([
@@ -93,15 +90,25 @@ it("无 Chrome 时回落 Edge；无系统浏览器时回落钉版 chromium 并�
   );
 });
 
-it("extension mode is opt-in and still gets theater init-script", () => {
+it("ignores leftover browser-use.json extension mode and always uses profile", () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "agentup-browser-"));
-  writeBrowserUseSettings(root, { mode: "extension" });
-  const upstream = browserUpstreamArgs(root, winHost([]));
-  expect(upstream[0]).toBe("--extension");
-  expect(upstream).toContain("--init-script");
-  expect(upstream).not.toContain("--headless");
-  expect(upstream).not.toContain("-y");
-  expect(browserStdioConfig(root, winHost([])).env.AGENTUP_BROWSER_ENSURE_BROWSERS).toBeUndefined();
+  const chrome = "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe";
+  fs.mkdirSync(path.join(root, "runtime"), { recursive: true });
+  fs.writeFileSync(
+    path.join(root, "runtime", "browser-use.json"),
+    `${JSON.stringify({ mode: "extension" }, null, 2)}\n`,
+    "utf8",
+  );
+  const upstream = browserUpstreamArgs(root, winHost([chrome]));
+  expect(upstream).not.toContain("--extension");
+  expect(upstream).toEqual(
+    expect.arrayContaining([
+      "--browser",
+      "chrome",
+      "--user-data-dir",
+      browserUseProfileDir(root, "chrome"),
+    ]),
+  );
 });
 
 it("injectBrowserUseMcp forces platform entry over same-named user server", () => {

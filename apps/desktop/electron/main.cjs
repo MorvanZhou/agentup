@@ -689,6 +689,13 @@ function spawnRuntime(packagedRuntimeRoot) {
     } else {
       logInfo(`packaged npm missing at ${bundledNpmCli}（SDK 接入将回落系统 npm）`);
     }
+    // 预置 local Agent 模板（浏览器/电脑/微信助手）
+    const presetAgentsRoot = path.join(process.resourcesPath, "preset-agents");
+    if (fs.existsSync(presetAgentsRoot)) {
+      env.AGENTUP_PRESET_AGENTS_ROOT = presetAgentsRoot;
+    } else {
+      logInfo(`packaged preset-agents missing at ${presetAgentsRoot}`);
+    }
     const logDir = path.dirname(logPath());
     const stdout = fs.openSync(path.join(logDir, "runtime.log"), "a");
     const stderr = fs.openSync(path.join(logDir, "runtime.log"), "a");

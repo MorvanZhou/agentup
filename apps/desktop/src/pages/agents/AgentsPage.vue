@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { PlusIcon, SearchIcon } from "@lucide/vue";
+import { PlusIcon, RefreshCwIcon, SearchIcon } from "@lucide/vue";
 import { computed, ref } from "vue";
 import { RouterLink, useRoute, useRouter } from "vue-router";
 
@@ -7,7 +7,7 @@ import { useDesktop } from "../../app/desktop";
 import type { AgentCard } from "../../shared/model/runtime/runtime";
 import { SEARCH_QUERY_MAX } from "../../shared/model/input-limits";
 import { isGuestSession } from "../../shared/model/session/session";
-import { t } from "../../shared/model/ui/ui-locale";
+import { t, tf } from "../../shared/model/ui/ui-locale";
 import PublishedAgentCard from "./components/owned/PublishedAgentCard.vue";
 import AgentCatalogSkeleton from "./components/AgentCatalogSkeleton.vue";
 import LocalAgentCard from "./components/local/LocalAgentCard.vue";
@@ -22,7 +22,7 @@ import AssistantPage from "./AssistantPage.vue";
 
 const route = useRoute();
 const router = useRouter();
-const { session, refresh, select } = useDesktop();
+const { session, refresh, openAgentChat } = useDesktop();
 const query = ref("");
 
 const section = computed<AgentsSection>(() => {
@@ -55,18 +55,26 @@ const guestLocked = computed(
     Boolean(session.value && isGuestSession(session.value)) &&
     (section.value === "recruited" || section.value === "owned"),
 );
+/** 已招募列表里远端版本高于本机的卡 */
+const updatableRecruited = computed(() =>
+  catalog.agents.value.filter((agent) => agent.latestVersion > agent.localVersion),
+);
 
 function goMarket(): void {
   void router.push({ name: "market" });
+}
+
+function updateAllRecruited(): void {
+  void market.updateAll(updatableRecruited.value.map((agent) => agent.agentId));
 }
 
 function openOwnedEdit(agentId: string): void {
   void router.push({ name: "agents-owned-edit", params: { agentId } });
 }
 
-/** 资料弹窗 / 卡片「去对话」：选中会话后回消息页 */
+/** 资料弹窗 / 卡片「去对话」：关群表面并打开该 Agent 会话 */
 function openChat(agent: AgentCard): void {
-  select(agent);
+  openAgentChat(agent);
   void router.push({ name: "conversation" });
 }
 </script>
@@ -176,6 +184,25 @@ function openChat(agent: AgentCard): void {
           <!-- 已招募 -->
           <section v-else-if="section === 'recruited'" class="min-w-0" :aria-label="title">
             <div
+              v-if="catalog.agents.value.length && updatableRecruited.length"
+              class="mb-3 flex items-center justify-start"
+            >
+              <!-- 一键同步当前列表中全部可更新包 -->
+              <button
+                type="button"
+                class="inline-flex min-h-8 shrink-0 items-center gap-1.5 rounded-lg bg-accent px-3 text-sm font-semibold text-white transition duration-200 hover:bg-accent-deep disabled:cursor-not-allowed disabled:opacity-45"
+                :disabled="market.busyAll.value || Boolean(market.busyAgentId.value)"
+                @click="updateAllRecruited"
+              >
+                <RefreshCwIcon class="size-3.5" aria-hidden="true" />
+                {{
+                  market.busyAll.value
+                    ? t("agentsUpdatingAll")
+                    : tf("agentsUpdateAvailableCount", { n: updatableRecruited.length })
+                }}
+              </button>
+            </div>
+            <div
               v-if="catalog.agents.value.length"
               class="grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5"
             >
@@ -184,10 +211,11 @@ function openChat(agent: AgentCard): void {
                 :key="agent.agentId"
                 surface="manage"
                 :agent="agent"
-                :busy="market.busyAgentId.value === agent.agentId"
+                :busy="market.busyAgentId.value === agent.agentId || market.busyAll.value"
                 @recruit="market.recruit"
                 @open="market.openDirectory"
                 @dismiss="market.dismiss"
+                @update="market.update"
                 @chat="openChat"
               />
             </div>

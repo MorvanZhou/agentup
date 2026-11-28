@@ -52,8 +52,115 @@ async function openProfile(host: HTMLElement, name: string): Promise<HTMLElement
   return dialog!;
 }
 
+it("本机卡片管理菜单含去对话并触发 chat", async () => {
+  let chatAgent: AgentCard | undefined;
+  const host = mountView(LocalAgentCard, {
+    props: {
+      agent: agent(),
+      busy: false,
+      onChat: (next: AgentCard) => {
+        chatAgent = next;
+      },
+    },
+  });
+  clickButton(host, "管理 Weaty");
+  await nextTick();
+  const item = [...document.body.querySelectorAll('[role="menuitem"]')].find((node) =>
+    node.textContent?.includes("去对话"),
+  );
+  expect(item).toBeTruthy();
+  item?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+  // reka-ui 用 pointer / select；再试 select 事件
+  item?.dispatchEvent(new CustomEvent("select", { bubbles: true }));
+  await nextTick();
+  // 菜单项文案在，且页脚去对话仍在（旧入口）
+  expect(host.textContent).toContain("去对话");
+  clickButton(host, "去对话");
+  await nextTick();
+  expect(chatAgent?.agentId).toBe("ag_weaty");
+});
+
+it("已招募管理菜单含去对话并触发 chat", async () => {
+  let chatAgent: AgentCard | undefined;
+  const host = mountView(AgentMarketCard, {
+    props: {
+      agent: agent({ kind: "recruited", recruited: true }),
+      busy: false,
+      surface: "manage",
+      onChat: (next: AgentCard) => {
+        chatAgent = next;
+      },
+    },
+  });
+  clickButton(host, "管理 Weaty");
+  await nextTick();
+  const item = [...document.body.querySelectorAll('[role="menuitem"]')].find((node) =>
+    node.textContent?.includes("去对话"),
+  );
+  expect(item, "菜单应有去对话").toBeTruthy();
+  // 用页脚没有去对话时只能靠菜单；manage surface 无页脚 chat，点菜单项
+  (item as HTMLElement).click();
+  await nextTick();
+  expect(chatAgent?.agentId).toBe("ag_weaty");
+});
+
+it("已招募卡远端有更新时显示角标，菜单可更新并触发 update", async () => {
+  let updatedId = "";
+  const host = mountView(AgentMarketCard, {
+    props: {
+      agent: agent({
+        kind: "recruited",
+        recruited: true,
+        latestVersion: 3,
+        localVersion: 1,
+      }),
+      busy: false,
+      surface: "manage",
+      onUpdate: (agentId: string) => {
+        updatedId = agentId;
+      },
+    },
+  });
+  expect(host.textContent).toContain("有更新");
+  clickButton(host, "管理 Weaty（有可用更新）");
+  await nextTick();
+  const updateItem = [...document.body.querySelectorAll('[role="menuitem"]')].find((node) =>
+    node.textContent?.includes("更新"),
+  );
+  expect(updateItem, "菜单应有更新").toBeTruthy();
+  (updateItem as HTMLElement).click();
+  await nextTick();
+  expect(updatedId).toBe("ag_weaty");
+});
+
+it("已招募卡无远端更新时不显示更新角标与菜单项", async () => {
+  const host = mountView(AgentMarketCard, {
+    props: {
+      agent: agent({ kind: "recruited", recruited: true, latestVersion: 1, localVersion: 1 }),
+      busy: false,
+      surface: "manage",
+    },
+  });
+  expect(host.textContent).not.toContain("有更新");
+  clickButton(host, "管理 Weaty");
+  await nextTick();
+  const updateItem = [...document.body.querySelectorAll('[role="menuitem"]')].find((node) =>
+    node.textContent?.includes("更新"),
+  );
+  expect(updateItem).toBeUndefined();
+});
+
 it("点本机卡片展开资料，不含高级配置；点对话不展开", async () => {
-  const host = mountView(LocalAgentCard, { props: { agent: agent(), busy: false } });
+  let chatFromProfile: AgentCard | undefined;
+  const host = mountView(LocalAgentCard, {
+    props: {
+      agent: agent(),
+      busy: false,
+      onChat: (next: AgentCard) => {
+        chatFromProfile = next;
+      },
+    },
+  });
 
   clickButton(host, "去对话");
   await nextTick();
@@ -67,7 +174,8 @@ it("点本机卡片展开资料，不含高级配置；点对话不展开", asyn
   expect(header?.querySelector("img")?.className).toContain("size-20");
   expect(dialog.textContent).toContain("人物背景");
   expect(dialog.textContent).toContain("常年盯着天气图，说话短。");
-  expect(dialog.textContent).toContain("编辑配置");
+  expect(dialog.textContent).toContain("去对话");
+  expect(dialog.textContent).not.toContain("编辑配置");
   expect(dialog.textContent).not.toContain("它是干什么的");
   expect(dialog.textContent).not.toContain(SECRET_RULES);
   expect(dialog.textContent).not.toContain(SECRET_SKILL);
@@ -75,7 +183,15 @@ it("点本机卡片展开资料，不含高级配置；点对话不展开", asyn
   expect(dialog.textContent).not.toContain("工作规则");
   expect(dialog.textContent).not.toContain("NEVER_SHOW_MCP");
 
-  clickButton(dialog, "预览 Weaty 的头像");
+  // 资料主 CTA「去对话」应触发 chat，不再进编辑
+  chatFromProfile = undefined as AgentCard | undefined;
+  clickButton(dialog, "去对话");
+  await nextTick();
+  expect(chatFromProfile?.agentId).toBe("ag_weaty");
+  expect(document.body.querySelector('[role="dialog"][data-state="open"]')).toBeNull();
+
+  const dialogAgain = await openProfile(host, "Weaty");
+  clickButton(dialogAgain, "预览 Weaty 的头像");
   await nextTick();
   const preview = document.body.querySelector<HTMLElement>('[data-testid="image-preview"]');
   expect(preview).toBeTruthy();

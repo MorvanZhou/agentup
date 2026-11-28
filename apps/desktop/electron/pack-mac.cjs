@@ -109,6 +109,10 @@ async function main() {
   // 直接 pnpm pack:mac 时也要有 build/npm，否则 afterPack 缺钉版 npm
   const { main: prepareBundledNpm } = require("./prepare-bundled-npm.cjs");
   await prepareBundledNpm();
+  // extraResources 需要 build/preset-agents；afterPack 还会再写一份进 Resources
+  const { preparePresetAgents } = require("./prepare-preset-agents.cjs");
+  preparePresetAgents();
+  console.log("→ preset-agents 已写入 build/preset-agents");
 
   const env = unsetProxies({ ...process.env });
   const cli = require.resolve("electron-builder/cli.js");

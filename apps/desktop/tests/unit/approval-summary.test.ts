@@ -20,6 +20,17 @@ describe("shortenDisplayTarget", () => {
 });
 
 describe("summarizeApproval", () => {
+  it("Computer Use Raise 展示接管文案", () => {
+    const summary = summarizeApproval({
+      id: "cu-takeover",
+      toolCallId: "t1",
+      toolName: "mcp__computer__perform_secondary_action",
+      args: { app: "WeChat", action: "Raise", element_index: 2 },
+    });
+    expect(summary.title).toBe("要短暂接管桌面");
+    expect(summary.target).toBe("短时前台接管");
+  });
+
   it("把命令审批整理成简短文案，并提供三级允许范围", () => {
     const summary = summarizeApproval({
       id: "a1",
@@ -195,7 +206,7 @@ describe("summarizeApproval", () => {
         toolName,
         args: { url: "https://example.com" },
       });
-      expect(summary.title).toBe("要使用 Browser Use");
+      expect(summary.title).toBe("要使用 控制浏览器");
       expect(summary.target).toBe("https://example.com");
       expect(summary.description).toContain("不再按单个工具");
       expect(summary.scopes.map((item) => item.scope)).toEqual([
@@ -214,7 +225,7 @@ describe("summarizeApproval", () => {
       args: { app: "Calculator", element_index: 1 },
     });
     expect(summary.title).toBe("要使用 Computer Use");
-    expect(summary.target).toBe("本机桌面控制");
+    expect(summary.target).toBe("本机桌面控制（后台）");
     expect(summary.description).toContain("本机桌面");
     expect(summary.scopes.map((item) => item.scope)).toEqual([
       "once",

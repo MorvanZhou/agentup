@@ -95,6 +95,10 @@ export function readAgent(item: unknown): AgentCard {
     typeof agent.published_agent_id === "string" && agent.published_agent_id.trim()
       ? agent.published_agent_id.trim()
       : undefined;
+  const presetKey =
+    typeof agent.preset_key === "string" && agent.preset_key.trim()
+      ? agent.preset_key.trim()
+      : undefined;
   return {
     kind,
     agentId: agent.agent_id,
@@ -115,6 +119,7 @@ export function readAgent(item: unknown): AgentCard {
     ...(skills ? { skills } : {}),
     ...(mcpServers ? { mcpServers } : {}),
     ...(publishedAgentId ? { publishedAgentId } : {}),
+    ...(presetKey ? { presetKey } : {}),
   };
 }
 

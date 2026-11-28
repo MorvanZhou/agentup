@@ -71,7 +71,7 @@ export async function pushGroupDelete(
 
 /**
  * 双向 reconcile（会话不上云）：
- * - 云端有、本机无 → pull 建空群壳
+ * - 云端有、本机无 → pull（调用方应先 sync 成员再 ensureFromCloud）
  * - 本机有、云端无 → 补传元数据
  * - 同 id 本机已有 → 不覆盖（本机优先）
  * 游客 401 / 列云失败不挡列表。

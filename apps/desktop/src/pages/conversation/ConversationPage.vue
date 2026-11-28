@@ -267,10 +267,9 @@ watch(
       kind === "personal" || kind === "local" || recruited === true;
     if (!token || !userId || !agentId || !usable) return;
     chat.watchDelegations(agentId, token, userId);
-    void chat.load(agentId, token, userId).then(() => {
-      if (chat.isLoaded(agentId, userId)) {
-        visitedAgentIds.value = rememberVisited(visitedAgentIds.value, agentId);
-      }
+    // 无论历史是否读成功都挂线程：失败时 toast，勿留空白主区（去对话后像没打开）。
+    void chat.load(agentId, token, userId).finally(() => {
+      visitedAgentIds.value = rememberVisited(visitedAgentIds.value, agentId);
     });
   },
   { immediate: true },

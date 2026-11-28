@@ -1,5 +1,4 @@
 import fs from "node:fs";
-import path from "node:path";
 
 import type { McpServerEntry } from "@earendil-works/pi-coding-agent";
 
@@ -30,74 +29,26 @@ export {
 export const BROWSER_MCP_NAME = "browser";
 
 /**
- * 登录态接入。
- * 默认 profile：有窗系统 Chrome / Edge（按探测）或钉版 Chromium + 专用 user-data-dir。
- * extension：可选，挂日常 Chrome/Edge（须手动装 Playwright MCP Bridge）。
- */
-export type BrowserUseMode = "extension" | "profile";
-
-/** 默认专用 profile：免装扩展、有窗可见、登录态养在 AgentUp 目录。 */
-const DEFAULT_MODE: BrowserUseMode = "profile";
-
-export type BrowserUseSettings = {
-  mode: BrowserUseMode;
-};
-
-export function browserUseSettingsPath(userDataRoot: string): string {
-  return path.join(userDataRoot, "runtime", "browser-use.json");
-}
-
-export function readBrowserUseSettings(userDataRoot: string): BrowserUseSettings {
-  const file = browserUseSettingsPath(userDataRoot);
-  if (!fs.existsSync(file)) return { mode: DEFAULT_MODE };
-  try {
-    const parsed = JSON.parse(fs.readFileSync(file, "utf8")) as { mode?: unknown };
-    return { mode: normalizeBrowserUseMode(parsed.mode) };
-  } catch {
-    return { mode: DEFAULT_MODE };
-  }
-}
-
-export function writeBrowserUseSettings(
-  userDataRoot: string,
-  input: { mode: unknown },
-): BrowserUseSettings {
-  const settings: BrowserUseSettings = { mode: normalizeBrowserUseMode(input.mode) };
-  const file = browserUseSettingsPath(userDataRoot);
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  fs.writeFileSync(file, `${JSON.stringify(settings, null, 2)}\n`, "utf8");
-  return settings;
-}
-
-export function normalizeBrowserUseMode(value: unknown): BrowserUseMode {
-  return value === "extension" ? "extension" : DEFAULT_MODE;
-}
-
-/**
  * 上游 @playwright/mcp 参数（含剧场 init-script）。
+ * 仅专用 profile：有窗系统 Chrome / Edge（按探测）或钉版 Chromium + 专用 user-data-dir。
  * 不含 npx 的 `-y` / 包名：由 playwright-mcp-launch + 本地 cli.js 承接。
+ * 不做 extension / CDP 挂日常主 Chrome。
  */
 export function browserUpstreamArgs(
   userDataRoot: string,
   host?: BrowserUseLaunchHost,
 ): string[] {
-  const mode = readBrowserUseSettings(userDataRoot).mode;
   const theater = ensureBrowserTheaterAssets(userDataRoot);
-  const initArgs = ["--init-script", theater.initScript];
-  if (mode === "extension") {
-    return ["--extension", ...initArgs];
-  }
   const launch = resolveBrowserUseLaunch(userDataRoot, host);
   fs.mkdirSync(launch.profileDir, { recursive: true });
-  return [...launch.mcpArgs, ...initArgs];
+  return [...launch.mcpArgs, "--init-script", theater.initScript];
 }
 
-/** 解析当前 profile 模式选用的引擎（extension 模式不走探测）。 */
+/** 解析当前选用的有窗引擎与 profile。 */
 export function resolveBrowserUseProfileLaunch(
   userDataRoot: string,
   host?: BrowserUseLaunchHost,
-): BrowserUseLaunch | null {
-  if (readBrowserUseSettings(userDataRoot).mode === "extension") return null;
+): BrowserUseLaunch {
   return resolveBrowserUseLaunch(userDataRoot, host);
 }
 
@@ -130,7 +81,7 @@ export function browserStdioConfig(
     AGENTUP_BROWSER_UPSTREAM_ARGS_JSON: JSON.stringify(upstreamArgs),
   };
   // 钉版 Chromium：与 headless playwright 共用 browsers 目录
-  if (launch?.needsBundledChromium) {
+  if (launch.needsBundledChromium) {
     env.PLAYWRIGHT_BROWSERS_PATH = playwrightBrowsersDir(userDataRoot);
     env.AGENTUP_BROWSER_ENSURE_BROWSERS = "1";
   }
@@ -173,7 +124,7 @@ export function injectBrowserUseMcp<T extends { servers: McpServerEntry[] }>(
   // 与 playwright 共用本地包；预热安装，bridge 重拉上游时 launch 仍会 ensure
   void ensurePlaywrightMcpInstalled(userDataRoot).catch(() => undefined);
   const launch = resolveBrowserUseProfileLaunch(userDataRoot, host);
-  if (launch?.needsBundledChromium) {
+  if (launch.needsBundledChromium) {
     void ensurePlaywrightBrowsers(userDataRoot).catch(() => undefined);
   }
   return { ...config, servers };

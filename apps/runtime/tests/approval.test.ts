@@ -256,6 +256,62 @@ it("session-scoped Computer Use allow covers all computer tools", async () => {
   expect(broker.allowsTool("patient", "agent", "mcp__computer__apps")).toBe(true);
 });
 
+it("Raise / global 另需 computer-use-takeover，同意后写接管旗标", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "agentup-cu-takeover-"));
+  try {
+    const broker = new ApprovalBroker(root);
+    const handler = await bindToolHandler(broker);
+    const seen = vi.fn();
+    broker.subscribe((request) => {
+      seen(request);
+      broker.decide(request.id, true, "session");
+    });
+
+    // 先放行普通 Computer Use
+    await expect(
+      handler(
+        {
+          type: "tool_call",
+          toolCallId: "cu-base",
+          toolName: "mcp__computer__click",
+          input: { app: "Notes", element_index: 1 },
+        },
+        { signal: undefined },
+      ),
+    ).resolves.toBeUndefined();
+    expect(seen).toHaveBeenCalledWith(
+      expect.objectContaining({ allowKey: "capability:computer-use" }),
+    );
+
+    // Raise 另弹接管
+    seen.mockClear();
+    await expect(
+      handler(
+        {
+          type: "tool_call",
+          toolCallId: "cu-raise",
+          toolName: "mcp__computer__perform_secondary_action",
+          input: { app: "WeChat", action: "Raise", element_index: 2 },
+        },
+        { signal: undefined },
+      ),
+    ).resolves.toBeUndefined();
+    expect(seen).toHaveBeenCalledWith(
+      expect.objectContaining({ allowKey: "capability:computer-use-takeover" }),
+    );
+    expect(
+      broker.allowsTool("patient", "agent", "mcp__computer__perform_secondary_action", {
+        action: "Raise",
+      }),
+    ).toBe(true);
+    expect(
+      fs.readFileSync(path.join(root, "runtime", "computer-use.takeover"), "utf8").trim(),
+    ).toBe("1");
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
 it("lets write, edit, web_fetch, todo, and get_local_time run without approval", async () => {
   const broker = new ApprovalBroker();
   const handler = await bindToolHandler(broker);

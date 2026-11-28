@@ -155,14 +155,24 @@ export function summarizeApproval(approval: AgentUpApprovalData): ApprovalSummar
     };
   }
 
-  // 平台大功能：Browser Use / Computer Use —— 一次授权覆盖该能力下全部 MCP 工具
-  const capability = platformCapabilityOf(toolName);
+  // 平台大功能：Browser Use / Computer Use / 接管 —— 从 tool+args 推断（与 runtime 对齐）
+  const capability = platformCapabilityOf(toolName, args);
   if (capability === "browser-use") {
     return {
       kind: "tool",
       title: t("approvalBrowserUseTitle"),
       description: t("approvalBrowserUseDesc"),
       target: target || t("approvalBrowserUseTarget"),
+      command: false,
+      scopes: commandScopes(),
+    };
+  }
+  if (capability === "computer-use-takeover") {
+    return {
+      kind: "tool",
+      title: t("approvalComputerTakeoverTitle"),
+      description: t("approvalComputerTakeoverDesc"),
+      target: target || t("approvalComputerTakeoverTarget"),
       command: false,
       scopes: commandScopes(),
     };
@@ -242,13 +252,24 @@ function isMcpApprovalTool(toolName: string): boolean {
 /** 与 runtime `capabilityAllowKey` 对齐：按大功能展示，不暴露 MCP server 名。 */
 function platformCapabilityOf(
   toolName: string,
-): "browser-use" | "computer-use" | undefined {
+  args?: Record<string, unknown>,
+): "browser-use" | "computer-use" | "computer-use-takeover" | undefined {
   if (
     toolName.startsWith("mcp__browser__") ||
     toolName.startsWith("mcp__playwright__")
   ) {
     return "browser-use";
   }
-  if (toolName.startsWith("mcp__computer__")) return "computer-use";
+  if (toolName.startsWith("mcp__computer__")) {
+    // Raise / global → 接管（与 runtime needsComputerTakeover 对齐）
+    const leaf = toolName.slice("mcp__computer__".length);
+    if (leaf === "perform_secondary_action") {
+      const action = String(args?.action ?? args?.secondary_action ?? "").toLowerCase();
+      if (action === "raise") return "computer-use-takeover";
+    }
+    const method = String(args?.click_method ?? args?.method ?? "").toLowerCase();
+    if (method === "global") return "computer-use-takeover";
+    return "computer-use";
+  }
   return undefined;
 }

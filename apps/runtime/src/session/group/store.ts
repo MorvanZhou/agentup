@@ -67,7 +67,7 @@ export class GroupStore {
   }
 
   /**
-   * 云端恢复：用既有 group_id 建空群壳。
+   * 云端恢复：用既有 group_id 建群壳（成员名片由调用方 resolve；运行包须事先 sync）。
    * 本机已有同 id → 不覆盖（本机 title/members/会话优先）。
    */
   createWithId(input: {

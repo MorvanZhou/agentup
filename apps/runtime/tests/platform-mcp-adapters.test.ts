@@ -197,8 +197,15 @@ it("platformMcpServersOf 含 playwright + browser + computer，且是 Host 唯�
     command: process.execPath,
   });
   const computerArgs = servers[COMPUTER_MCP_NAME]?.args ?? [];
-  expect(computerArgs[0]).toMatch(/computer-mcp-launch\.js$/);
-  expect(computerArgs[1]).toBe("/tmp/agentup-user");
+  expect(computerArgs[0]).toMatch(/computer-theater[/\\]mcp-bridge\.mjs$/);
+  expect(servers[COMPUTER_MCP_NAME]?.env?.AGENTUP_COMPUTER_USER_DATA_ROOT).toBe(
+    "/tmp/agentup-user",
+  );
+  const computerUpstream = JSON.parse(
+    servers[COMPUTER_MCP_NAME]?.env?.AGENTUP_COMPUTER_UPSTREAM_ARGS_JSON || "[]",
+  );
+  expect(computerUpstream[0]).toMatch(/computer-mcp-launch\.js$/);
+  expect(computerUpstream[1]).toBe("/tmp/agentup-user");
   expect(computerArgs.join(" ")).not.toContain("npx");
   expect(COMPUTER_MCP_PACKAGE).toMatch(/^open-computer-use@/);
 });

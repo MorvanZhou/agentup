@@ -8,10 +8,12 @@ export const AGENTUP_MCP_NAME = "agentup";
 /**
  * 平台大功能授权键（session/agent 落盘）：不按 MCP server / 单工具拆审。
  * - Browser Use：`playwright`（headless）+ `browser`（有窗）共用一把钥匙
- * - Computer Use：`computer` 整套桌面控制
+ * - Computer Use：`computer` 整套桌面控制（默认不打断）
+ * - Computer Use 接管：短时 Raise / global；与上一把钥匙分离
  */
 export const CAPABILITY_BROWSER_USE = "capability:browser-use";
 export const CAPABILITY_COMPUTER_USE = "capability:computer-use";
+export const CAPABILITY_COMPUTER_USE_TAKEOVER = "capability:computer-use-takeover";
 
 /** 命令类工具：与 bash 同属命令审批（once / session / agent）。 */
 export function isCommandTool(toolName: string): boolean {
@@ -59,16 +61,45 @@ export function mcpServerAllowKey(toolName: string): string | undefined {
 }
 
 /**
+ * 是否需要「接管模式」：Raise 或 click_method=global。
+ * 默认 Computer Use 不抢前台/真鼠标；这两类动作另开 HITL。
+ */
+export function needsComputerTakeover(
+  toolName: string,
+  args: Record<string, unknown> = {},
+): boolean {
+  if (mcpServerName(toolName) !== COMPUTER_MCP_NAME) return false;
+  const leaf = toolName.includes("__")
+    ? toolName.slice(toolName.lastIndexOf("__") + 2)
+    : toolName;
+  if (leaf === "perform_secondary_action") {
+    const action = String(args.action ?? args.secondary_action ?? "").toLowerCase();
+    return action === "raise";
+  }
+  const method = String(args.click_method ?? args.method ?? "").toLowerCase();
+  return method === "global";
+}
+
+/**
  * 平台 Browser Use / Computer Use → 大功能授权键。
  * 第三方 MCP 与宿主 `agentup` 不走此键。
+ * 传入 args 且动作为 Raise/global 时，返回接管键（须在已有 computer-use 之外再审一次）。
  */
-export function capabilityAllowKey(toolName: string): string | undefined {
+export function capabilityAllowKey(
+  toolName: string,
+  args?: Record<string, unknown>,
+): string | undefined {
   const name = mcpServerName(toolName);
   if (!name) return undefined;
   if (name === BROWSER_MCP_NAME || name === PLAYWRIGHT_MCP_NAME) {
     return CAPABILITY_BROWSER_USE;
   }
-  if (name === COMPUTER_MCP_NAME) return CAPABILITY_COMPUTER_USE;
+  if (name === COMPUTER_MCP_NAME) {
+    if (args && needsComputerTakeover(toolName, args)) {
+      return CAPABILITY_COMPUTER_USE_TAKEOVER;
+    }
+    return CAPABILITY_COMPUTER_USE;
+  }
   return undefined;
 }
 

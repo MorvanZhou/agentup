@@ -15,7 +15,7 @@ export function useLocalAgents(
   api = new DesktopApi(),
 ) {
   const router = useRouter();
-  const { select, refresh } = useDesktop();
+  const { openAgentChat, refresh } = useDesktop();
   const busyAgentId = ref("");
   const creating = ref(false);
   const saving = ref(false);
@@ -88,7 +88,7 @@ export function useLocalAgents(
   }
 
   function openChat(agent: AgentCard): void {
-    select(agent);
+    openAgentChat(agent);
     void router.push({ name: "conversation" });
   }
 

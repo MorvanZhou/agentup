@@ -3,6 +3,8 @@ import {
   CopyIcon,
   EllipsisIcon,
   FolderOpenIcon,
+  MessageSquareIcon,
+  RefreshCwIcon,
   UserMinusIcon,
   UserPlusIcon,
   UsersIcon,
@@ -31,6 +33,7 @@ const emit = defineEmits<{
   open: [agentId: string];
   dismiss: [agentId: string];
   chat: [agent: AgentCard];
+  update: [agentId: string];
 }>();
 
 const confirmDismiss = ref(false);
@@ -41,27 +44,62 @@ const showMarketMenu = computed(() => props.surface === "market");
 const showRecruit = computed(() => props.surface === "market" && !props.agent.recruited);
 const showRecruited = computed(() => props.surface === "market" && props.agent.recruited);
 const showFooterStats = computed(() => props.surface !== "roster");
+/** 市场包远端版本高于本机已同步版本 */
+const hasUpdate = computed(
+  () => props.agent.recruited && props.agent.latestVersion > props.agent.localVersion,
+);
+const showUpdateBadge = computed(() => props.surface === "manage" && hasUpdate.value);
+const manageMenuAria = computed(() =>
+  hasUpdate.value
+    ? tf("agentsManageUpdateAria", { name: props.agent.name })
+    : tf("agentsManageAria", { name: props.agent.name }),
+);
 const profileScene = computed(() => {
   // 团队花名册只读看资料，不提供单招 CTA
   if (props.surface === "roster") return "readonly";
   return props.surface === "manage" || props.agent.recruited ? "recruited" : "market";
 });
 
-const manageMenuItems = computed((): AppDropdownItem[] => [
-  { id: "open", label: t("agentsOpenDir"), icon: FolderOpenIcon, disabled: props.busy },
-  { id: "copy-id", label: t("agentsCopyId"), icon: CopyIcon },
-  {
+// 已招募管理菜单：有远端更新时插入更新项（红点），解雇仍置底
+const manageMenuItems = computed((): AppDropdownItem[] => {
+  const items: AppDropdownItem[] = [
+    { id: "chat", label: t("agentsLocalChat"), icon: MessageSquareIcon, disabled: props.busy },
+    { id: "open", label: t("agentsOpenDir"), icon: FolderOpenIcon, disabled: props.busy },
+    { id: "copy-id", label: t("agentsCopyId"), icon: CopyIcon },
+  ];
+  if (hasUpdate.value) {
+    items.push({
+      id: "update",
+      label: props.busy ? t("sidePreparing") : t("sideUpdate"),
+      icon: RefreshCwIcon,
+      disabled: props.busy,
+      dot: !props.busy,
+    });
+  }
+  items.push({
     id: "dismiss",
     label: props.busy ? t("threadDismissing") : t("threadDismiss"),
     icon: UserMinusIcon,
     disabled: props.busy,
     danger: true,
-  },
-]);
+  });
+  return items;
+});
 
-const marketMenuItems = computed((): AppDropdownItem[] => [
-  { id: "copy-id", label: t("agentsCopyId"), icon: CopyIcon },
-]);
+/** 市场卡：已招募也可从菜单进对话；未招募仅复制 ID */
+const marketMenuItems = computed((): AppDropdownItem[] => {
+  const items: AppDropdownItem[] = [];
+  if (props.agent.recruited) {
+    items.push({
+      id: "chat",
+      label: t("agentsLocalChat"),
+      icon: MessageSquareIcon,
+      disabled: props.busy,
+    });
+  }
+  items.push({ id: "copy-id", label: t("agentsCopyId"), icon: CopyIcon });
+  return items;
+});
 
 async function copyAgentId(): Promise<void> {
   try {
@@ -73,12 +111,20 @@ async function copyAgentId(): Promise<void> {
 }
 
 function onSelect(id: string): void {
+  if (id === "chat") {
+    emit("chat", props.agent);
+    return;
+  }
   if (id === "copy-id") {
     void copyAgentId();
     return;
   }
   if (id === "open") {
     emit("open", props.agent.agentId);
+    return;
+  }
+  if (id === "update") {
+    emit("update", props.agent.agentId);
     return;
   }
   if (id === "dismiss") confirmDismiss.value = true;
@@ -96,12 +142,21 @@ function confirmDismissAction(): void {
     :title-id="`agent-card-${agent.agentId}`"
     @view-profile="profileOpen = true"
   >
-    <template v-if="showRecruited" #badge>
+    <template v-if="showRecruited || showUpdateBadge" #badge>
+      <!-- 市场已招角标；管理页用「有更新」标远端包落后 -->
       <span
+        v-if="showRecruited"
         class="inline-flex shrink-0 items-center rounded-md bg-success-soft px-1.5 py-0.5 text-[10px] font-semibold leading-none text-success-foreground"
         :aria-label="t('agentsRecruited')"
       >
         {{ t("agentsRecruited") }}
+      </span>
+      <span
+        v-else-if="showUpdateBadge"
+        class="inline-flex shrink-0 items-center rounded-md bg-warning-soft px-1.5 py-0.5 text-[10px] font-semibold leading-none text-warning-foreground"
+        :aria-label="t('agentsUpdateAvailable')"
+      >
+        {{ t("agentsUpdateAvailable") }}
       </span>
     </template>
     <template v-if="showManageMenu || showMarketMenu" #trailing>
@@ -113,10 +168,16 @@ function confirmDismissAction(): void {
           <button
             type="button"
             :disabled="busy"
-            class="grid size-7 shrink-0 cursor-pointer place-items-center rounded-md border-0 bg-transparent text-muted-foreground outline-none transition duration-200 hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-accent/40 disabled:cursor-not-allowed disabled:opacity-45"
-            :aria-label="tf(showManageMenu ? 'agentsManageAria' : 'agentsMoreAria', { name: agent.name })"
+            class="relative grid size-7 shrink-0 cursor-pointer place-items-center rounded-md border-0 bg-transparent text-muted-foreground outline-none transition duration-200 hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-accent/40 disabled:cursor-not-allowed disabled:opacity-45"
+            :aria-label="showManageMenu ? manageMenuAria : tf('agentsMoreAria', { name: agent.name })"
           >
             <EllipsisIcon class="size-3.5" aria-hidden="true" />
+            <!-- 有包更新时管理菜单红点，对齐会话顶栏 -->
+            <span
+              v-if="showUpdateBadge && !busy"
+              class="absolute top-0.5 right-0.5 size-1.5 rounded-full bg-destructive"
+              aria-hidden="true"
+            />
           </button>
         </template>
       </AppDropdownMenu>

@@ -484,6 +484,14 @@ export class DelegationService {
     );
   }
 
+  /**
+   * 有绑定令牌则 sync，否则回落本机投影（群执掌 / 委托共用）。
+   * 群消息路由会 bindAuth，便于跨设备缺包时在开聊路径补拉。
+   */
+  async openSyncedVisit(userId: string, agentId: string): Promise<Visit> {
+    return this.syncVisit(userId, agentId);
+  }
+
   private async syncVisit(userId: string, agentId: string): Promise<Visit> {
     return syncDelegationVisit({
       userDataRoot: this.options.userDataRoot,

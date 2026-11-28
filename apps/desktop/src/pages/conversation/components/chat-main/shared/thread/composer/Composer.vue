@@ -534,8 +534,14 @@ async function interruptAndSend(): Promise<void> {
   }
   // API / Pi 原生：先试 Pi 原生 steer——插到当前工具批次之后，保留已做的工作（§12.8）。
   // 插不上（会话其实没在跑）才退回「停止 + 重发」。
+  // 成功后乐观插入用户气泡（startRun:false，不另起一轮）；收口由 AgentThread 重拉权威历史归位。
   // 闪缩高亮只做群聊中途插入（GroupThread）；单聊 steer 不闪，避免每条新消息都晃眼。
   if (await actions?.value.steerTurn?.(text)) {
+    aui.thread.append({
+      role: "user",
+      content: [{ type: "text", text }],
+      startRun: false,
+    });
     aui.composer.setText("");
     return;
   }

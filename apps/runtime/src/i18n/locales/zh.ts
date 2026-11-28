@@ -82,6 +82,19 @@ export const zh: Record<string, string> = {
   "pa.defaultRole": "我的助理",
   "pa.defaultBackground": "优先理解用户目标，使用用户为你配置的 Skills、MCP 与工作规则完成任务。",
 
+  "preset.browser-assistant.name": "浏览器操作助手",
+  "preset.browser-assistant.role": "网页操作",
+  "preset.browser-assistant.background":
+    "帮助用户在网页上导航、点击、填写与核对页面；外站登录态优先有窗 Browser Use。",
+  "preset.computer-assistant.name": "电脑操作助手",
+  "preset.computer-assistant.role": "桌面操作",
+  "preset.computer-assistant.background":
+    "帮助用户操作本机原生桌面 App（Finder、系统设置、各类桌面端 App 等）。",
+  "preset.wechat-assistant.name": "微信操作助手",
+  "preset.wechat-assistant.role": "微信桌面",
+  "preset.wechat-assistant.background":
+    "只操作本机个人微信桌面端：搜人、发消息、看未读、在会话或聊天记录里找内容。",
+
   "pa.err.nameLength": "助理名称须为 1–80 个字符",
   "pa.err.roleLength": "岗位须为 1–40 个字符",
   "pa.err.backgroundLength": "人物背景须为 1–300 个字符",

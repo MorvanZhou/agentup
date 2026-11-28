@@ -659,6 +659,21 @@ export function useDesktopApp(api = new DesktopApi()) {
     void clearUnread(agent.agentId);
   }
 
+  /**
+   * 从 Agents / 市场等页「去对话」：先选中，再丢 pendingNotice，
+   * 会话页用 selectAgent 关群表面后打开该 Agent（KeepAlive 下否则可能仍停在群主区）。
+   */
+  function openAgentChat(agent: AgentCard): void {
+    const usable =
+      agent.kind === "local" || agent.kind === "personal" || agent.recruited === true;
+    // 目录刚刷出、侧栏尚未 refresh 时补进 agents，否则 selected 找不到人。
+    if (usable && !agents.value.some((item) => item.agentId === agent.agentId)) {
+      agents.value = [...agents.value, agent];
+    }
+    select(agent);
+    pendingNotice.value = { kind: "agent", id: agent.agentId };
+  }
+
   async function start(agent: AgentCard): Promise<void> {
     if (!session.value) return;
     select(agent);
@@ -865,14 +880,30 @@ export function useDesktopApp(api = new DesktopApi()) {
     );
   }
 
-  /** 解除招募并永久删除本机对话记录与工作产物。 */
+  /**
+   * 顶栏「解雇」：
+   * - local → DELETE /agents/local/:id（游客可用）
+   * - recruited → 解除招募（须登录）
+   */
   async function dismiss(agentId: string): Promise<void> {
-    if (!session.value || busyAgent.value || isGuestSession(session.value)) return;
+    if (!session.value || busyAgent.value) return;
     if (agentId === PERSONAL_ASSISTANT_ID) return;
+    const card =
+      agents.value.find((agent) => agent.agentId === agentId) ??
+      conversations.value.find((agent) => agent.agentId === agentId);
+    const local = card?.kind === "local";
+    // 市场解雇仍须账号；本机 Agent 游客也可删
+    if (!local && isGuestSession(session.value)) return;
     busyAgent.value = agentId;
     try {
-      await api.dismiss(session.value.token, agentId, session.value.userId);
+      if (local) {
+        await api.deleteLocalAgent(session.value.token, session.value.userId, agentId);
+      } else {
+        await api.dismiss(session.value.token, agentId, session.value.userId);
+      }
       await refresh();
+    } catch (caught) {
+      showToast(messageOf(caught), "error");
     } finally {
       busyAgent.value = "";
     }
@@ -1007,6 +1038,7 @@ export function useDesktopApp(api = new DesktopApi()) {
     cancelBrowserLogin,
     refresh,
     select,
+    openAgentChat,
     start,
     recordTurnEnd,
     announceReply,

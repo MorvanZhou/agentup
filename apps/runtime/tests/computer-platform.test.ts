@@ -8,6 +8,7 @@ import {
   COMPUTER_MCP_NAME,
   COMPUTER_MCP_PACKAGE,
   COMPUTER_MCP_VERSION,
+  COMPUTER_VIRTUAL_DISPLAY_ENV,
   computerCliPath,
   computerInstallDir,
   computerMcpEntry,
@@ -20,6 +21,7 @@ import {
   isComputerUseInstalled,
   resetComputerUseInstallForTests,
 } from "../src/session/mcp/computer-platform.js";
+import { ensureComputerTheaterAssets } from "../src/session/mcp/computer-theater/ensure-assets.js";
 
 afterEach(() => {
   resetComputerUseInstallForTests();
@@ -44,15 +46,25 @@ it("computer 安装目录在 userData/runtime/open-computer-use，不走系统 n
   expect(COMPUTER_MCP_PACKAGE).toBe(`open-computer-use@${COMPUTER_MCP_VERSION}`);
 });
 
-it("computer stdio 经启动器 + userDataRoot，不用 npx", () => {
-  const root = "/tmp/agentup-user";
-  const stdio = computerStdioConfig(root);
-  expect(stdio.exposure).toBe("deferred");
-  expect(stdio.command).toBe(process.execPath);
-  expect(stdio.args).toEqual([computerMcpLaunchPath(), root]);
-  expect(stdio.args[0]).toMatch(/computer-mcp-launch\.js$/);
-  expect(stdio.args.join(" ")).not.toContain("npx");
-  expect(stdio.env).toEqual({});
+it("computer stdio 经 theater bridge，上游仍是 launch + userDataRoot，不用 npx", () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "agentup-computer-stdio-"));
+  try {
+    const stdio = computerStdioConfig(root);
+    expect(stdio.exposure).toBe("deferred");
+    expect(stdio.command).toBe(process.execPath);
+    expect(stdio.args).toHaveLength(1);
+    expect(stdio.args[0]).toMatch(/computer-theater[/\\]mcp-bridge\.mjs$/);
+    expect(stdio.args.join(" ")).not.toContain("npx");
+    expect(stdio.env.AGENTUP_COMPUTER_USER_DATA_ROOT).toBe(root);
+    expect(stdio.env.AGENTUP_COMPUTER_UPSTREAM_COMMAND).toBe(process.execPath);
+    const upstreamArgs = JSON.parse(stdio.env.AGENTUP_COMPUTER_UPSTREAM_ARGS_JSON || "[]");
+    expect(upstreamArgs).toEqual([computerMcpLaunchPath(), root]);
+    // 开虚拟屏能力：MCP 才暴露 window_placement（微信等自绘后台可点）
+    expect(stdio.env[COMPUTER_VIRTUAL_DISPLAY_ENV]).toBe("true");
+    expect(ensureComputerTheaterAssets(root).bridge).toBe(stdio.args[0]);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
 });
 
 it("Windows 原生 exe 路径对齐上游包布局（launch 直 spawn，避开 windowsHide:false）", () => {
@@ -88,32 +100,37 @@ it("computer-mcp-launch 源码直 spawn 原生 exe 且 windowsHide", () => {
 });
 
 it("injectComputerUseMcp 强制平台条目覆盖同名用户 server", () => {
-  const next = injectComputerUseMcp(
-    {
-      servers: [
-        {
-          name: COMPUTER_MCP_NAME,
-          source: "user",
-          scope: "global" as const,
-          config: { command: "echo", args: [], exposure: "direct" as const },
-        },
-      ],
-      errors: [],
-    },
-    "/tmp/agentup-user",
-  );
-  expect(next.servers).toHaveLength(1);
-  expect(next.servers[0]?.name).toBe(COMPUTER_MCP_NAME);
-  expect(next.servers[0]?.source).toBe("agentup:platform");
-  expect(next.servers[0]?.config).toMatchObject({
-    exposure: "deferred",
-    command: process.execPath,
-  });
-  const args = next.servers[0]?.config && "args" in next.servers[0].config
-    ? next.servers[0].config.args
-    : undefined;
-  expect(args).toEqual([computerMcpLaunchPath(), "/tmp/agentup-user"]);
-  expect(computerMcpEntry("/tmp/agentup-user").name).toBe(COMPUTER_MCP_NAME);
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "agentup-computer-inject-"));
+  try {
+    const next = injectComputerUseMcp(
+      {
+        servers: [
+          {
+            name: COMPUTER_MCP_NAME,
+            source: "user",
+            scope: "global" as const,
+            config: { command: "echo", args: [], exposure: "direct" as const },
+          },
+        ],
+        errors: [],
+      },
+      root,
+    );
+    expect(next.servers).toHaveLength(1);
+    expect(next.servers[0]?.name).toBe(COMPUTER_MCP_NAME);
+    expect(next.servers[0]?.source).toBe("agentup:platform");
+    expect(next.servers[0]?.config).toMatchObject({
+      exposure: "deferred",
+      command: process.execPath,
+    });
+    const args = next.servers[0]?.config && "args" in next.servers[0].config
+      ? next.servers[0].config.args
+      : undefined;
+    expect(args?.[0]).toMatch(/computer-theater[/\\]mcp-bridge\.mjs$/);
+    expect(computerMcpEntry(root).name).toBe(COMPUTER_MCP_NAME);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
 });
 
 it("ensureComputerUseInstalled 把钉版装进 runtime 并写 ready 标记", async () => {

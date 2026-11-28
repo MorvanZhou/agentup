@@ -28,7 +28,9 @@ const emit = defineEmits<{
 const confirmDelete = ref(false);
 const profileOpen = ref(false);
 
+// 管理菜单：去对话与页脚入口同效，方便只点 ⋯ 时也能进会话
 const menuItems = computed((): AppDropdownItem[] => [
+  { id: "chat", label: t("agentsLocalChat"), icon: MessageSquareIcon, disabled: props.busy },
   { id: "edit", label: t("agentsLocalEdit"), icon: PencilIcon, disabled: props.busy },
   { id: "open", label: t("agentsOpenDir"), icon: FolderOpenIcon, disabled: props.busy },
   {
@@ -47,6 +49,10 @@ const menuItems = computed((): AppDropdownItem[] => [
 ]);
 
 function onSelect(id: string): void {
+  if (id === "chat") {
+    emit("chat", props.agent);
+    return;
+  }
   if (id === "edit") {
     emit("edit", props.agent.agentId);
     return;
@@ -67,8 +73,8 @@ function confirmDeleteAction(): void {
   emit("remove", props.agent.agentId);
 }
 
-function onProfileEdit(agent: AgentCard): void {
-  emit("edit", agent.agentId);
+function onProfileChat(agent: AgentCard): void {
+  emit("chat", agent);
 }
 </script>
 
@@ -93,11 +99,12 @@ function onProfileEdit(agent: AgentCard): void {
       </AppDropdownMenu>
     </template>
     <template #footer>
+      <!-- stop：避免点脚穿透到整卡「看资料」遮罩 -->
       <button
         type="button"
         class="inline-flex min-w-0 flex-1 cursor-pointer items-center gap-1 truncate border-0 bg-transparent p-0 text-left text-[11px] font-medium text-muted-foreground transition duration-200 hover:text-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40 disabled:cursor-not-allowed disabled:opacity-45"
         :disabled="busy"
-        @click="emit('chat', agent)"
+        @click.stop="emit('chat', agent)"
       >
         <MessageSquareIcon class="size-3 shrink-0 opacity-70" aria-hidden="true" />
         {{ t("agentsLocalChat") }}
@@ -134,6 +141,6 @@ function onProfileEdit(agent: AgentCard): void {
     scene="local"
     :busy="busy"
     @update:open="profileOpen = $event"
-    @edit="onProfileEdit"
+    @chat="onProfileChat"
   />
 </template>

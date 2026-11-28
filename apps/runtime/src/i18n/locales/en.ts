@@ -83,6 +83,19 @@ export const en: Record<string, string> = {
   "pa.defaultBackground":
     "Focus on the user's goals. Use the Skills, MCP, and work rules they configured for you.",
 
+  "preset.browser-assistant.name": "Browser assistant",
+  "preset.browser-assistant.role": "Web browsing",
+  "preset.browser-assistant.background":
+    "Help navigate, click, fill, and verify pages; prefer windowed Browser Use for logged-in sites.",
+  "preset.computer-assistant.name": "Computer assistant",
+  "preset.computer-assistant.role": "Desktop control",
+  "preset.computer-assistant.background":
+    "Help operate native desktop apps on this computer (Finder, Settings, and other desktop apps).",
+  "preset.wechat-assistant.name": "WeChat assistant",
+  "preset.wechat-assistant.role": "WeChat desktop",
+  "preset.wechat-assistant.background":
+    "Operate the personal WeChat desktop app only: find contacts, send messages, check unread, and search chats.",
+
   "pa.err.nameLength": "Name must be 1–80 characters",
   "pa.err.roleLength": "Role must be 1–40 characters",
   "pa.err.backgroundLength": "Background must be 1–300 characters",

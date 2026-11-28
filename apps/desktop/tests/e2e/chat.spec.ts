@@ -4,6 +4,7 @@ import {
   conversationItem,
   expectComposerText,
   messagesNav,
+  openAgents,
   openMarket,
   signIn,
   startAgent,
@@ -413,6 +414,80 @@ test("会话顶栏解雇后侧栏移除该对话", async ({ page }) => {
   await expect(page.getByRole("heading", { name: "小A" })).toBeVisible();
 });
 
+test("本机 Agent 顶栏解雇走 DELETE local（游客也可）", async ({ page }) => {
+  await installRuntime(page, {
+    locals: [
+      {
+        agent_id: "loc-browserassist",
+        name: "浏览器操作助手",
+        role: "网页操作",
+        background: "测解雇",
+      },
+    ],
+  });
+  // 游客冷启动即可聊 local，勿强制登录
+  await page.goto("/");
+  await expect(page.getByRole("button", { name: "账号：游客" })).toBeVisible();
+  await conversationItem(page, "浏览器操作助手").click();
+  await expect(page.getByRole("heading", { name: "浏览器操作助手" })).toBeVisible();
+
+  await page.getByRole("button", { name: "会话菜单" }).click();
+  await page.getByRole("menuitem", { name: "解雇" }).click();
+  const deleted = page.waitForRequest(
+    (request) =>
+      request.method() === "DELETE" &&
+      request.url().includes("/runtime/agents/local/loc-browserassist"),
+  );
+  await page.getByRole("dialog", { name: "确认解雇这个 Agent？" }).getByRole("button", { name: "解雇" }).click();
+  await deleted;
+
+  await expect(page.getByRole("button", { name: "浏览器操作助手", exact: true })).toHaveCount(0);
+  await expect(page.getByRole("heading", { name: "小A" })).toBeVisible();
+});
+
+test("本机卡片与资料弹窗去对话会打开该 Agent 会话", async ({ page }) => {
+  await installRuntime(page, {
+    locals: [
+      {
+        agent_id: "loc-browserassist",
+        name: "浏览器操作助手",
+        role: "网页操作",
+        background: "测去对话",
+      },
+    ],
+  });
+  await page.goto("/");
+  await expect(page.getByRole("button", { name: "账号：游客" })).toBeVisible();
+  // 先停在私人助理，确认从 Agents 回来会切到目标 Agent
+  await expect(page.getByRole("heading", { name: "小A" })).toBeVisible();
+
+  await openAgents(page);
+  await expect(page.getByRole("heading", { name: "本地助理" })).toBeVisible();
+  const card = page.getByRole("article").filter({ hasText: "浏览器操作助手" });
+  await expect(card).toBeVisible();
+  await card.getByRole("button", { name: "去对话" }).click();
+  await expect(page).not.toHaveURL(/\/agents\//);
+  await expect(page.getByRole("heading", { name: "浏览器操作助手" })).toBeVisible();
+
+  // ⋯ 菜单「去对话」同效
+  await openAgents(page);
+  await card.getByRole("button", { name: "管理 浏览器操作助手" }).click();
+  await page.getByRole("menuitem", { name: "去对话" }).click();
+  await expect(page).not.toHaveURL(/\/agents\//);
+  await expect(page.getByRole("heading", { name: "浏览器操作助手" })).toBeVisible();
+
+  // 资料弹窗主 CTA 也是去对话
+  await openAgents(page);
+  await page.getByRole("button", { name: "查看 浏览器操作助手" }).click();
+  const profile = page.getByRole("dialog");
+  await expect(profile).toBeVisible();
+  await expect(profile.getByRole("button", { name: "去对话" })).toBeVisible();
+  await expect(profile.getByRole("button", { name: "编辑配置" })).toHaveCount(0);
+  await profile.getByRole("button", { name: "去对话" }).click();
+  await expect(page).not.toHaveURL(/\/agents\//);
+  await expect(page.getByRole("heading", { name: "浏览器操作助手" })).toBeVisible();
+});
+
 test("解雇后再招募不会残留旧对话记录", async ({ page }) => {
   await installRuntime(page, {
     recruited: ["weather"],
@@ -522,7 +597,7 @@ test("插话没接住时退回老路子：停下当前回复，并以新的用�
   await expect(page.getByRole("button", { name: "停止回复" })).toHaveCount(0);
 });
 
-test("输出中发送新要求走插话（steer）：不停止当前轮，也不另起一条", async ({ page }) => {
+test("输出中发送新要求走插话（steer）：不停止当前轮，并在线程里显示插话", async ({ page }) => {
   await installRuntime(page, {
     prompt: "interruptible",
     recruited: ["respiratory-doctor"],
@@ -551,9 +626,9 @@ test("输出中发送新要求走插话（steer）：不停止当前轮，也不
   await steered;
 
   expect(aborts).toHaveLength(0);
-  // 插话不停止当前轮：回合仍在跑（停止按钮还在），也没有另起一条用户消息
+  // 插话不停止当前轮：停止键还在；用户气泡立刻出现（乐观插入，收口后再刷权威历史）
   await expect(page.getByRole("button", { name: "停止回复" })).toBeVisible();
-  await expect(page.getByRole("list").getByText("只要北京")).toHaveCount(0);
+  await expect(page.getByRole("list").getByText("只要北京")).toBeVisible();
 });
 
 test("stream 中切换会话或页面再回来，仍接回同一轮回复", async ({ page }) => {

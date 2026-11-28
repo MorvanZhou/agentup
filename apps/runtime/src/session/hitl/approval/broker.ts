@@ -19,6 +19,11 @@ import { addProjectRoot } from "../../workspace/project-roots.js";
 import { readHitlPending, writeHitlApprovals } from "../pending.js";
 import { hasDanglingToolCall, repairOrphanApproval } from "../repair.js";
 import {
+  writeComputerTakeoverFlag,
+} from "../../mcp/computer-theater/ensure-assets.js";
+import {
+  CAPABILITY_COMPUTER_USE,
+  CAPABILITY_COMPUTER_USE_TAKEOVER,
   delegationKey,
   capabilityAllowKey,
   isCommandTool,
@@ -26,6 +31,7 @@ import {
   isMcpTool,
   isProjectMountArgs,
   mcpServerAllowKey,
+  needsComputerTakeover,
   targetAgentIds,
   toolKey,
   visitKey,
@@ -140,11 +146,20 @@ export class ApprovalBroker {
     return this.commandScope(userId, agentId) !== undefined;
   }
 
-  allowsTool(userId: string, agentId: string, toolName: string): boolean {
+  allowsTool(
+    userId: string,
+    agentId: string,
+    toolName: string,
+    args: Record<string, unknown> = {},
+  ): boolean {
     if (this.toolScope(userId, agentId, toolName) !== undefined) return true;
     // Browser Use / Computer Use：大功能键覆盖该能力下全部 MCP 工具。
     const capabilityKey = capabilityAllowKey(toolName);
     if (capabilityKey && this.toolScope(userId, agentId, capabilityKey) !== undefined) {
+      // Raise / global 另需接管键（在已有 computer-use 之外）
+      if (needsComputerTakeover(toolName, args)) {
+        return this.toolScope(userId, agentId, CAPABILITY_COMPUTER_USE_TAKEOVER) !== undefined;
+      }
       return true;
     }
     // 对话配置可按 MCP server 授权：`mcp__server` 覆盖 `mcp__server__*`。
@@ -229,12 +244,23 @@ export class ApprovalBroker {
       return;
     }
     if (isMcpTool(request.toolName)) {
-      // 平台大功能优先用 capability 键；否则 allowKey / 单工具名。
+      // 平台大功能优先用 request.allowKey（接管键）或 capabilityAllowKey；否则单工具名。
       const key =
-        capabilityAllowKey(request.toolName) ||
         request.allowKey?.trim() ||
+        capabilityAllowKey(request.toolName, request.args) ||
         request.toolName;
       this.grantTool(request.userId, request.agentId, key, scope);
+      // 接管同意后写旗标，供 computer-theater bridge 放行 Raise/global
+      if (key === CAPABILITY_COMPUTER_USE_TAKEOVER && this.userDataRoot) {
+        writeComputerTakeoverFlag(this.userDataRoot, true);
+      }
+      // 若只审了接管但尚未有 computer-use，顺带放行基础 Computer Use（同一产品动作）
+      if (
+        key === CAPABILITY_COMPUTER_USE_TAKEOVER &&
+        this.toolScope(request.userId, request.agentId, CAPABILITY_COMPUTER_USE) === undefined
+      ) {
+        this.grantTool(request.userId, request.agentId, CAPABILITY_COMPUTER_USE, scope);
+      }
       return;
     }
     // 外部 SDK 等不透明工具：按 allowKey（含 templateId）或原名写入 toolAllow，不做 Pi 名映射。

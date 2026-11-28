@@ -52,12 +52,15 @@ export function createApprovalExtension(
         ) {
           return undefined;
         }
-      } else if (isMcpTool(event.toolName) && broker.allowsTool(userId, agentId, event.toolName)) {
+      } else if (
+        isMcpTool(event.toolName) &&
+        broker.allowsTool(userId, agentId, event.toolName, event.input)
+      ) {
         return undefined;
       }
       const args = await enrichApprovalArgs(event.toolName, event.input, options);
-      // Browser / Computer：allowKey 记大功能，session/agent 一次放行整套工具
-      const allowKey = capabilityAllowKey(event.toolName);
+      // Browser / Computer：allowKey 记大功能；Raise/global → 接管键（grant 时顺带放行 computer-use）
+      const allowKey = capabilityAllowKey(event.toolName, args);
       const allowed = await broker.request(
         {
           userId,

@@ -3,6 +3,7 @@ const path = require("node:path");
 const { materializeModules } = require("./materialize-modules.cjs");
 const { packRuntimeModules } = require("./pack-runtime-modules.cjs");
 const { pruneRuntimeModules } = require("./prune-runtime-modules.cjs");
+const { preparePresetAgents } = require("./prepare-preset-agents.cjs");
 
 /**
  * electron-builder afterPack：把 runtime 依赖 + 钉版 npm 塞进安装包。
@@ -17,7 +18,7 @@ const { pruneRuntimeModules } = require("./prune-runtime-modules.cjs");
  * - electron-builder 会按 .gitignore 跳过 node_modules，故在 afterPack 再拷。
  * - 曾把 npm 放 extraResources：只剩 cli 壳（~740KB），缺 graceful-fs → MODULE_NOT_FOUND。
  * - runtime 子进程 ELECTRON_RUN_AS_NODE=1，不能依赖 asar 虚拟文件系统。
- * - package.json extraResources：只放 runtime dist + package.json。
+ * - package.json extraResources：runtime dist + package.json + preset-agents。
  *
  * 产物路径
  * - mac: <Product>.app/Contents/Resources/{runtime/..., npm/bin/npm-cli.js + node_modules}
@@ -31,13 +32,21 @@ exports.default = async function afterPack(context) {
   const platform = context.electronPlatformName;
   const productName = context.packager.appInfo.productFilename;
   let runtimeRoot;
+  let resourcesRoot;
   if (platform === "darwin") {
-    runtimeRoot = path.join(context.appOutDir, `${productName}.app`, "Contents", "Resources", "runtime");
+    resourcesRoot = path.join(context.appOutDir, `${productName}.app`, "Contents", "Resources");
+    runtimeRoot = path.join(resourcesRoot, "runtime");
   } else if (platform === "win32") {
-    runtimeRoot = path.join(context.appOutDir, "resources", "runtime");
+    resourcesRoot = path.join(context.appOutDir, "resources");
+    runtimeRoot = path.join(resourcesRoot, "runtime");
   } else {
     return;
   }
+
+  // 预置 local Agent 模板（extraResources 若漏跑 prepare 则这里补齐）
+  console.log("→ ensure preset-agents in Resources");
+  const presetDest = path.join(resourcesRoot, "preset-agents");
+  preparePresetAgents({ outRoot: presetDest });
 
   const srcModules = path.join(__dirname, "..", "build", "runtime", "node_modules");
   const destModules = path.join(runtimeRoot, "node_modules");

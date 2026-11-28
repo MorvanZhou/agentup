@@ -45,6 +45,9 @@ pnpm --filter @agentup/desktop build
 echo "→ 准备打包用 npm（afterPack 注入，无系统 Node 也能接入 SDK）"
 node apps/desktop/electron/prepare-bundled-npm.cjs
 
+echo "→ 准备预置 local Agent 模板（extraResources → preset-agents）"
+node apps/desktop/electron/prepare-preset-agents.cjs
+
 echo "→ electron-builder（win x64 NSIS，未签名）"
 pnpm --filter @agentup/desktop pack:win
 

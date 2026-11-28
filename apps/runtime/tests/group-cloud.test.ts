@@ -5,9 +5,21 @@ import { afterEach, expect, it, vi } from "vitest";
 
 import { BackendClientError } from "../src/control/errors.js";
 import { isCloudAuthSkip, type CloudGroup } from "../src/control/groups-api.js";
+import { packTarGz } from "../src/package/archive.js";
+import { packageDigest } from "../src/package/digest.js";
 import { reconcileGroups } from "../src/local/group-cloud.js";
 import { resolveGroupMembers } from "../src/local/group-member-names.js";
 import { GroupStore } from "../src/session/group/store.js";
+
+const memberAlpha = "alpha1";
+const memberBeta = "beta2";
+const filesAlpha = { "SYSTEM.md": Buffer.from("你是Alpha。岗位：产品。") };
+const filesBeta = { "SYSTEM.md": Buffer.from("你是Beta。岗位：开发。") };
+const packageManifest = { version: 1, tools: [] as string[], modelCapabilities: [] as string[] };
+const digestAlpha = packageDigest(packageManifest, filesAlpha);
+const digestBeta = packageDigest(packageManifest, filesBeta);
+const archiveAlphaPromise = packTarGz(filesAlpha);
+const archiveBetaPromise = packTarGz(filesBeta);
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -142,10 +154,11 @@ it("resolveGroupMembers uses disk name or falls back to agent id", () => {
   ]);
 });
 
-it("GET /groups pulls cloud shell onto empty device", async () => {
+it("GET /groups pulls cloud shell onto empty device and syncs member packages", async () => {
   const { startLocalServer } = await import("../src/local/server.js");
   const dataRoot = fs.mkdtempSync(path.join(os.tmpdir(), "agentup-group-http-pull-"));
   const originalFetch = globalThis.fetch;
+  const [archiveAlpha, archiveBeta] = await Promise.all([archiveAlphaPromise, archiveBetaPromise]);
   globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
     // 本机 loopback 仍走真 fetch；只拦控制面
@@ -153,11 +166,25 @@ it("GET /groups pulls cloud shell onto empty device", async () => {
     const method = (init?.method ?? "GET").toUpperCase();
     if (url.includes("/v1/groups") && method === "GET") {
       return jsonResponse({
-        groups: [cloudRow("remote99", "跨设备群", ["alpha1", "beta2"])],
+        groups: [cloudRow("remote99", "跨设备群", [memberAlpha, memberBeta])],
       });
     }
     if (url.includes("/v1/groups") && method === "POST") {
-      return jsonResponse(cloudRow("x", "x", ["alpha1", "beta2"]));
+      return jsonResponse(cloudRow("x", "x", [memberAlpha, memberBeta]));
+    }
+    if (url.includes("/v1/recruits") && method === "GET") {
+      return jsonResponse({
+        recruits: [
+          recruitRow("u1", memberAlpha, digestAlpha),
+          recruitRow("u1", memberBeta, digestBeta),
+        ],
+      });
+    }
+    if (url.includes(`/v1/agents/${memberAlpha}/package`) && method === "GET") {
+      return packageResponse(memberAlpha, digestAlpha, "Alpha", archiveAlpha);
+    }
+    if (url.includes(`/v1/agents/${memberBeta}/package`) && method === "GET") {
+      return packageResponse(memberBeta, digestBeta, "Beta", archiveBeta);
     }
     return new Response(JSON.stringify({ error: "nope" }), { status: 404 });
   }) as typeof fetch;
@@ -178,14 +205,180 @@ it("GET /groups pulls cloud shell onto empty device", async () => {
     expect(body.groups).toHaveLength(1);
     expect(body.groups[0]?.id).toBe("remote99");
     expect(body.groups[0]?.title).toBe("跨设备群");
+    // sync 后用投影名片补显示名，不再回落成 agentId
     expect(body.groups[0]?.members).toEqual([
-      { agentId: "alpha1", name: "alpha1" },
-      { agentId: "beta2", name: "beta2" },
+      { agentId: memberAlpha, name: "Alpha" },
+      { agentId: memberBeta, name: "Beta" },
     ]);
     // 索引已落盘
     expect(
       fs.existsSync(path.join(dataRoot, "users", "u1", ".runtime", "groups", "remote99.json")),
     ).toBe(true);
+    // 成员运行包已投影（跨设备可开聊）
+    expect(
+      fs.existsSync(path.join(dataRoot, "users", "u1", "agents", memberAlpha, "instance.json")),
+    ).toBe(true);
+    expect(
+      fs.existsSync(path.join(dataRoot, "users", "u1", "agents", memberBeta, "cwd", ".pi", "SYSTEM.md")),
+    ).toBe(true);
+  } finally {
+    await local.close();
+    globalThis.fetch = originalFetch;
+  }
+});
+
+it("GET /groups heals existing shell that only had avatars", async () => {
+  const { startLocalServer } = await import("../src/local/server.js");
+  const dataRoot = fs.mkdtempSync(path.join(os.tmpdir(), "agentup-group-http-heal-"));
+  const store = new GroupStore(dataRoot);
+  store.createWithId({
+    id: "shell001",
+    userId: "u1",
+    title: "开发小队",
+    members: [
+      { agentId: memberAlpha, name: memberAlpha },
+      { agentId: memberBeta, name: memberBeta },
+    ],
+  });
+  // 模拟跨设备只缓存过头像、未投影运行包
+  for (const agentId of [memberAlpha, memberBeta]) {
+    const assets = path.join(dataRoot, "users", "u1", "agents", agentId, "assets");
+    fs.mkdirSync(assets, { recursive: true });
+    fs.writeFileSync(path.join(assets, "avatar.webp"), Buffer.from("fake"));
+  }
+  const originalFetch = globalThis.fetch;
+  const [archiveAlpha, archiveBeta] = await Promise.all([archiveAlphaPromise, archiveBetaPromise]);
+  globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    if (!url.includes("cloud.test")) return originalFetch(input, init);
+    const method = (init?.method ?? "GET").toUpperCase();
+    if (url.includes("/v1/groups") && method === "GET") {
+      return jsonResponse({
+        groups: [cloudRow("shell001", "开发小队", [memberAlpha, memberBeta])],
+      });
+    }
+    if (url.includes("/v1/recruits") && method === "GET") {
+      return jsonResponse({
+        recruits: [
+          recruitRow("u1", memberAlpha, digestAlpha),
+          recruitRow("u1", memberBeta, digestBeta),
+        ],
+      });
+    }
+    if (url.includes(`/v1/agents/${memberAlpha}/package`) && method === "GET") {
+      return packageResponse(memberAlpha, digestAlpha, "Alpha", archiveAlpha);
+    }
+    if (url.includes(`/v1/agents/${memberBeta}/package`) && method === "GET") {
+      return packageResponse(memberBeta, digestBeta, "Beta", archiveBeta);
+    }
+    return jsonResponse({});
+  }) as typeof fetch;
+  const local = await startLocalServer({
+    host: "127.0.0.1",
+    port: 0,
+    userDataRoot: dataRoot,
+    backendUrl: "http://cloud.test",
+  });
+  try {
+    const listed = await originalFetch(`${local.url}/groups?user_id=u1`, {
+      headers: { authorization: "Bearer tok" },
+    });
+    expect(listed.status).toBe(200);
+    expect(
+      fs.existsSync(path.join(dataRoot, "users", "u1", "agents", memberAlpha, "instance.json")),
+    ).toBe(true);
+    expect(
+      fs.existsSync(path.join(dataRoot, "users", "u1", "agents", memberBeta, "instance.json")),
+    ).toBe(true);
+  } finally {
+    await local.close();
+    globalThis.fetch = originalFetch;
+  }
+});
+
+it("POST /groups/:id/messages syncs missing holder before opening turn", async () => {
+  const { startLocalServer } = await import("../src/local/server.js");
+  const { setModelEnabled, upsertProviderConnection } = await import("../src/config/provider/index.js");
+  const dataRoot = fs.mkdtempSync(path.join(os.tmpdir(), "agentup-group-msg-sync-"));
+  // 统一模型路径需要本机已启用连接，否则会卡在密钥/缺模型，测不到 sync
+  upsertProviderConnection(dataRoot, {
+    templateId: "ollama",
+    baseUrl: "http://127.0.0.1:11434/v1",
+    customModelId: "qwen",
+  });
+  setModelEnabled(dataRoot, { templateId: "ollama", modelId: "qwen" }, true);
+  const store = new GroupStore(dataRoot);
+  store.createWithId({
+    id: "msgsync1",
+    userId: "u1",
+    title: "开发小队",
+    members: [
+      { agentId: memberAlpha, name: "Alpha" },
+      { agentId: memberBeta, name: "Beta" },
+    ],
+    defaultHolderId: memberAlpha,
+  });
+  const opened: string[] = [];
+  const originalFetch = globalThis.fetch;
+  const archiveAlpha = await archiveAlphaPromise;
+  globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    if (!url.includes("cloud.test")) return originalFetch(input, init);
+    const method = (init?.method ?? "GET").toUpperCase();
+    if (url.includes("/v1/groups") && method === "GET") {
+      return jsonResponse({ groups: [] });
+    }
+    if (url.includes("/v1/recruits") && method === "GET") {
+      return jsonResponse({
+        recruits: [
+          recruitRow("u1", memberAlpha, digestAlpha),
+          recruitRow("u1", memberBeta, digestBeta),
+        ],
+      });
+    }
+    if (url.includes(`/v1/agents/${memberAlpha}/package`) && method === "GET") {
+      return packageResponse(memberAlpha, digestAlpha, "Alpha", archiveAlpha);
+    }
+    return jsonResponse({});
+  }) as typeof fetch;
+  const local = await startLocalServer(
+    {
+      host: "127.0.0.1",
+      port: 0,
+      userDataRoot: dataRoot,
+      backendUrl: "http://cloud.test",
+    },
+    {
+      openPrompt: async (visit) => {
+        opened.push(visit.agentId);
+        return {
+          prompt: async () => undefined,
+          dispose: async () => undefined,
+        };
+      },
+    },
+  );
+  try {
+    const res = await originalFetch(`${local.url}/groups/msgsync1/messages`, {
+      method: "POST",
+      headers: { authorization: "Bearer tok", "content-type": "application/json" },
+      body: JSON.stringify({ user_id: "u1", text: "hi" }),
+    });
+    expect(res.status).toBe(200);
+    // 发消息路径必须把缺投影的执掌者 sync 下来（跨设备半拉壳的修复点）
+    expect(
+      fs.existsSync(path.join(dataRoot, "users", "u1", "agents", memberAlpha, "instance.json")),
+    ).toBe(true);
+    await vi.waitFor(() => {
+      const room = store.get("u1", "msgsync1");
+      // 若 visit 仍打不开会立刻 noteReply「无法打开…」；其它模型/密钥问题不挡本测主契约
+      expect(room.lines.some((line) => line.text?.includes("无法打开这位成员的会话"))).toBe(false);
+      expect(
+        opened.includes(memberAlpha) ||
+          room.holderSpeaking === true ||
+          room.lines.some((line) => line.role === "agent"),
+      ).toBe(true);
+    });
   } finally {
     await local.close();
     globalThis.fetch = originalFetch;
@@ -369,6 +562,30 @@ function cloudRow(groupId: string, title: string, members: string[]) {
     created_at: "2026-01-01T00:00:00Z",
     updated_at: "2026-01-01T00:00:00Z",
   };
+}
+
+function recruitRow(userId: string, agentId: string, digest: string) {
+  return {
+    user_id: userId,
+    agent_id: agentId,
+    name: agentId,
+    latest_version: 1,
+    latest_digest: digest,
+  };
+}
+
+function packageResponse(agentId: string, digest: string, name: string, archive: Uint8Array): Response {
+  return new Response(Buffer.from(archive), {
+    status: 200,
+    headers: {
+      "content-type": "application/gzip",
+      "x-agent-id": agentId,
+      "x-package-version": "1",
+      "x-package-digest": digest,
+      "x-package-name": encodeURIComponent(name),
+      "x-package-background": encodeURIComponent("demo"),
+    },
+  });
 }
 
 function jsonResponse(body: unknown, status = 200): Response {

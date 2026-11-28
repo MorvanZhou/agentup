@@ -1,6 +1,11 @@
 import fs from "node:fs";
 import path from "node:path";
 
+import {
+  dedupePresetLocalAgents,
+  dropGuestPresetsOwnedByTarget,
+} from "../agents/preset-local-agents.js";
+
 export class MigrateUserError extends Error {
   constructor(
     message: string,
@@ -31,8 +36,12 @@ export function migrateUserData(userDataRoot: string, fromUserId: string, toUser
     return;
   }
 
+  // 账号已有同 preset_key 时丢掉 guest 再种子的那套，避免登出登录叠出重复 local Agent
+  dropGuestPresetsOwnedByTarget(userDataRoot, from, to);
   mergeDirectory(fromRoot, toRoot);
   fs.rmSync(fromRoot, { recursive: true, force: true });
+  // 自愈：若历史数据已叠过多套，合并后按 key 收敛
+  dedupePresetLocalAgents(userDataRoot, to);
 }
 
 function mergeDirectory(fromDir: string, toDir: string): void {

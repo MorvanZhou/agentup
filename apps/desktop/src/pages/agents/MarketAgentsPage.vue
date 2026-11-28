@@ -14,7 +14,7 @@ import { useAgentMarket } from "./composables/useAgentMarket";
 
 const route = useRoute();
 const router = useRouter();
-const { session, refresh, select } = useDesktop();
+const { session, refresh, openAgentChat } = useDesktop();
 const query = ref("");
 const section = computed(() => "market" as const);
 const catalog = useAgentCatalog(session, section, query);
@@ -30,7 +30,7 @@ onMounted(() => {
 });
 
 function openChat(agent: AgentCard): void {
-  select(agent);
+  openAgentChat(agent);
   void router.push({ name: "conversation" });
 }
 </script>

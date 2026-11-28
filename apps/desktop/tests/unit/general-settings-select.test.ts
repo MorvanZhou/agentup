@@ -6,8 +6,6 @@ import { mountView } from "./mount-view";
 
 const preferences = vi.fn();
 const savePreferences = vi.fn();
-const browserUseSettings = vi.fn();
-const saveBrowserUseSettings = vi.fn();
 
 const themeMode = ref<"system" | "light" | "dark">("system");
 const chatFontSize = ref<"sm" | "md" | "lg">("md");
@@ -24,8 +22,6 @@ vi.mock("../../src/shared/api/runtime", () => ({
   DesktopApi: class {
     preferences = preferences;
     savePreferences = savePreferences;
-    browserUseSettings = browserUseSettings;
-    saveBrowserUseSettings = saveBrowserUseSettings;
   },
   DesktopApiError: class extends Error {},
 }));
@@ -88,8 +84,6 @@ beforeEach(() => {
   uiLocale.value = "en";
   preferences.mockReset();
   savePreferences.mockReset();
-  browserUseSettings.mockReset();
-  saveBrowserUseSettings.mockReset();
   preferences.mockResolvedValue({
     themeMode: "system",
     chatFontSize: "md",
@@ -102,8 +96,6 @@ beforeEach(() => {
     uiLocale: (update.uiLocale as typeof uiLocale.value) ?? uiLocale.value,
     skipEditResendConfirm: false,
   }));
-  browserUseSettings.mockResolvedValue({ mode: "profile" });
-  saveBrowserUseSettings.mockResolvedValue({ mode: "extension" });
 });
 
 it("preferences 200 之后点未选项会发 savePreferences（不被 load busy 锁死）", async () => {

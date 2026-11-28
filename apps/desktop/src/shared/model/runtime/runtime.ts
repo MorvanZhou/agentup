@@ -50,6 +50,8 @@ export interface AgentCard {
   mcpServers?: Record<string, unknown>;
   /** 仅 local：已绑定的市场 agent_id，再发布时升版 */
   publishedAgentId?: string;
+  /** 仅 local：出厂预置键（如 browser-assistant） */
+  presetKey?: string;
   name: string;
   /** Agent 岗位。 */
   role: string;

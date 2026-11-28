@@ -18,6 +18,11 @@ import {
   type LocalAgentCard,
 } from "../agents/local-agent.js";
 import {
+  dismissPresetByAgentId,
+  dismissPresetLocalAgent,
+  ensurePresetLocalAgents,
+} from "../agents/preset-local-agents.js";
+import {
   bearer,
   json,
   LocalError,
@@ -44,6 +49,7 @@ function serializeLocalCard(card: LocalAgentCard) {
     skills: card.skills,
     mcp_servers: card.mcpServers,
     published_agent_id: card.publishedAgentId ?? null,
+    preset_key: card.presetKey ?? null,
     latest_version: 1,
     latest_digest: card.packageDigest,
     local_version: 1,
@@ -99,9 +105,12 @@ function readSkillNames(value: unknown): string[] {
 export function registerLocalAgentsRoutes(app: Hono<LocalAppEnv>, deps: LocalAppDeps): void {
   const { config, chats, approvals } = deps;
 
-  app.get("/agents/local", (c) => {
+  app.get("/agents/local", async (c) => {
     bearer(c);
     const userId = requireUserId(c.req.query("user_id") ?? null);
+    const locale = uiLocaleFromRequest(c);
+    // 惰性出厂预置：浏览器 / 电脑 / 微信助手（游客可用，不走 Market）
+    await ensurePresetLocalAgents(config.userDataRoot, userId, locale);
     const q = (c.req.query("q") ?? "").trim().toLowerCase();
     let agents = listLocalAgents(config.userDataRoot, userId).map(serializeLocalCard);
     if (q) {
@@ -303,6 +312,15 @@ export function registerLocalAgentsRoutes(app: Hono<LocalAppEnv>, deps: LocalApp
       await chats.abort(userId, agentId, "local");
       chats.release(userId, agentId, "local");
       approvals.clearSessionAllow(userId, agentId);
+      // 先记 dismiss，再删盘：升级后不会自动塞回
+      try {
+        const card = readLocalAgentCard(config.userDataRoot, userId, agentId);
+        if (card.presetKey) {
+          dismissPresetLocalAgent(config.userDataRoot, userId, card.presetKey);
+        }
+      } catch {
+        dismissPresetByAgentId(config.userDataRoot, userId, agentId);
+      }
       deleteLocalAgent(config.userDataRoot, userId, agentId);
       forgetAgent(config.userDataRoot, userId, agentId);
       clearAgentChatUi(config.userDataRoot, userId, agentId);

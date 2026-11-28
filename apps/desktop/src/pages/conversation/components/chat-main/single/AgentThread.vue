@@ -224,6 +224,8 @@ const wakeEnabled = computed(
   () => Boolean(props.active && props.busyTurn?.phase === "wake"),
 );
 const streamRunning = ref(false);
+/** 本轮 /prompt 流里成功走过 steer：收口后要重拉历史，不能只用流内 messages 覆盖。 */
+const steeredDuringTurn = ref(false);
 /** 入队成功后递增，驱动 FollowUpQueueStrip 立刻刷新。 */
 const followUpRefreshTick = ref(0);
 /** followUp 队列被消费时先亮出来的用户那条（runtime 侧已拼成一条）。 */
@@ -337,11 +339,14 @@ const threadActions = computed<ThreadActions>(() => ({
   /**
    * 插话（API / Pi 原生接入）：先试 runtime 的 Pi 原生 steer。
    * 插不上（没在跑 / 外部 agent 接入）就返回 false，Composer 退回「停止后重发」（§12.8）。
+   * 成功则记下本轮有插话：onFinish 后重拉历史，避免流内 messages 冲掉中段用户气泡。
    */
   async steerTurn(text: string): Promise<boolean> {
     if (!props.token || !props.userId || !props.agentId) return false;
     try {
-      return await runtimeApi.steerTurn(props.token, props.agentId, props.userId, text);
+      const ok = await runtimeApi.steerTurn(props.token, props.agentId, props.userId, text);
+      if (ok) steeredDuringTurn.value = true;
+      return ok;
     } catch {
       // 插话失败不挡输入：退回老路子
       return false;
@@ -521,6 +526,11 @@ const config = AuiConfig({
       workspaceGeneration.value += 1;
       void threadPreview.refresh();
       emit("turn-end", lastMessagePreview(messages), messages);
+      // 插话已落盘但流里没有中段 user：重拉 history（bump epoch）并入 AISDKChat
+      if (steeredDuringTurn.value) {
+        steeredDuringTurn.value = false;
+        void props.reloadHistory?.();
+      }
     },
   }),
 });

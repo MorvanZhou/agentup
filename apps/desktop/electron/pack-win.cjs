@@ -18,6 +18,9 @@ async function main() {
   // 直接 pnpm pack:win 时也要有 build/npm，否则 afterPack 缺钉版 npm
   const { main: prepareBundledNpm } = require("./prepare-bundled-npm.cjs");
   await prepareBundledNpm();
+  const { preparePresetAgents } = require("./prepare-preset-agents.cjs");
+  preparePresetAgents();
+  console.log("→ preset-agents 已写入 build/preset-agents");
 
   const env = unsetProxies({ ...process.env });
   const cli = require.resolve("electron-builder/cli.js");

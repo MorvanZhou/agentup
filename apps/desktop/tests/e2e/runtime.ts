@@ -114,6 +114,13 @@ export async function installRuntime(
       role?: string;
       background?: string;
     }>;
+    /** 预置本机 local Agent（侧栏 / 顶栏解雇测）。 */
+    locals?: Array<{
+      agent_id: string;
+      name: string;
+      role?: string;
+      background?: string;
+    }>;
   },
 ): Promise<void> {
   const histories: Record<string, unknown[]> = Object.fromEntries(
@@ -193,9 +200,23 @@ export async function installRuntime(
     updated_at: string;
     avatar_url: string | null;
   };
-  const localAgents: LocalAgentRecord[] = [];
-  let localSeq = 0;
   const FAKE_AVATAR = "data:image/png;base64,iVBORw0KGgo=";
+  const localAgents: LocalAgentRecord[] = (options?.locals ?? []).map((item, index) => ({
+    agent_id: item.agent_id,
+    name: item.name,
+    role: item.role ?? "",
+    background: item.background ?? "",
+    rules: "",
+    skills: [],
+    mcp_servers: {},
+    published_agent_id: null,
+    latest_version: 1,
+    latest_digest: `local-digest-seed-${index}`,
+    created_at: "2026-02-01T00:00:00Z",
+    updated_at: "2026-02-01T00:00:00Z",
+    avatar_url: FAKE_AVATAR,
+  }));
+  let localSeq = 0;
 
   function upsertPublishedWriter(body: {
     name: string;
@@ -2029,9 +2050,24 @@ export async function installRuntime(
 
     // 插话：API / Pi 原生接入走 runtime 的 Pi 原生 steer（.cursor/skills/agentup-sdk-adapter/references/follow-up.md）。
     // `interruptible-fallback` 场景 = runtime 没接住（会话没在跑等）→ 退回停止后重发。
+    // 成功时写入 history：回合结束后 reloadHistory 能看到中段用户气泡。
     const steerMatch = path.match(/^\/agents\/([^/]+)\/steer$/);
     if (steerMatch && request.method() === "POST") {
-      return json(route, 200, { steered: options?.prompt !== "interruptible-fallback" });
+      const steered = options?.prompt !== "interruptible-fallback";
+      if (steered) {
+        const agentId = decodeURIComponent(steerMatch[1]!);
+        const body = request.postDataJSON() as { text?: string } | null;
+        const text = typeof body?.text === "string" ? body.text.trim() : "";
+        if (text) {
+          const list = histories[agentId] ?? (histories[agentId] = []);
+          list.push({
+            id: `steer-${Date.now()}`,
+            role: "user",
+            parts: [{ type: "text", text }],
+          });
+        }
+      }
+      return json(route, 200, { steered });
     }
 
     const promptMatch =

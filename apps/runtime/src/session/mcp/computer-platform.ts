@@ -8,6 +8,7 @@ import { fileURLToPath } from "node:url";
 import type { McpServerEntry } from "@earendil-works/pi-coding-agent";
 
 import { resolveNpmRunner } from "../../config/npm-runner.js";
+import { ensureComputerTheaterAssets } from "./computer-theater/ensure-assets.js";
 
 /** 平台 Computer Use MCP 名（本机桌面 AX；强制 deferred）。 */
 export const COMPUTER_MCP_NAME = "computer";
@@ -227,18 +228,36 @@ function runNpmInstall(
   });
 }
 
-/** 厂商 SDK / Pi 共用的 stdio MCP 形。 */
+/**
+ * 打开 OCU 虚拟屏开关：MCP 才会暴露 `window_placement`（agent_display / restore）。
+ * 只开能力，不立刻建屏；真正挪窗由 Computer Theater Host 在写操作前自动 park。
+ */
+export const COMPUTER_VIRTUAL_DISPLAY_ENV = "OPEN_COMPUTER_USE_VIRTUAL_DISPLAY_ENABLED";
+
+/**
+ * 厂商 SDK / Pi 共用的 stdio MCP 形。
+ * 经 computer-theater bridge：默认不打断（park + sky_*）、假成功校验、可选接管。
+ * 设 `AGENTUP_COMPUTER_USER_DATA_ROOT` → 连本机单例宿主。
+ * 上游：`execPath computer-mcp-launch.js <userDataRoot>`（仍直 spawn 原生 OCU）。
+ */
 export function computerStdioConfig(userDataRoot: string): {
   command: string;
   args: string[];
   env: Record<string, string>;
   exposure: "deferred";
 } {
-  // 启动器先 ensure 再跑 CLI；勿整表拷 process.env（Codex toml）。
+  const theater = ensureComputerTheaterAssets(userDataRoot);
+  const upstreamArgs = [computerMcpLaunchPath(), userDataRoot];
   return {
     command: process.execPath,
-    args: [computerMcpLaunchPath(), userDataRoot],
-    env: {},
+    args: [theater.bridge],
+    env: {
+      AGENTUP_COMPUTER_USER_DATA_ROOT: userDataRoot,
+      AGENTUP_COMPUTER_UPSTREAM_COMMAND: process.execPath,
+      AGENTUP_COMPUTER_UPSTREAM_ARGS_JSON: JSON.stringify(upstreamArgs),
+      // macOS：允许 get_app_state.window_placement=agent_display
+      [COMPUTER_VIRTUAL_DISPLAY_ENV]: "true",
+    },
     exposure: "deferred",
   };
 }

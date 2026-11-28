@@ -68,6 +68,41 @@ test("市场列出 Agent，并能招募Weaty", async ({ page }) => {
   await expect(conversation).toContainText("暂无消息");
 });
 
+test("已招募页显示可更新，支持单卡与批量更新", async ({ page }) => {
+  await mockAgentUp(page);
+  // local_version 低于 latest → 有更新；recruit 标记但不抬本机版本
+  await installRuntime(page, {
+    recruited: ["weather", "respiratory-doctor"],
+    localVersions: { weather: 0, "respiratory-doctor": 0 },
+  });
+  await signIn(page);
+
+  await page.getByRole("link", { name: "Agents" }).click();
+  await page.getByRole("link", { name: "已招募" }).click();
+  await expect(page.getByRole("heading", { name: "已招募" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "可更新 2 个" })).toBeVisible();
+
+  const weather = page.getByRole("article").filter({ hasText: "Weaty" });
+  await expect(weather.getByLabel("有更新")).toBeVisible();
+  const synced = page.waitForRequest(
+    (request) => request.method() === "POST" && request.url().endsWith("/runtime/agents/weather/sync"),
+  );
+  await weather.getByRole("button", { name: "管理 Weaty（有可用更新）" }).click();
+  await page.getByRole("menuitem", { name: "更新" }).click();
+  expect((await synced).postDataJSON()).toEqual({ user_id: "patient-a" });
+  await expect(weather.getByLabel("有更新")).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "可更新 1 个" })).toBeVisible();
+
+  const batchWeather = page.waitForRequest(
+    (request) =>
+      request.method() === "POST" && request.url().endsWith("/runtime/agents/respiratory-doctor/sync"),
+  );
+  await page.getByRole("button", { name: "可更新 1 个" }).click();
+  expect((await batchWeather).postDataJSON()).toEqual({ user_id: "patient-a" });
+  await expect(page.getByRole("button", { name: /可更新/ })).toHaveCount(0);
+  await expect(page.getByLabel("有更新")).toHaveCount(0);
+});
+
 test("招募后市场卡招募次数 +1，解雇再招不刷数", async ({ page }) => {
   await mockAgentUp(page);
   await installRuntime(page);

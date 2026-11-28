@@ -85,9 +85,17 @@ export function startLocalServer(config: LocalConfig, options: LocalServerOption
   const groupTurns = new GroupTurns(
     groups,
     createHolderTurnDriver({
-      resolveVisit: (userId, agentId) =>
-        resolveWakeVisit(config.userDataRoot, userId, agentId, "recruited") ??
-        resolveWakeVisit(config.userDataRoot, userId, agentId, "local"),
+      // 优先走与委托相同的 sync（需路由 bindAuth）；失败再回落本机投影
+      resolveVisit: async (userId, agentId) => {
+        try {
+          return await delegation.openSyncedVisit(userId, agentId);
+        } catch {
+          return (
+            resolveWakeVisit(config.userDataRoot, userId, agentId, "recruited") ??
+            resolveWakeVisit(config.userDataRoot, userId, agentId, "local")
+          );
+        }
+      },
       resolveModel: (visit, scope) => groups.resolveHolderModel(scope.userId, scope.groupId, visit),
       approvals,
       askUser,

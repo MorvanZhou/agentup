@@ -42,7 +42,8 @@ const primaryAction = computed(() => {
     case "recruited":
       return { id: "chat" as const, label: t("agentsLocalChat") };
     case "local":
-      return { id: "edit" as const, label: t("agentsLocalEdit") };
+      // 本机资料主 CTA 进会话；编辑仍走卡片 ⋯ 菜单
+      return { id: "chat" as const, label: t("agentsLocalChat") };
     case "personal":
       return { id: "edit" as const, label: t("threadAssistantSettings") };
     default:

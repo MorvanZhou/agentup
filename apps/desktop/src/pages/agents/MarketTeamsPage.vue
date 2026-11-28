@@ -14,7 +14,7 @@ import { useTeamMarket } from "./composables/useTeamMarket";
 
 const route = useRoute();
 const router = useRouter();
-const { session, refresh, select } = useDesktop();
+const { session, refresh, openAgentChat } = useDesktop();
 const query = ref("");
 const teamScope = computed(() => "market" as const);
 const teamCatalog = useTeamCatalog(session, teamScope, query);
@@ -30,7 +30,7 @@ onMounted(() => {
 });
 
 function openChat(agent: AgentCard): void {
-  select(agent);
+  openAgentChat(agent);
   void router.push({ name: "conversation" });
 }
 </script>

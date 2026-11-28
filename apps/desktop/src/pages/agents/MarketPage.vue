@@ -21,7 +21,7 @@ const TEAM_PREVIEW_MAX = 15;
 const AGENT_PREVIEW_MAX = 15;
 
 const router = useRouter();
-const { session, refresh, select } = useDesktop();
+const { session, refresh, openAgentChat } = useDesktop();
 const query = ref("");
 const section = computed(() => "market" as const);
 const teamScope = computed(() => "market" as const);
@@ -42,7 +42,7 @@ const teamsHasMore = computed(() => teamCatalog.teams.value.length > TEAM_PREVIE
 const agentsHasMore = computed(() => catalog.agents.value.length > AGENT_PREVIEW_MAX);
 
 function openChat(agent: AgentCard): void {
-  select(agent);
+  openAgentChat(agent);
   void router.push({ name: "conversation" });
 }
 </script>

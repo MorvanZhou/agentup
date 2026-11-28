@@ -41,6 +41,8 @@ export interface LocalAgentCard {
   mcpServers: Record<string, unknown>;
   /** 曾发布到市场时绑定的远端 agent_id；再发布时带上以升版而非新建 */
   publishedAgentId?: string;
+  /** 出厂预置键（如 browser-assistant）；升级刷 .pi 时靠它定位 */
+  presetKey?: string;
   packageDigest: string;
   avatarUrl?: string;
   createdAt: string;
@@ -66,6 +68,8 @@ interface StoredInstance {
   updated_at: string;
   /** 市场侧 agent_id；与本机 loc-* 一对一绑定 */
   published_agent_id?: string;
+  /** 出厂预置键；与 users/<uid>/presets.json 对齐 */
+  preset_key?: string;
   avatar_mime?: string;
   avatar_file?: string;
 }
@@ -143,12 +147,16 @@ export async function createLocalAgent(
     skillPaths?: string[];
     /** mcpServers 对象；空则不写 mcp.json */
     mcpServers?: Record<string, unknown>;
+    /** 出厂预置键；写入 instance.json */
+    presetKey?: string;
+    /** 指定 loc-*（预置用固定 id）；缺省随机生成 */
+    agentId?: string;
   },
   locale: UiLocale = "zh",
 ): Promise<LocalAgentCard> {
   validateSegment(userId);
   const { name, role, background } = normalizeIdentity(input, locale);
-  const agentId = newLocalAgentId();
+  const agentId = input.agentId?.trim() ? requireLocalAgentId(input.agentId.trim()) : newLocalAgentId();
   const root = localAgentRoot(userDataRoot, userId, agentId);
   if (fs.existsSync(root)) throw new LocalAgentError(t("la.err.createFailed", locale));
 
@@ -194,6 +202,8 @@ export async function createLocalAgent(
     }
 
     const digest = digestOfPi(cwd);
+    const presetKey =
+      typeof input.presetKey === "string" && input.presetKey.trim() ? input.presetKey.trim() : undefined;
     const stored: StoredInstance = {
       kind: "local",
       user_id: userId,
@@ -209,6 +219,7 @@ export async function createLocalAgent(
       project_trust: "granted",
       created_at: now,
       updated_at: now,
+      ...(presetKey ? { preset_key: presetKey } : {}),
       ...(avatarMime && avatarFile ? { avatar_mime: avatarMime, avatar_file: avatarFile } : {}),
     };
     writeStoredInstance(root, stored);
@@ -406,6 +417,105 @@ export async function importPublishedAsLocalDraft(
   stored.updated_at = new Date().toISOString();
   writeStoredInstance(root, stored);
   return bindLocalPublishedAgent(userDataRoot, userId, card.agentId, publishedId);
+}
+
+/**
+ * 用运行包表面文件覆盖 cwd/.pi（预置升版 / 从模板同步）。
+ * 名片仍以 instance 为准：写完后按 name/role/background 重写 SYSTEM.md。
+ */
+export function applyLocalAgentPackageFiles(
+  userDataRoot: string,
+  userId: string,
+  agentId: string,
+  packageFiles: Record<string, Uint8Array>,
+  locale: UiLocale = "zh",
+): LocalAgentCard {
+  const root = ensureLocalAgent(userDataRoot, userId, agentId);
+  const stored = readStoredInstance(root);
+  const cwd = path.join(root, "cwd");
+  const pi = path.join(cwd, ".pi");
+  fs.mkdirSync(pi, { recursive: true });
+
+  // 先清掉旧包表面目录，避免升版删技能后残留
+  for (const name of ["skills", "hooks"]) {
+    const dir = path.join(pi, name);
+    if (fs.existsSync(dir)) fs.rmSync(dir, { recursive: true, force: true });
+  }
+  for (const name of ["AGENTS.md", "mcp.json", "settings.json", "APPEND_SYSTEM.md"]) {
+    fs.rmSync(path.join(pi, name), { force: true });
+  }
+
+  for (const [relative, bytes] of Object.entries(packageFiles)) {
+    const normalized = relative.replace(/\\/g, "/");
+    if (
+      !normalized ||
+      normalized.endsWith("/") ||
+      normalized.includes("..") ||
+      path.isAbsolute(normalized) ||
+      normalized === "SYSTEM.md"
+    ) {
+      continue;
+    }
+    const target = path.resolve(pi, normalized);
+    if (!target.startsWith(`${pi}${path.sep}`) && target !== pi) continue;
+    fs.mkdirSync(path.dirname(target), { recursive: true });
+    fs.writeFileSync(target, Buffer.from(bytes));
+  }
+
+  writeSystemMd(
+    cwd,
+    composeSystemPrompt(
+      { name: stored.name, role: stored.role, background: stored.background },
+      locale,
+    ),
+    locale,
+  );
+  projectAgentsMdToRuntime(root);
+  stored.package_digest = digestOfPi(cwd);
+  stored.updated_at = new Date().toISOString();
+  writeStoredInstance(root, stored);
+  return toPublicCard(stored, root);
+}
+
+/** 可选：覆盖出厂头像（仅当仍是 assets/avatar.* 时由预置升版调用）。 */
+export function replaceLocalAgentAvatarFile(
+  userDataRoot: string,
+  userId: string,
+  agentId: string,
+  avatarPath: string,
+  locale: UiLocale = "zh",
+): LocalAgentCard {
+  const root = ensureLocalAgent(userDataRoot, userId, agentId);
+  if (!fs.existsSync(avatarPath) || !fs.statSync(avatarPath).isFile()) {
+    throw new LocalAgentError(t("la.err.invalidRequest", locale));
+  }
+  const bytes = fs.readFileSync(avatarPath);
+  const ext = path.extname(avatarPath).toLowerCase();
+  const mime =
+    ext === ".png"
+      ? "image/png"
+      : ext === ".jpg" || ext === ".jpeg"
+        ? "image/jpeg"
+        : ext === ".webp"
+          ? "image/webp"
+          : null;
+  if (!mime) throw new LocalAgentError(t("la.err.avatarType", locale));
+  if (bytes.byteLength > MAX_AVATAR_BYTES) {
+    throw new LocalAgentError(t("la.err.avatarSize", locale));
+  }
+  const previous = readStoredInstance(root);
+  removeAvatar(root, previous.avatar_file);
+  fs.mkdirSync(path.join(root, "assets"), { recursive: true });
+  const avatarFile = `assets/avatar${ext === ".jpeg" ? ".jpg" : ext || ".png"}`;
+  fs.writeFileSync(path.join(root, avatarFile), bytes, { mode: 0o600 });
+  const stored: StoredInstance = {
+    ...previous,
+    avatar_mime: mime,
+    avatar_file: avatarFile,
+    updated_at: new Date().toISOString(),
+  };
+  writeStoredInstance(root, stored);
+  return toPublicCard(stored, root);
 }
 
 /** 将本机 Agent 已安装的 skill 目录打成 .zip，写入用户选定的绝对路径。 */
@@ -738,6 +848,9 @@ function readStoredInstance(root: string): StoredInstance {
     ...(typeof value.published_agent_id === "string" && value.published_agent_id.trim()
       ? { published_agent_id: value.published_agent_id.trim() }
       : {}),
+    ...(typeof value.preset_key === "string" && value.preset_key.trim()
+      ? { preset_key: value.preset_key.trim() }
+      : {}),
     ...(typeof value.avatar_mime === "string" && typeof value.avatar_file === "string"
       ? { avatar_mime: value.avatar_mime, avatar_file: value.avatar_file }
       : {}),
@@ -766,6 +879,7 @@ function toPublicCard(stored: StoredInstance, root: string): LocalAgentCard {
     createdAt: stored.created_at,
     updatedAt: stored.updated_at,
     ...(stored.published_agent_id ? { publishedAgentId: stored.published_agent_id } : {}),
+    ...(stored.preset_key ? { presetKey: stored.preset_key } : {}),
     ...(stored.avatar_file && stored.avatar_mime
       ? { avatarUrl: avatarDataUrl(root, stored.avatar_file, stored.avatar_mime) }
       : {}),

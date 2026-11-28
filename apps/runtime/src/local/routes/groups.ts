@@ -14,6 +14,7 @@ import type { GroupRoom } from "../../session/group/types.js";
 import { MAX_ATTACHMENT_BODY_BYTES, parsePromptAttachments, removeStagedAttachment, stageAttachment, stageAttachmentFromPath } from "../../session/workspace/attachments.js";
 import { reconcileGroups, pushGroupDelete, pushGroupMeta, pushGroupTitle } from "../group-cloud.js";
 import { resolveGroupMembers } from "../group-member-names.js";
+import { ensureSyncedGroupMembers } from "../group-member-sync.js";
 import {
   bearer,
   json,
@@ -23,6 +24,7 @@ import {
   requireUserId,
   sendNodeJson,
   text,
+  uiLocaleFromRequest,
   type LocalAppDeps,
   type LocalAppEnv,
 } from "../http.js";
@@ -31,9 +33,19 @@ export function registerGroupRoutes(app: Hono<LocalAppEnv>, deps: LocalAppDeps):
   app.get("/groups", async (c) => {
     const token = bearer(c);
     const userId = requireUserId(c.req.query("user_id") ?? "");
+    const locale = uiLocaleFromRequest(c);
     const localRooms = deps.groupTurns.list(userId);
     // 云端↔本机元数据 reconcile：缺壳则下拉；本机有云端无则补传；游客 401 跳过
-    await reconcileGroups(deps.config.backendUrl, token, localRooms, (cloud) => {
+    // 拉壳前先 sync 成员运行包（与 team recruit 同形），否则跨设备只有壳+头像、无法开聊
+    await reconcileGroups(deps.config.backendUrl, token, localRooms, async (cloud) => {
+      await ensureSyncedGroupMembers({
+        userDataRoot: deps.config.userDataRoot,
+        backendUrl: deps.config.backendUrl,
+        token,
+        userId,
+        agentIds: cloud.members,
+        locale,
+      });
       deps.groups.ensureFromCloud({
         id: cloud.groupId,
         userId,
@@ -41,6 +53,26 @@ export function registerGroupRoutes(app: Hono<LocalAppEnv>, deps: LocalAppDeps):
         members: resolveGroupMembers(deps.config.userDataRoot, userId, cloud.members),
       });
     });
+    // 已有群壳但缺投影（历史只落壳）：列表时补 sync，修好跨设备半拉状态
+    for (const room of deps.groupTurns.list(userId)) {
+      const agentIds = room.members.map((member) => member.agentId);
+      await ensureSyncedGroupMembers({
+        userDataRoot: deps.config.userDataRoot,
+        backendUrl: deps.config.backendUrl,
+        token,
+        userId,
+        agentIds,
+        locale,
+      });
+      // sync 后把仍是 agentId 的显示名换成投影名片（只改本机，不打云）
+      const resolved = resolveGroupMembers(deps.config.userDataRoot, userId, agentIds);
+      const namesImproved = resolved.some(
+        (member, index) => member.name !== room.members[index]?.name,
+      );
+      if (namesImproved) {
+        deps.groups.store.setMembers(userId, room.id, resolved, room.defaultHolderId);
+      }
+    }
     const rooms = deps.groupTurns.list(userId);
     return json(c, 200, {
       groups: rooms.map((room) => {
@@ -244,11 +276,23 @@ export function registerGroupRoutes(app: Hono<LocalAppEnv>, deps: LocalAppDeps):
   });
 
   app.post("/groups/:groupId/messages", async (c) => {
-    bearer(c);
+    const token = bearer(c);
     const body = await readJson(c);
     const userId = text(body, "user_id");
     const groupId = c.req.param("groupId");
+    const locale = uiLocaleFromRequest(c);
     try {
+      // 发消息前再补 sync：列表未到或曾失败时，开聊路径与单聊 resolveVisit 对齐
+      const peek = deps.groups.store.peek(userId, groupId);
+      await ensureSyncedGroupMembers({
+        userDataRoot: deps.config.userDataRoot,
+        backendUrl: deps.config.backendUrl,
+        token,
+        userId,
+        agentIds: peek.members.map((member) => member.agentId),
+        locale,
+      });
+      deps.delegation.bindAuth(userId, token);
       const room = deps.groupTurns.post(userId, groupId, text(body, "text"));
       return json(c, 200, { room: pagedRoom(room), liveTurnId: deps.groupTurns.liveTurnId(userId, groupId) });
     } catch (error) {
@@ -257,12 +301,23 @@ export function registerGroupRoutes(app: Hono<LocalAppEnv>, deps: LocalAppDeps):
   });
 
   app.post("/groups/:groupId/messages/:messageId", async (c) => {
-    bearer(c);
+    const token = bearer(c);
     const body = await readJson(c);
     const userId = text(body, "user_id");
     const groupId = c.req.param("groupId");
     const messageId = c.req.param("messageId");
+    const locale = uiLocaleFromRequest(c);
     try {
+      const peek = deps.groups.store.peek(userId, groupId);
+      await ensureSyncedGroupMembers({
+        userDataRoot: deps.config.userDataRoot,
+        backendUrl: deps.config.backendUrl,
+        token,
+        userId,
+        agentIds: peek.members.map((member) => member.agentId),
+        locale,
+      });
+      deps.delegation.bindAuth(userId, token);
       const room = await deps.groupTurns.edit(userId, groupId, messageId, text(body, "text"));
       return json(c, 200, { room: pagedRoom(room), liveTurnId: deps.groupTurns.liveTurnId(userId, groupId) });
     } catch (error) {
