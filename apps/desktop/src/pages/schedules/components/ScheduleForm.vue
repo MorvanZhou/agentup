@@ -12,6 +12,7 @@ import type {
   ScheduleUploadFileInputDto,
 } from "../../../shared/api/runtime/schedules";
 import AppSelect, { type AppSelectOption } from "../../../shared/components/AppSelect.vue";
+import AppTimeSelect from "../../../shared/components/AppTimeSelect.vue";
 import type { AgentCard, AvailableProviderModel } from "../../../shared/model/runtime/runtime";
 import { showToast } from "../../../shared/model/ui/toast";
 import { t } from "../../../shared/model/ui/ui-locale";
@@ -24,7 +25,9 @@ import {
   formatFileSize,
   localTimezone,
   parseTriggerToPreset,
+  sortWeekdays,
   type FrequencyPreset,
+  type WeekdayValue,
 } from "../model/schedule-view";
 
 export type ScheduleFormSubmitPayload = ScheduleCreateInput & {
@@ -124,7 +127,7 @@ const form = reactive({
   command: props.draft?.command ?? props.initial?.command ?? "",
   preset: initTrigger.preset as FrequencyPreset,
   time: initTrigger.time,
-  weekday: initTrigger.weekday,
+  weekdays: [...initTrigger.weekdays] as WeekdayValue[],
   intervalAmount: initTrigger.intervalAmount,
   intervalUnit: initTrigger.intervalUnit,
   cronExpr: initTrigger.cronExpr,
@@ -247,7 +250,8 @@ const presetTabs = computed<Array<{ id: FrequencyPreset; label: string }>>(() =>
   return tabs;
 });
 
-const weekdayOptions = computed<AppSelectOption[]>(() => [
+/** 周一→周日芯片；可多选，至少保留一天。 */
+const weekdayOptions = computed<Array<{ value: WeekdayValue; label: string }>>(() => [
   { value: "1", label: t("schedulesWeekday1") },
   { value: "2", label: t("schedulesWeekday2") },
   { value: "3", label: t("schedulesWeekday3") },
@@ -256,6 +260,18 @@ const weekdayOptions = computed<AppSelectOption[]>(() => [
   { value: "6", label: t("schedulesWeekday6") },
   { value: "0", label: t("schedulesWeekday0") },
 ]);
+
+function toggleWeekday(day: WeekdayValue): void {
+  if (props.busy) return;
+  const selected = new Set(form.weekdays);
+  if (selected.has(day)) {
+    if (selected.size <= 1) return;
+    selected.delete(day);
+  } else {
+    selected.add(day);
+  }
+  form.weekdays = sortWeekdays([...selected]);
+}
 
 const intervalUnitOptions = computed<AppSelectOption[]>(() => [
   { value: "m", label: t("schedulesIntervalUnitM") },
@@ -281,6 +297,7 @@ const canSubmit = computed(() => {
   if (form.scopeType === "agent" && !form.agentId) return false;
   if (form.scopeType === "group" && (!form.groupId || !form.executorAgentId)) return false;
   if (form.preset === "cron" && form.cronExpr.trim().split(/\s+/).length !== 5) return false;
+  if (form.preset === "weekly" && form.weekdays.length === 0) return false;
   if (form.preset === "interval" && (!Number.isFinite(form.intervalAmount) || form.intervalAmount < 1)) {
     return false;
   }
@@ -394,7 +411,7 @@ function handleSubmit(): void {
   const trigger = buildTriggerFromPreset({
     preset: form.preset,
     time: form.time,
-    weekday: form.weekday,
+    weekdays: form.weekdays,
     intervalAmount: form.intervalAmount,
     intervalUnit: form.intervalUnit,
     cronExpr: form.cronExpr,
@@ -493,11 +510,16 @@ function handleSubmit(): void {
           {{ t("schedulesFieldTargetAgent") }}
           <span class="text-destructive" aria-hidden="true">*</span>
         </span>
+        <!-- 可选人多时靠关键词过滤 label / id -->
         <AppSelect
           v-model="form.agentId"
+          searchable
+          hide-label
           :label="t('schedulesFieldTargetAgent')"
           :options="agentOptions"
           :disabled="busy || agentOptions.length === 0"
+          :search-placeholder="t('schedulesSelectSearchAgent')"
+          :search-empty="t('schedulesSelectSearchEmpty')"
         />
       </div>
 
@@ -517,9 +539,13 @@ function handleSubmit(): void {
             </span>
             <AppSelect
               v-model="form.groupId"
+              searchable
+              hide-label
               :label="t('schedulesFieldTargetGroup')"
               :options="groupOptions"
               :disabled="busy"
+              :search-placeholder="t('schedulesSelectSearchGroup')"
+              :search-empty="t('schedulesSelectSearchEmpty')"
             />
           </div>
           <div class="flex flex-col gap-1.5">
@@ -529,9 +555,13 @@ function handleSubmit(): void {
             </span>
             <AppSelect
               v-model="form.executorAgentId"
+              searchable
+              hide-label
               :label="t('schedulesFieldExecutor')"
               :options="executorOptions"
               :disabled="busy || executorOptions.length === 0"
+              :search-placeholder="t('schedulesSelectSearchExecutor')"
+              :search-empty="t('schedulesSelectSearchEmpty')"
             />
           </div>
         </template>
@@ -561,35 +591,54 @@ function handleSubmit(): void {
         </button>
       </div>
 
-      <!-- 频率子项：外层统一标签；AppSelect hideLabel 避免双标签把控件顶歪 -->
+      <!-- 频率子项：每周几多选芯片 + 触发时间 -->
       <div
         v-if="form.preset === 'daily' || form.preset === 'weekly'"
-        class="grid items-start gap-3 sm:grid-cols-2"
+        class="flex flex-col gap-3"
       >
+        <!-- 周几多选：灰阶选中，至少一天 -->
         <div v-if="form.preset === 'weekly'" class="flex min-w-0 flex-col gap-1.5">
           <span class="text-xs leading-4 text-muted-foreground">
             {{ t("schedulesFieldWeekday") }}
             <span class="text-destructive" aria-hidden="true">*</span>
           </span>
-          <AppSelect
-            v-model="form.weekday"
-            hide-label
-            :label="t('schedulesFieldWeekday')"
-            :options="weekdayOptions"
-            :disabled="busy"
-          />
+          <div
+            class="flex flex-wrap gap-1.5"
+            role="group"
+            :aria-label="t('schedulesFieldWeekday')"
+            data-testid="schedule-weekday-multi"
+          >
+            <button
+              v-for="opt in weekdayOptions"
+              :key="opt.value"
+              type="button"
+              class="min-h-8 min-w-9 rounded-lg border px-2.5 text-xs font-medium transition"
+              :class="
+                form.weekdays.includes(opt.value)
+                  ? 'border-foreground/20 bg-muted font-semibold text-foreground'
+                  : 'border-rule bg-background text-muted-foreground hover:bg-muted hover:text-foreground'
+              "
+              :aria-pressed="form.weekdays.includes(opt.value)"
+              :disabled="busy"
+              @click="toggleWeekday(opt.value)"
+            >
+              {{ opt.label }}
+            </button>
+          </div>
         </div>
-        <div class="flex min-w-0 flex-col gap-1.5">
-          <label for="schedule-time-input" class="text-xs leading-4 text-muted-foreground">
+        <!-- 时分双列下拉，与 AppSelect 同系，避开原生 time 在 Electron 里的分裂样式 -->
+        <div class="flex min-w-0 flex-col gap-1.5 sm:max-w-xs">
+          <span class="text-xs leading-4 text-muted-foreground">
             {{ t("schedulesFieldTime") }}
             <span class="text-destructive" aria-hidden="true">*</span>
-          </label>
-          <input
-            id="schedule-time-input"
+          </span>
+          <AppTimeSelect
             v-model="form.time"
-            type="time"
+            hide-label
+            :label="t('schedulesFieldTime')"
+            :hour-label="t('schedulesTimeHour')"
+            :minute-label="t('schedulesTimeMinute')"
             :disabled="busy"
-            class="box-border min-h-9 w-full rounded-lg border border-rule bg-background px-3 text-sm text-foreground outline-none focus:ring-2 focus:ring-accent/15 disabled:opacity-50"
           />
         </div>
       </div>

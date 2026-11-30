@@ -11,15 +11,70 @@ import { t, tf } from "../../../shared/model/ui/ui-locale";
 
 export type FrequencyPreset = "daily" | "weekly" | "interval" | "cron";
 
+/** 周几：0=周日 … 6=周六；UI 展示顺序为周一到周日。 */
+export type WeekdayValue = "0" | "1" | "2" | "3" | "4" | "5" | "6";
+
 export type ParsedFrequencyPreset = {
   preset: FrequencyPreset;
   time: string;
-  weekday: string;
+  /** weekly 多选；至少一天。其它 preset 可忽略，默认 ["1"]。 */
+  weekdays: WeekdayValue[];
   intervalAmount: number;
   intervalUnit: "m" | "h" | "d";
   cronExpr: string;
   timezone: string;
 };
+
+/** 周一→周日，方便表单芯片与摘要排序。 */
+const WEEKDAY_ORDER: WeekdayValue[] = ["1", "2", "3", "4", "5", "6", "0"];
+
+export function sortWeekdays(days: readonly string[]): WeekdayValue[] {
+  const set = new Set<WeekdayValue>();
+  for (const raw of days) {
+    const n = Number(raw);
+    if (!Number.isInteger(n) || n < 0 || n > 6) continue;
+    set.add(String(n) as WeekdayValue);
+  }
+  return WEEKDAY_ORDER.filter((d) => set.has(d));
+}
+
+/**
+ * 解析 cron 周字段为多选 weekdays。
+ * 支持 `5` / `1,3,5` / `1-5` / `7`（=0）；含步长或非法则返回 null（回落自定义 Cron）。
+ */
+export function parseCronWeekdays(dowRaw: string): WeekdayValue[] | null {
+  const raw = dowRaw.trim();
+  if (!raw || raw === "*") return null;
+  const days = new Set<number>();
+  for (const partRaw of raw.split(",")) {
+    const part = partRaw.trim();
+    if (!part || part.includes("/")) return null;
+    if (part.includes("-")) {
+      const [sRaw, eRaw, rest] = part.split("-");
+      if (rest !== undefined || sRaw === undefined || eRaw === undefined) return null;
+      let start = Number(sRaw);
+      let end = Number(eRaw);
+      if (!Number.isInteger(start) || !Number.isInteger(end)) return null;
+      if (start === 7) start = 0;
+      if (end === 7) end = 0;
+      if (start < 0 || start > 6 || end < 0 || end > 6) return null;
+      // 跨周日区间（如 5-1）按 cron 字面从 start 走到 end 不直观，回落 Cron 页
+      if (start <= end) {
+        for (let d = start; d <= end; d += 1) days.add(d);
+      } else {
+        return null;
+      }
+    } else {
+      let n = Number(part);
+      if (!Number.isInteger(n)) return null;
+      if (n === 7) n = 0;
+      if (n < 0 || n > 6) return null;
+      days.add(n);
+    }
+  }
+  if (days.size === 0) return null;
+  return sortWeekdays([...days].map(String));
+}
 
 export function localTimezone(): string {
   try {
@@ -31,31 +86,33 @@ export function localTimezone(): string {
   return "UTC";
 }
 
+function defaultPresetFields(
+  partial: Partial<ParsedFrequencyPreset> & Pick<ParsedFrequencyPreset, "preset" | "timezone">,
+): ParsedFrequencyPreset {
+  return {
+    time: "09:00",
+    weekdays: ["1"],
+    intervalAmount: 1,
+    intervalUnit: "h",
+    cronExpr: "0 9 * * *",
+    ...partial,
+  };
+}
+
 /** 将后端 trigger 反解为表单频率预设，无法匹配每天/每周时回落到自定义 Cron。 */
 export function parseTriggerToPreset(trigger?: ScheduleTriggerDto | null): ParsedFrequencyPreset {
   const timezone = trigger?.timezone || localTimezone();
   if (!trigger) {
-    return {
-      preset: "daily",
-      time: "09:00",
-      weekday: "1",
-      intervalAmount: 1,
-      intervalUnit: "h",
-      cronExpr: "0 9 * * *",
-      timezone,
-    };
+    return defaultPresetFields({ preset: "daily", timezone });
   }
   if (trigger.kind === "interval") {
     const match = /^(\d+)\s*(m|h|d)$/i.exec(trigger.expr.trim());
-    return {
+    return defaultPresetFields({
       preset: "interval",
-      time: "09:00",
-      weekday: "1",
+      timezone,
       intervalAmount: match ? Math.max(1, Number(match[1])) : 1,
       intervalUnit: (match?.[2]?.toLowerCase() as "m" | "h" | "d") ?? "h",
-      cronExpr: "0 9 * * *",
-      timezone,
-    };
+    });
   }
 
   const fields = trigger.expr.trim().split(/\s+/);
@@ -70,39 +127,32 @@ export function parseTriggerToPreset(trigger?: ScheduleTriggerDto | null): Parse
       const hh = String(Number(hour)).padStart(2, "0");
       const mm = String(Number(min)).padStart(2, "0");
       if (dow === "*") {
-        return {
+        return defaultPresetFields({
           preset: "daily",
           time: `${hh}:${mm}`,
-          weekday: "1",
-          intervalAmount: 1,
-          intervalUnit: "h",
           cronExpr: trigger.expr,
           timezone,
-        };
+        });
       }
-      if (/^[0-6]$/.test(dow ?? "")) {
-        return {
+      const weekdays = parseCronWeekdays(dow ?? "");
+      // 七天全选等价每天，仍归 daily，避免 weekly 芯片全亮却语义是「每天」
+      if (weekdays && weekdays.length > 0 && weekdays.length < 7) {
+        return defaultPresetFields({
           preset: "weekly",
           time: `${hh}:${mm}`,
-          weekday: dow!,
-          intervalAmount: 1,
-          intervalUnit: "h",
+          weekdays,
           cronExpr: trigger.expr,
           timezone,
-        };
+        });
       }
     }
   }
 
-  return {
+  return defaultPresetFields({
     preset: "cron",
-    time: "09:00",
-    weekday: "1",
-    intervalAmount: 1,
-    intervalUnit: "h",
     cronExpr: trigger.expr || "0 9 * * *",
     timezone,
-  };
+  });
 }
 
 /** 将表单频率预设组装为 runtime 标准 trigger。 */
@@ -130,7 +180,8 @@ export function buildTriggerFromPreset(state: ParsedFrequencyPreset): ScheduleTr
     const [hRaw, mRaw] = state.time.split(":");
     const h = clampInt(Number(hRaw), 0, 23);
     const m = clampInt(Number(mRaw), 0, 59);
-    const dow = clampInt(Number(state.weekday), 0, 6);
+    const days = sortWeekdays(state.weekdays);
+    const dow = (days.length > 0 ? days : (["1"] as WeekdayValue[])).join(",");
     return {
       kind: "cron",
       expr: `${m} ${h} * * ${dow}`,
@@ -159,8 +210,11 @@ export function formatScheduleTrigger(trigger?: ScheduleTriggerDto | null): stri
     return `${t("schedulesPresetDaily")} ${parsed.time}`;
   }
   if (parsed.preset === "weekly") {
-    const dayKey = `schedulesWeekday${parsed.weekday}` as Parameters<typeof t>[0];
-    return `${t("schedulesPresetWeekly")} ${t(dayKey)} ${parsed.time}`;
+    const days = sortWeekdays(parsed.weekdays);
+    const labels = (days.length > 0 ? days : (["1"] as WeekdayValue[])).map((d) =>
+      t(`schedulesWeekday${d}` as Parameters<typeof t>[0]),
+    );
+    return `${t("schedulesPresetWeekly")} ${labels.join(t("schedulesWeekdayJoin"))} ${parsed.time}`;
   }
   return tf("schedulesTriggerCronDesc", {
     expr: trigger.expr,

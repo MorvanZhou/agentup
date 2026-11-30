@@ -24,6 +24,7 @@ import { resetSessionSchedulesBucketsForTest } from "../../src/pages/schedules/m
 import {
   buildTriggerFromPreset,
   formatScheduleModelLabel,
+  formatScheduleTrigger,
   parseTriggerToPreset,
   resolveScheduleTargetDisplay,
 } from "../../src/pages/schedules/model/schedule-view";
@@ -231,14 +232,41 @@ describe("schedules L0 helpers & proposal parser contracts", () => {
       timezone: "UTC",
     });
 
+    // 单日 weekly 仍可用（旧路径）
     const weekly = parseTriggerToPreset({ kind: "cron", expr: "30 18 * * 5", timezone: "UTC" });
     expect(weekly.preset).toBe("weekly");
-    expect(weekly.weekday).toBe("5");
+    expect(weekly.weekdays).toEqual(["5"]);
     expect(buildTriggerFromPreset(weekly)).toEqual({
       kind: "cron",
       expr: "30 18 * * 5",
       timezone: "UTC",
     });
+
+    // 多选周几：列表 / 区间都能反解并 round-trip
+    const multi = parseTriggerToPreset({
+      kind: "cron",
+      expr: "0 9 * * 1,3,5",
+      timezone: "Asia/Shanghai",
+    });
+    expect(multi.preset).toBe("weekly");
+    expect(multi.weekdays).toEqual(["1", "3", "5"]);
+    expect(buildTriggerFromPreset(multi)).toEqual({
+      kind: "cron",
+      expr: "0 9 * * 1,3,5",
+      timezone: "Asia/Shanghai",
+    });
+
+    const range = parseTriggerToPreset({ kind: "cron", expr: "15 7 * * 1-5", timezone: "UTC" });
+    expect(range.preset).toBe("weekly");
+    expect(range.weekdays).toEqual(["1", "2", "3", "4", "5"]);
+    expect(buildTriggerFromPreset({ ...range, weekdays: ["1", "5", "0"] })).toEqual({
+      kind: "cron",
+      expr: "15 7 * * 1,5,0",
+      timezone: "UTC",
+    });
+    expect(formatScheduleTrigger({ kind: "cron", expr: "0 9 * * 1,5", timezone: "UTC" })).toContain(
+      "09:00",
+    );
 
     const interval = parseTriggerToPreset({ kind: "interval", expr: "45m", timezone: "UTC" });
     expect(interval.preset).toBe("interval");
@@ -412,6 +440,25 @@ describe("schedules Vue component mount checks (full & sparse)", () => {
     ackCheckbox.dispatchEvent(new Event("change", { bubbles: true }));
     await nextTick();
     expect(latestCanSubmit).toBe(true);
+
+    // weekly 多选芯片：切换到每周后可勾选多天，至少保留一天
+    const weeklyTab = Array.from(host.querySelectorAll("button")).find((btn) =>
+      /每周定时|Weekly/i.test(btn.textContent ?? ""),
+    );
+    expect(weeklyTab).toBeTruthy();
+    weeklyTab!.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    await nextTick();
+    const multi = host.querySelector("[data-testid='schedule-weekday-multi']");
+    expect(multi).not.toBeNull();
+    const dayButtons = Array.from(multi!.querySelectorAll("button"));
+    expect(dayButtons.length).toBe(7);
+    const pressedBefore = dayButtons.filter((b) => b.getAttribute("aria-pressed") === "true");
+    expect(pressedBefore.length).toBeGreaterThanOrEqual(1);
+    const unpressed = dayButtons.find((b) => b.getAttribute("aria-pressed") !== "true");
+    unpressed?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    await nextTick();
+    const pressedAfter = dayButtons.filter((b) => b.getAttribute("aria-pressed") === "true");
+    expect(pressedAfter.length).toBe(pressedBefore.length + 1);
   });
 
   it("mounts ScheduleProposalCard (default checked, expandable prompt, persistent created/updated/deleted states)", async () => {

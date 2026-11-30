@@ -12,6 +12,7 @@ import {
 import {
   buildTriggerFromPreset,
   localTimezone,
+  sortWeekdays,
 } from "../../../schedules/model/schedule-view";
 
 export type ScheduleProposalAction = "create" | "update" | "delete";
@@ -359,16 +360,20 @@ export function scheduleProposalsFromParts(
             : localTimezone();
         const rawAmount = Number(input.interval_value ?? input.intervalAmount ?? 1);
         const rawUnit = input.interval_unit ?? input.intervalUnit;
+        // 旧工具仍可能只给单个 weekday；新字段 weekdays 优先
+        const weekdaysRaw = Array.isArray(input.weekdays)
+          ? input.weekdays.map((d) => String(d))
+          : typeof input.weekday === "number" || typeof input.weekday === "string"
+            ? [String(input.weekday)]
+            : ["1"];
+        const weekdays = sortWeekdays(weekdaysRaw);
         trigger = buildTriggerFromPreset({
           preset: presetRaw,
           time:
             typeof input.time === "string" && input.time.trim()
               ? input.time.trim()
               : "09:00",
-          weekday:
-            typeof input.weekday === "number" || typeof input.weekday === "string"
-              ? String(input.weekday)
-              : "1",
+          weekdays: weekdays.length > 0 ? weekdays : ["1"],
           intervalAmount: Number.isFinite(rawAmount) ? Math.max(1, Math.floor(rawAmount)) : 1,
           intervalUnit:
             rawUnit === "m" || rawUnit === "h" || rawUnit === "d" ? rawUnit : "h",
