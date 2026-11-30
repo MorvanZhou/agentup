@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { useAuiState } from "@assistant-ui/vue";
 import {
+  ClockIcon,
   EllipsisVerticalIcon,
   FolderIcon,
   MessageSquarePlusIcon,
@@ -108,6 +109,12 @@ const menuItems = computed<AppDropdownItem[]>(() => {
       disabled: !name.value || agentSettingsLocked.value,
       hint: agentSettingsLocked.value ? t("threadAgentSettingsLocked") : undefined,
     },
+    {
+      id: "schedules",
+      label: t("threadSchedules"),
+      icon: ClockIcon,
+      disabled: !name.value,
+    },
   ];
   if (!extras.value.personal) {
     items.push({
@@ -139,6 +146,14 @@ function onSelect(id: string): void {
   }
   if (id === "agent-settings") {
     openAgentSettings();
+    return;
+  }
+  // 单聊入口直接进创建表单（预填当前 Agent），不经列表页
+  if (id === "schedules") {
+    void router.push({
+      name: "schedules-new",
+      ...(agentId ? { query: { agentId } } : {}),
+    });
     return;
   }
   if (id === "update") {

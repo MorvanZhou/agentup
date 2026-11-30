@@ -27,6 +27,7 @@ export function desktopPulseIsActive(input: {
   runningJobs: readonly unknown[];
   unseenDelegations: readonly unknown[];
   unseenJobs: readonly unknown[];
+  runningScheduleIds?: readonly string[];
   groups: ReadonlyArray<{ phase?: string; holderSpeaking?: boolean }>;
 }): boolean {
   if (input.busyAgentIds.length > 0) return true;
@@ -37,6 +38,7 @@ export function desktopPulseIsActive(input: {
   if (input.runningJobs.length > 0) return true;
   if (input.unseenDelegations.length > 0) return true;
   if (input.unseenJobs.length > 0) return true;
+  if (input.runningScheduleIds && input.runningScheduleIds.length > 0) return true;
   return input.groups.some(
     (room) => room.holderSpeaking === true || (room.phase != null && room.phase !== "idle"),
   );

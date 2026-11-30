@@ -142,4 +142,14 @@ export const en: Record<string, string> = {
   "work.interruptedByExit": "The app exited before this work finished.",
 
   "group.holderUnopenable": "This member's session could not be opened",
+
+  "schedule.unattendedAckRequired": "You must acknowledge unattended execution permissions before creating a scheduled task.",
+  "schedule.notFound": "Scheduled task not found.",
+  "schedule.runNotFound": "Scheduled run record not found.",
+  "schedule.alreadyRunning": "This scheduled task is already running.",
+  "schedule.skippedBusy": "Skipped because the previous run was still in progress.",
+  "schedule.modelUnavailable": "The configured model for this scheduled task is unavailable or disabled.",
+  "schedule.noModelConfigured": "No available model is configured. Configure a provider in Settings first.",
+  "schedule.agentUnavailable": "Could not open the Agent assigned to this scheduled task.",
+  "schedule.groupUnavailable": "The group no longer exists or the executor member was removed.",
 };

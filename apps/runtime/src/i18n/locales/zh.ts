@@ -141,4 +141,14 @@ export const zh: Record<string, string> = {
   "work.interruptedByExit": "应用已退出，这项工作在完成前中断",
 
   "group.holderUnopenable": "无法打开这位成员的会话",
+
+  "schedule.unattendedAckRequired": "创建定时任务前必须确认知晓无人值守自动放行规则",
+  "schedule.notFound": "定时任务不存在",
+  "schedule.runNotFound": "执行记录不存在",
+  "schedule.alreadyRunning": "该定时任务正在执行中",
+  "schedule.skippedBusy": "上一轮仍在执行中，本轮自动跳过",
+  "schedule.modelUnavailable": "任务配置的模型不可用或已被禁用，请在设置或任务中更换模型",
+  "schedule.noModelConfigured": "尚未配置可用模型，请先在设置或对应会话中配置模型",
+  "schedule.agentUnavailable": "无法打开执行该任务的 Agent",
+  "schedule.groupUnavailable": "所属群聊不存在或执行成员已不在群内",
 };

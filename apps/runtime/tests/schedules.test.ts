@@ -1,0 +1,385 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+
+import { setModelEnabled, upsertProviderConnection } from "../src/config/provider/index.js";
+import { createLocalAgent } from "../src/local/agents/local-agent.js";
+import { ApprovalBroker } from "../src/session/hitl/approval/index.js";
+import { GroupStore } from "../src/session/group/index.js";
+import { writeSessionModelRef } from "../src/session/model/session-model.js";
+import { computeNextRunAt, validateScheduleTrigger } from "../src/session/schedule/cron.js";
+import { ScheduleService } from "../src/session/schedule/service.js";
+import { ScheduleStore } from "../src/session/schedule/store.js";
+import { createUnattendedApprovalExtension } from "../src/session/schedule/unattended-policy.js";
+
+let dataRoot = "";
+
+beforeEach(() => {
+  dataRoot = fs.mkdtempSync(path.join(os.tmpdir(), "agentup-schedules-"));
+});
+
+afterEach(() => {
+  fs.rmSync(dataRoot, { recursive: true, force: true });
+});
+
+function seedProviders(root: string) {
+  upsertProviderConnection(root, {
+    templateId: "ollama",
+    baseUrl: "http://127.0.0.1:11434/v1",
+    customModelId: "qwen2.5:7b",
+  });
+  upsertProviderConnection(root, {
+    templateId: "ollama",
+    baseUrl: "http://127.0.0.1:11434/v1",
+    customModelId: "deepseek-r1:8b",
+  });
+  setModelEnabled(root, { templateId: "ollama", modelId: "qwen2.5:7b" }, true);
+  setModelEnabled(root, { templateId: "ollama", modelId: "deepseek-r1:8b" }, true);
+}
+
+it("parses interval and 5-field cron triggers and rejects invalid expressions", () => {
+  expect(() => validateScheduleTrigger({ kind: "interval", expr: "0m", timezone: "UTC" })).toThrow();
+  expect(() => validateScheduleTrigger({ kind: "cron", expr: "99 * * * *", timezone: "UTC" })).toThrow();
+  expect(() => validateScheduleTrigger({ kind: "cron", expr: "0 9 * * *", timezone: "Mars/Phobos" })).toThrow();
+
+  const base = new Date("2026-11-30T08:30:00.000Z");
+  const nextInterval = computeNextRunAt({ kind: "interval", expr: "30m", timezone: "UTC" }, base);
+  expect(nextInterval).toBe("2026-11-30T09:00:00.000Z");
+
+  // Asia/Shanghai (UTC+8): 2026-11-30T00:30Z 是北京时间 08:30，每天 09:00 应落在 01:00Z
+  const nextCron = computeNextRunAt(
+    { kind: "cron", expr: "0 9 * * *", timezone: "Asia/Shanghai" },
+    new Date("2026-11-30T00:30:00.000Z"),
+  );
+  expect(nextCron).toBe("2026-11-30T01:00:00.000Z");
+});
+
+it("recovers interrupted running tasks on startup and skips missed runs without firing", () => {
+  const store = new ScheduleStore(dataRoot);
+  const created = store.create({
+    userId: "u1",
+    title: "早报",
+    scope: { type: "agent", agentId: "personal-assistant" },
+    prompt: "汇总今日待办",
+    trigger: { kind: "cron", expr: "0 9 * * *", timezone: "UTC" },
+    model: { mode: "inherit" },
+    unattendedAck: true,
+    now: new Date("2026-11-29T08:00:00.000Z"),
+  });
+  expect(created.nextRunAt).toBe("2026-11-29T09:00:00.000Z");
+
+  const orphanRun = store.createRun({
+    userId: "u1",
+    scheduleId: created.id,
+    triggerSource: "timer",
+    startedAt: "2026-11-29T09:00:00.000Z",
+  });
+  expect(orphanRun.status).toBe("running");
+
+  // 模拟关机错过 11-29 09:00 与 11-30 09:00，在 11-30 10:15 重启
+  store.recoverStartup(new Date("2026-11-30T10:15:00.000Z"));
+
+  const healedRun = store.getRun("u1", created.id, orphanRun.id);
+  expect(healedRun?.status).toBe("failed");
+  expect(healedRun?.error).toBeTruthy();
+
+  const updated = store.get("u1", created.id);
+  // 漏跑跳过：直接推进到未来 12-01 09:00，不补跑
+  expect(updated?.nextRunAt).toBe("2026-12-01T09:00:00.000Z");
+  expect(store.listRuns("u1", created.id)).toHaveLength(1);
+});
+
+it("unattended approval policy auto-allows regular tools in memory without mutating state.json and blocks computer takeover", async () => {
+  const broker = new ApprovalBroker(dataRoot);
+  const ext = createUnattendedApprovalExtension();
+  let handler!: (event: { toolCallId: string; toolName: string; input: Record<string, unknown> }, ctx: { cwd: string; signal?: AbortSignal }) => Promise<unknown>;
+  void ext({
+    on: (name: string, fn: typeof handler) => {
+      if (name === "tool_call") handler = fn;
+    },
+  } as never);
+
+  // bash、第三方 MCP、browser-use、后台 computer-use 自动放行
+  expect(await handler({ toolCallId: "1", toolName: "bash", input: { command: "ls" } }, { cwd: dataRoot })).toBeUndefined();
+  expect(await handler({ toolCallId: "2", toolName: "mcp__weather__forecast", input: { city: "SH" } }, { cwd: dataRoot })).toBeUndefined();
+  expect(await handler({ toolCallId: "3", toolName: "mcp__browser__browser_snapshot", input: {} }, { cwd: dataRoot })).toBeUndefined();
+  expect(await handler({ toolCallId: "4", toolName: "mcp__computer__click_element", input: { click_method: "ax" } }, { cwd: dataRoot })).toBeUndefined();
+
+  // Computer Use 接管真鼠标/置顶窗口（raise / global）必须硬拦截
+  const raiseRes = (await handler(
+    { toolCallId: "5", toolName: "mcp__computer__perform_secondary_action", input: { action: "raise" } },
+    { cwd: dataRoot },
+  )) as { block?: boolean; reason?: string };
+  expect(raiseRes?.block).toBe(true);
+
+  const globalClickRes = (await handler(
+    { toolCallId: "6", toolName: "mcp__computer__click_element", input: { click_method: "global" } },
+    { cwd: dataRoot },
+  )) as { block?: boolean; reason?: string };
+  expect(globalClickRes?.block).toBe(true);
+
+  // 不污染日常会话的 ApprovalBroker 授权表
+  expect(broker.allowsCommand("u1", "a1")).toBe(false);
+});
+
+it("executes due schedules in isolated workspace, resolves inherit/fixed models for agent & group, and records skipped_busy on overlap", async () => {
+  seedProviders(dataRoot);
+  const agent = await createLocalAgent(dataRoot, "u1", {
+    name: "日报员",
+    role: "分析师",
+    background: "整理日报",
+  });
+  // 给该 Agent 的一对一会话写入 deepseek-r1:8b，验证 inherit 读取它且不产生一对一新会话文件
+  const singleSessionFile = path.join(dataRoot, "users", "u1", "agents", agent.agentId, "sessions", "s1.jsonl");
+  fs.mkdirSync(path.dirname(singleSessionFile), { recursive: true });
+  fs.writeFileSync(singleSessionFile, "", "utf8");
+  writeSessionModelRef(singleSessionFile, { templateId: "ollama", modelId: "deepseek-r1:8b" });
+
+  // 建一个 unified 模型为 qwen2.5:7b 的群
+  const groupStore = new GroupStore(dataRoot);
+  const agent2 = await createLocalAgent(dataRoot, "u1", {
+    name: "审校员",
+    role: "编辑",
+    background: "审校",
+  });
+  const room = groupStore.create({
+    userId: "u1",
+    title: "编辑部",
+    members: [
+      { agentId: agent.agentId, name: "日报员" },
+      { agentId: agent2.agentId, name: "审校员" },
+    ],
+    defaultHolderId: agent.agentId,
+  });
+  groupStore.setModel("u1", room.id, { templateId: "ollama", modelId: "qwen2.5:7b" });
+  groupStore.setModelMode("u1", room.id, "unified");
+
+  let unblockFirstRun: (() => void) | undefined;
+  const seenModels: string[] = [];
+
+  const service = new ScheduleService({
+    userDataRoot: dataRoot,
+    groupStore,
+    executeRun: vi.fn(async ({ schedule, model, workspaceDir }) => {
+      seenModels.push(`${schedule.id}:${model.modelId}`);
+      if (unblockFirstRun) {
+        await new Promise<void>((resolve) => {
+          unblockFirstRun = resolve;
+        });
+      }
+      fs.mkdirSync(path.join(workspaceDir, "ARTIFACT"), { recursive: true });
+      fs.writeFileSync(path.join(workspaceDir, "ARTIFACT", "digest.md"), `# Result for ${schedule.title}\n`, "utf8");
+      return { summary: `已完成：${schedule.title}` };
+    }),
+  });
+
+  // 未确认无人值守权限时拒绝创建
+  expect(() =>
+    service.create({
+      userId: "u1",
+      title: "未授权任务",
+      scope: { type: "agent", agentId: agent.agentId },
+      prompt: "do it",
+      trigger: { kind: "interval", expr: "10m", timezone: "UTC" },
+      model: { mode: "inherit" },
+      unattendedAck: false,
+    }),
+  ).toThrow();
+
+  const t0 = new Date("2026-11-30T08:00:00.000Z");
+  const agentSched = service.create({
+    userId: "u1",
+    title: "单聊日报",
+    scope: { type: "agent", agentId: agent.agentId },
+    prompt: "生成单聊日报",
+    trigger: { kind: "interval", expr: "10m", timezone: "UTC" },
+    model: { mode: "inherit" },
+    unattendedAck: true,
+    now: t0,
+  });
+
+  const groupSched = service.create({
+    userId: "u1",
+    title: "群聊周报",
+    scope: { type: "group", groupId: room.id, executorAgentId: agent.agentId },
+    prompt: "生成群周报",
+    trigger: { kind: "interval", expr: "30m", timezone: "UTC" },
+    model: { mode: "inherit" },
+    unattendedAck: true,
+    now: t0,
+  });
+
+  // 先卡住单聊任务，测试同一任务重叠触发记 skipped_busy
+  unblockFirstRun = () => {};
+  await service.tick(new Date("2026-11-30T08:10:01.000Z"));
+  expect(service.runningScheduleIds("u1")).toContain(agentSched.id);
+
+  // 08:20 再次到点，但上一拍仍在 running → 记录 skipped_busy，不重复执行
+  await service.tick(new Date("2026-11-30T08:20:02.000Z"));
+  const midRuns = service.listRuns("u1", agentSched.id);
+  expect(midRuns.some((r) => r.status === "skipped_busy")).toBe(true);
+
+  // 放行第一拍完成
+  const release = unblockFirstRun;
+  unblockFirstRun = undefined;
+  release();
+  await service.waitForIdle();
+
+  // 08:30 触发群任务
+  await service.tick(new Date("2026-11-30T08:30:05.000Z"));
+  await service.waitForIdle();
+
+  expect(seenModels).toContain(`${agentSched.id}:deepseek-r1:8b`);
+  expect(seenModels).toContain(`${groupSched.id}:qwen2.5:7b`);
+
+  const completedRuns = service.listRuns("u1", groupSched.id);
+  expect(completedRuns).toHaveLength(1);
+  expect(completedRuns[0]?.status).toBe("completed");
+  expect(completedRuns[0]?.summary).toBe("已完成：群聊周报");
+  expect(completedRuns[0]?.artifacts.map((a) => a.path)).toEqual(["digest.md"]);
+
+  // 验证日常一对一 sessions 和群聊天记录完全未被污染
+  expect(fs.readdirSync(path.join(dataRoot, "users", "u1", "agents", agent.agentId, "sessions")).filter((f) => f.endsWith(".jsonl"))).toEqual(["s1.jsonl"]);
+  expect(groupStore.get("u1", room.id).lines).toHaveLength(0);
+});
+
+it("serves /schedules CRUD, run-now, and /desktop-pulse schedule notices over HTTP", async () => {
+  const { startLocalServer } = await import("../src/local/server.js");
+  seedProviders(dataRoot);
+  const server = await startLocalServer(
+    {
+      host: "127.0.0.1",
+      port: 0,
+      userDataRoot: dataRoot,
+      backendUrl: "http://127.0.0.1:65530",
+    },
+    {
+      scheduleExecuteRun: async ({ schedule, workspaceDir }) => {
+        fs.mkdirSync(path.join(workspaceDir, "ARTIFACT"), { recursive: true });
+        fs.writeFileSync(path.join(workspaceDir, "ARTIFACT", "report.txt"), "ok\n", "utf8");
+        return { summary: `HTTP 完成：${schedule.title}` };
+      },
+    },
+  );
+
+  try {
+    const headers = {
+      authorization: "Bearer guest",
+      "content-type": "application/json",
+    };
+
+    // 未勾选无人值守确认应返回 400
+    const badRes = await fetch(`${server.url}/schedules`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        user_id: "guest",
+        title: "漏勾任务",
+        scope: { type: "agent", agentId: "personal-assistant" },
+        prompt: "hi",
+        trigger: { kind: "interval", expr: "30m", timezone: "UTC" },
+        unattendedAck: false,
+      }),
+    });
+    expect(badRes.status).toBe(400);
+
+    // 正常创建
+    const createRes = await fetch(`${server.url}/schedules`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        user_id: "guest",
+        title: "每日巡检",
+        scope: { type: "agent", agentId: "personal-assistant" },
+        prompt: "巡检状态",
+        trigger: { kind: "cron", expr: "0 9 * * *", timezone: "UTC" },
+        model: { mode: "inherit" },
+        unattendedAck: true,
+      }),
+    });
+    expect(createRes.status).toBe(201);
+    const { schedule } = (await createRes.json()) as {
+      schedule: { id: string; enabled: boolean; runCount: number };
+    };
+    expect(schedule.enabled).toBe(true);
+    expect(schedule.runCount).toBe(0);
+
+    // 按 agent_id 筛选列表
+    const listRes = await fetch(
+      `${server.url}/schedules?user_id=guest&agent_id=personal-assistant`,
+      { headers },
+    );
+    expect(listRes.status).toBe(200);
+    const listJson = (await listRes.json()) as {
+      schedules: Array<{ id: string; runCount: number }>;
+    };
+    expect(listJson.schedules.map((s) => s.id)).toEqual([schedule.id]);
+    expect(listJson.schedules[0]?.runCount).toBe(0);
+
+    // PATCH 标题
+    const patchRes = await fetch(`${server.url}/schedules/${schedule.id}`, {
+      method: "PATCH",
+      headers,
+      body: JSON.stringify({ user_id: "guest", title: "每日巡检 v2" }),
+    });
+    expect(patchRes.status).toBe(200);
+    const patchedJson = (await patchRes.json()) as { schedule: { title: string } };
+    expect(patchedJson.schedule.title).toBe("每日巡检 v2");
+
+    // 立即执行一次
+    const runRes = await fetch(`${server.url}/schedules/${schedule.id}/run-now`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ user_id: "guest" }),
+    });
+    expect(runRes.status).toBe(202);
+    const { run } = (await runRes.json()) as { run: { id: string } };
+
+    // 等待异步 run 完成并检查详情与 desktop-pulse 通知消费
+    let runDetail: { status: string; summary: string | null; artifacts: Array<{ path: string }> } | null = null;
+    for (let i = 0; i < 30; i += 1) {
+      const r = await fetch(`${server.url}/schedules/${schedule.id}/runs/${run.id}?user_id=guest`, {
+        headers,
+      });
+      const data = (await r.json()) as { run: typeof runDetail };
+      if (data.run && data.run.status !== "running") {
+        runDetail = data.run;
+        break;
+      }
+      await new Promise((res) => setTimeout(res, 20));
+    }
+    expect(runDetail?.status).toBe("completed");
+    expect(runDetail?.summary).toBe("HTTP 完成：每日巡检 v2");
+    expect(runDetail?.artifacts.map((a) => a.path)).toEqual(["report.txt"]);
+
+    // 列表/详情应带回更新后的执行次数
+    const afterRunList = await fetch(`${server.url}/schedules?user_id=guest`, { headers });
+    const afterRunJson = (await afterRunList.json()) as {
+      schedules: Array<{ id: string; runCount: number }>;
+    };
+    expect(afterRunJson.schedules.find((s) => s.id === schedule.id)?.runCount).toBe(1);
+
+    const pulseRes = await fetch(`${server.url}/desktop-pulse?user_id=guest`, { headers });
+    expect(pulseRes.status).toBe(200);
+    const pulseJson = (await pulseRes.json()) as {
+      schedules: { runningIds: string[]; recentFinished: Array<{ runId: string; status: string }> };
+    };
+    expect(pulseJson.schedules.recentFinished.map((n) => n.runId)).toEqual([run.id]);
+
+    // 再次拉取 pulse 不重复通知同一条 run
+    const pulseRes2 = await fetch(`${server.url}/desktop-pulse?user_id=guest`, { headers });
+    const pulseJson2 = (await pulseRes2.json()) as typeof pulseJson;
+    expect(pulseJson2.schedules.recentFinished).toEqual([]);
+
+    // 删除任务
+    const delRes = await fetch(`${server.url}/schedules/${schedule.id}?user_id=guest`, {
+      method: "DELETE",
+      headers,
+    });
+    expect(delRes.status).toBe(200);
+  } finally {
+    await server.close();
+  }
+});

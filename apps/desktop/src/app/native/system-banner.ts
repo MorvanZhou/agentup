@@ -1,8 +1,8 @@
 import type { AttentionSnapshot } from "../../shared/api/runtime/chat";
 import { t, tf } from "../../shared/model/ui/ui-locale";
 
-/** 横幅点进去要打开的会话。 */
-export type BannerSurface = { kind: "agent" | "group"; id: string };
+/** 横幅点进去要打开的会话或定时任务。 */
+export type BannerSurface = { kind: "agent" | "group" | "schedule"; id: string };
 
 export type HitlBannerKind = "approval" | "ask" | "shell";
 
@@ -133,12 +133,29 @@ export function freshHitlBanners(
   return { known: next, fresh };
 }
 
+export function scheduleBannerCopy(input: {
+  scheduleTitle: string;
+  status: "completed" | "failed";
+  summary?: string | null;
+  error?: string | null;
+}): { title: string; body: string } {
+  const title = input.scheduleTitle.trim() || t("navSchedules");
+  if (input.status === "failed") {
+    const reason = input.error?.trim() || t("schedulesStatusFailed");
+    return { title, body: clipBannerBody(tf("scheduleBannerFailed", { reason })) };
+  }
+  const body = input.summary?.trim() || t("scheduleBannerCompleted");
+  return { title, body: clipBannerBody(body) };
+}
+
 /** 渲染进程收到的点击目标；非法 kind / 空 id 丢掉。 */
 export function readBannerSurface(value: unknown): BannerSurface | null {
   if (!value || typeof value !== "object") return null;
   const kind = (value as { kind?: unknown }).kind;
   const id = (value as { id?: unknown }).id;
-  if ((kind !== "agent" && kind !== "group") || typeof id !== "string") return null;
+  if ((kind !== "agent" && kind !== "group" && kind !== "schedule") || typeof id !== "string") {
+    return null;
+  }
   const trimmed = id.trim();
   if (!trimmed || trimmed.length > 200) return null;
   return { kind, id: trimmed };

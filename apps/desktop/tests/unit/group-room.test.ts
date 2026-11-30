@@ -126,6 +126,20 @@ describe("group room", () => {
     expect(host.textContent).toContain("产品经理");
   });
 
+  async function openGroupSettingsFromMenu(host: HTMLElement): Promise<void> {
+    const trigger = host.querySelector<HTMLButtonElement>("[aria-label='群设置']");
+    expect(trigger).not.toBeNull();
+    trigger?.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    await nextTick();
+    await nextTick();
+    const menuItems = [...document.querySelectorAll<HTMLElement>("[role='menuitem']")];
+    expect(menuItems.some((el) => el.textContent?.includes("定时任务"))).toBe(true);
+    const settingsItem = menuItems.find((el) => el.textContent?.includes("群聊设置"));
+    expect(settingsItem).toBeTruthy();
+    settingsItem?.click();
+    await nextTick();
+  }
+
   it("clears artifacts unless the confirm checkbox also includes the work directory", async () => {
     async function runClear(includeWork: boolean): Promise<boolean[]> {
       const cleared: boolean[] = [];
@@ -137,8 +151,7 @@ describe("group room", () => {
           cleared.push(withWork);
         },
       });
-      host.querySelector<HTMLButtonElement>("[aria-label='群设置']")?.click();
-      await nextTick();
+      await openGroupSettingsFromMenu(host);
       [...host.querySelectorAll("button")]
         .find((entry) => entry.textContent?.includes("清空工作区"))
         ?.click();
@@ -176,8 +189,7 @@ describe("group room", () => {
         deleted = true;
       },
     });
-    host.querySelector<HTMLButtonElement>("[aria-label='群设置']")?.click();
-    await nextTick();
+    await openGroupSettingsFromMenu(host);
     const item = [...host.querySelectorAll("button")].find((entry) =>
       entry.textContent?.trim() === "删除群",
     );

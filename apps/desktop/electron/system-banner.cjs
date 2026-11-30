@@ -8,7 +8,7 @@ function normalizeBannerTarget(value) {
   if (!value || typeof value !== "object") return null;
   const kind = value.kind;
   const id = typeof value.id === "string" ? value.id.trim() : "";
-  if ((kind !== "agent" && kind !== "group") || !id || id.length > 200) return null;
+  if ((kind !== "agent" && kind !== "group" && kind !== "schedule") || !id || id.length > 200) return null;
   return { kind, id };
 }
 

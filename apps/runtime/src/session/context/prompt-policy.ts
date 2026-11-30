@@ -14,6 +14,7 @@ import { TOOL_POLICY } from "./tool-policy.js";
 export type PromptSectionId =
   | "environment"
   | "private-cwd"
+  | "schedule-cwd"
   | "group-workspace"
   | "tool-usage"
   | "project-roots"
@@ -28,6 +29,7 @@ export const PROMPT_SECTIONS: Record<ExecutionMode, readonly PromptSectionId[]> 
   "group-holder": ["environment", "group-workspace", "project-roots", "tool-usage", "group-collaboration", "group-roster"],
   "single-delegation": ["environment", "private-cwd", "tool-usage"],
   "group-delegation": ["environment", "group-workspace", "project-roots", "tool-usage", "group-task"],
+  schedule: ["environment", "schedule-cwd", "tool-usage"],
 };
 
 export type PromptCompileInput = {
@@ -58,6 +60,8 @@ function renderSection(section: PromptSectionId, input: PromptCompileInput): str
       return input.environment;
     case "private-cwd":
       return formatCwdLayoutPrompt();
+    case "schedule-cwd":
+      return formatScheduleCwdPrompt();
     case "group-workspace":
       return input.groupWorkspace ? groupWorkspacePrompt(input.groupWorkspace) : "";
     case "tool-usage": {
@@ -80,6 +84,19 @@ function renderSection(section: PromptSectionId, input: PromptCompileInput): str
     default:
       return "";
   }
+}
+
+function formatScheduleCwdPrompt(): string {
+  return [
+    formatCwdLayoutPrompt(),
+    "",
+    "# Unattended Scheduled Task",
+    "",
+    "You are executing an unattended scheduled task in an isolated run workspace (`cwd`).",
+    "- No human is watching in real time: do not ask clarifying questions; make reasonable choices and report your assumptions in the final response.",
+    "- Write all intermediate files under `WORK/` and final user-facing deliverables under `ARTIFACT/` in this run workspace.",
+    "- Never attempt to read or write your daily one-to-one workspace or outside directories.",
+  ].join("\n");
 }
 
 function formatGroupTaskPrompt(

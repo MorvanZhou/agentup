@@ -73,11 +73,15 @@ export type BuildSessionPlanOptions = {
   /** 测试或显式覆盖本机探测 */
   environment?: HostEnvironment;
   detect?: DetectHostEnvironmentOptions;
+  /** 覆盖会话主 cwd（群成员沙箱 cwd 或定时任务 run workspace）。 */
+  cwd?: string;
   /**
    * 覆盖 Pi 会话目录。群执掌者用 `groups/…/holders/…/sessions`，
-   * 不写进该 Agent 的一对一 `sessions/`。
+   * 定时任务用 `schedules/…/runs/…/sessions`。
    */
   sessionDir?: string;
+  /** 覆盖 Pi agentDir；默认 `visit.root/.runtime`。 */
+  agentDir?: string;
 };
 
 export function buildSessionPlan(
@@ -91,9 +95,9 @@ export function buildSessionPlan(
   const environment = options.environment ?? detectHostEnvironment(options.detect);
   const mcp = fs.existsSync(path.join(visit.root, "cwd", ".pi", "mcp.json"));
   return {
-    cwd: path.join(visit.root, "cwd"),
+    cwd: options.cwd?.trim() || path.join(visit.root, "cwd"),
     sessionDir: options.sessionDir?.trim() || path.join(visit.root, "sessions"),
-    agentDir: path.join(visit.root, ".runtime"),
+    agentDir: options.agentDir?.trim() || path.join(visit.root, ".runtime"),
     tools: [
       ...BUILTIN_TOOLS_BEFORE_SHELL,
       ...environment.shellTools,

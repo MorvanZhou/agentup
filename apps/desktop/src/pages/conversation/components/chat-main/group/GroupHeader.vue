@@ -1,13 +1,17 @@
 <script setup lang="ts">
 import { computed, ref } from "vue";
+import { useRouter } from "vue-router";
 import {
+  ClockIcon,
   EllipsisVerticalIcon,
   FolderIcon,
   MessageSquarePlusIcon,
+  Settings2Icon,
 } from "@lucide/vue";
 
 import { useDesktop } from "../../../../../app/desktop";
 import AppDialog from "../../../../../shared/components/AppDialog.vue";
+import AppDropdownMenu, { type AppDropdownItem } from "../../../../../shared/components/AppDropdownMenu.vue";
 import GroupAvatar from "../../../../../shared/components/avatar/GroupAvatar.vue";
 import { t } from "../../../../../shared/model/ui/ui-locale";
 import { holderPhase, roomHolder, roomMembers, type GroupRoomView } from "../../../model/group/group-view";
@@ -32,9 +36,38 @@ const emit = defineEmits<{
   "clear-context": [];
 }>();
 
+const router = useRouter();
 const { session } = useDesktop();
 const confirmOpen = ref(false);
 const skipConfirm = ref(false);
+
+const menuItems = computed<AppDropdownItem[]>(() => [
+  {
+    id: "chat-settings",
+    label: t("groupSettingsItem"),
+    icon: Settings2Icon,
+  },
+  {
+    id: "schedules",
+    label: t("groupSchedulesItem"),
+    icon: ClockIcon,
+    disabled: !props.room.id,
+  },
+]);
+
+function onSelectMenu(id: string): void {
+  if (id === "chat-settings") {
+    emit("open-chat-settings");
+    return;
+  }
+  // 群聊入口直接进创建表单（预填当前群与默认执掌成员），不经列表页
+  if (id === "schedules" && props.room.id) {
+    void router.push({
+      name: "schedules-new",
+      query: { groupId: props.room.id },
+    });
+  }
+}
 
 const holder = computed(() => roomHolder(props.room));
 const phase = computed(() => holderPhase(props.room));
@@ -113,17 +146,20 @@ function confirmClear(): void {
       >
         <FolderIcon class="size-4" aria-hidden="true" />
       </button>
-      <!-- 一点直进群设置（清空工作区 / 删群在设置底） -->
-      <button
-        type="button"
-        class="app-no-drag grid size-8 shrink-0 place-items-center rounded-lg border-0 bg-transparent outline-none transition duration-200 hover:bg-paper hover:text-foreground focus-visible:ring-2 focus-visible:ring-accent/40"
-        :class="chatSettingsOpen ? 'bg-paper text-foreground' : 'text-muted-foreground'"
-        :aria-label="t('groupSettingsMenu')"
-        :aria-pressed="Boolean(chatSettingsOpen)"
-        @click="emit('open-chat-settings')"
-      >
-        <EllipsisVerticalIcon class="size-4" />
-      </button>
+      <!-- 群顶栏更多菜单：群聊设置与定时任务 -->
+      <AppDropdownMenu :items="menuItems" @select="onSelectMenu">
+        <template #trigger>
+          <button
+            type="button"
+            class="app-no-drag grid size-8 shrink-0 place-items-center rounded-lg border-0 bg-transparent outline-none transition duration-200 hover:bg-paper hover:text-foreground focus-visible:ring-2 focus-visible:ring-accent/40"
+            :class="chatSettingsOpen ? 'bg-paper text-foreground' : 'text-muted-foreground'"
+            :aria-label="t('groupSettingsMenu')"
+            :aria-pressed="Boolean(chatSettingsOpen)"
+          >
+            <EllipsisVerticalIcon class="size-4" />
+          </button>
+        </template>
+      </AppDropdownMenu>
     </template>
   </ChatHeader>
   <AppDialog

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { BotIcon, MessageSquareIcon, SettingsIcon, StoreIcon } from "@lucide/vue";
+import { BotIcon, ClockIcon, MessageSquareIcon, SettingsIcon, StoreIcon } from "@lucide/vue";
 import { computed } from "vue";
 import { RouterLink, useRoute } from "vue-router";
 
@@ -17,12 +17,14 @@ const items = computed(() => [
   { id: "conversation" as const, to: { name: "conversation" as const }, label: t("navMessages"), icon: MessageSquareIcon },
   { id: "market" as const, to: { name: "market" as const }, label: t("navMarket"), icon: StoreIcon },
   { id: "agents" as const, to: { name: "agents-local" as const }, label: t("navAgents"), icon: BotIcon },
+  { id: "schedules" as const, to: { name: "schedules" as const }, label: t("navSchedules"), icon: ClockIcon },
 ]);
 
-function itemActive(id: "conversation" | "market" | "agents"): boolean {
+function itemActive(id: "conversation" | "market" | "agents" | "schedules"): boolean {
   const name = String(route.name ?? "");
   if (id === "conversation") return name === "conversation";
   if (id === "market") return name === "market";
+  if (id === "schedules") return name === "schedules" || name.startsWith("schedules-");
   return name === "agents" || name.startsWith("agents-") || name.startsWith("teams-");
 }
 

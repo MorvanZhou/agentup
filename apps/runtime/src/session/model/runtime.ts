@@ -13,7 +13,7 @@ import type { McpTool } from "../external/mcp/server.js";
 import { volcengineArkRegisterConfig } from "../../config/providers/volcengine-ark.js";
 import { resolveReasoningProfile } from "../../config/reasoning-profile.js";
 import type { SessionPlan, SessionProviderBinding } from "../plan.js";
-import type { WorkspacePolicy } from "../context/workspace-policy.js";
+import type { WorkspaceBinding } from "../workspace/binding.js";
 import {
   AGENT_SDK_API,
   createAgentSdkStreamSimple,
@@ -60,7 +60,7 @@ export type OpenModelRuntimeOptions = {
   turnTimeoutMs?: number;
   /** 供外部 agent 拼接上下文（人设 / AGENTS.md / 挂载目录）；不传就只给 cwd。 */
   visit?: Visit;
-  workspacePolicy?: WorkspacePolicy;
+  workspaceBinding?: WorkspaceBinding;
   groupId?: string;
   groupWorkspaceRoot?: string;
   agentName?: string;
@@ -194,7 +194,7 @@ function registerAgentSdk(
     ...(options.agentId ? { agentId: options.agentId } : {}),
     ...(options.turnTimeoutMs ? { turnTimeoutMs: options.turnTimeoutMs } : {}),
     ...(options.visit ? { visit: options.visit } : {}),
-    ...(options.workspacePolicy ? { workspacePolicy: options.workspacePolicy } : {}),
+    ...(options.workspaceBinding ? { workspaceBinding: options.workspaceBinding } : {}),
     ...(options.groupId ? { groupId: options.groupId } : {}),
     ...(options.groupWorkspaceRoot ? { groupWorkspaceRoot: options.groupWorkspaceRoot } : {}),
     ...(options.agentName ? { agentName: options.agentName } : {}),

@@ -52,10 +52,16 @@ const props = withDefaults(
      * 选中态仍走灰阶，不抢 accent。
      */
     emphasis?: boolean;
+    /**
+     * 隐藏组件内置可见标签（外层已有 label / 必填星号时用）。
+     * 仍用 label 作无障碍名；触发钮改走 aria-label。
+     */
+    hideLabel?: boolean;
   }>(),
   {
     searchable: false,
     emphasis: false,
+    hideLabel: false,
   },
 );
 
@@ -484,9 +490,9 @@ onBeforeUnmount(() => {
       </div>
     </div>
 
-    <!-- 单列：原行为 -->
-    <div v-else class="grid min-w-0 gap-1.5">
-      <span :id="labelId">{{ label }}</span>
+    <!-- 单列：原行为；hideLabel 时不占标签行，便于与外层必填星号标签对齐 -->
+    <div v-else class="grid min-w-0" :class="hideLabel ? 'gap-0' : 'gap-1.5'">
+      <span v-if="!hideLabel" :id="labelId">{{ label }}</span>
       <div class="relative min-w-0">
         <button
           ref="singleTriggerRef"
@@ -494,7 +500,8 @@ onBeforeUnmount(() => {
           :disabled="disabled"
           :aria-expanded="open"
           :aria-haspopup="true"
-          :aria-labelledby="labelId"
+          :aria-labelledby="hideLabel ? undefined : labelId"
+          :aria-label="hideLabel ? label : undefined"
           :title="selected?.label"
           :class="triggerClass"
           @click="toggle"

@@ -12,9 +12,14 @@ const electron = navigator.userAgent.includes("Electron");
 const isMac = detectDesktopPlatform() === "darwin";
 const router = useRouter();
 const { session, pendingNotice } = useDesktop();
-// 人在别的页时点了系统横幅，先回到会话页，再由会话页打开对应单聊或群。
+// 人在别的页时点了系统横幅：定时任务直达详情页；单聊或群先回到会话页，再由会话页打开。
 watch(pendingNotice, (target) => {
   if (!target) return;
+  if (target.kind === "schedule") {
+    pendingNotice.value = null;
+    void router.push({ name: "schedules-detail", params: { scheduleId: target.id } });
+    return;
+  }
   if (router.currentRoute.value.name !== "conversation") {
     void router.push({ name: "conversation" });
   }

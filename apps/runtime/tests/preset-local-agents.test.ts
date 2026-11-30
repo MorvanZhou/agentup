@@ -240,10 +240,15 @@ it("DELETE /agents/local marks preset dismissed", async () => {
 });
 
 it("loadPresetTemplate reads runtime preset-agents layout", () => {
-  const template = loadPresetTemplate("computer-assistant", presetsRoot());
+  const root = presetsRoot();
+  const presetMeta = JSON.parse(
+    fs.readFileSync(path.join(root, "computer-assistant", "preset.json"), "utf8"),
+  ) as { template_version: number };
+  const template = loadPresetTemplate("computer-assistant", root);
   expect(template?.key).toBe("computer-assistant");
   expect(template?.agentId).toBe("loc-computerassist");
-  expect(template?.templateVersion).toBe(3);
+  expect(presetMeta.template_version).toBeGreaterThan(1);
+  expect(template?.templateVersion).toBe(presetMeta.template_version);
   expect(template?.packageRoot).toMatch(/package$/);
   expect(template?.avatarPath).toBeTruthy();
 });

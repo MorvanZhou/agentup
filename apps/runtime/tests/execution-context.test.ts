@@ -8,9 +8,9 @@ import { compileSystemPrompt } from "../src/session/context/prompt-policy.js";
 import { resolveExecutionTools } from "../src/session/context/tool-policy.js";
 import { userDataRootFromVisit } from "../src/session/context/user-data-root.js";
 import {
-  sessionProjectRoots,
-  WORKSPACE_POLICY,
-} from "../src/session/context/workspace-policy.js";
+  resolveWorkspaceBinding,
+  sessionProjectRootsForBinding,
+} from "../src/session/workspace/binding.js";
 import { normalizeGroupWorkspacePaths } from "../src/session/tools/complete-group-task.js";
 import type { Visit } from "../src/package/sync.js";
 
@@ -207,18 +207,18 @@ it("group sessions read only group-mounted roots; single keeps its own visit roo
 
   // 一对一：读自己 instance.json 的挂载（旧路径不被群改动破坏）
   expect(
-    sessionProjectRoots({ policy: WORKSPACE_POLICY.single, visit }),
+    sessionProjectRootsForBinding(resolveWorkspaceBinding({ mode: "single", visit }), visit),
   ).toEqual([ownProject]);
 
   // 群执掌 / 群委托：只读群挂载，不带入成员自己 instance.json 的目录
   for (const mode of ["group-holder", "group-delegation"] as const) {
     expect(
-      sessionProjectRoots({ policy: WORKSPACE_POLICY[mode], visit, groupId: "g-1" }),
+      sessionProjectRootsForBinding(resolveWorkspaceBinding({ mode, visit, groupId: "g-1" }), visit),
     ).toEqual([groupProject]);
   }
 
   // 群身份缺失（不应发生）回落为空，避免误读 visit 挂载
   expect(
-    sessionProjectRoots({ policy: WORKSPACE_POLICY["group-holder"], visit }),
+    sessionProjectRootsForBinding(resolveWorkspaceBinding({ mode: "group-holder", visit }), visit),
   ).toEqual([]);
 });

@@ -6,6 +6,8 @@ import { installRuntime } from "./runtime";
 async function openGroupSettings(page: import("@playwright/test").Page, title: string): Promise<void> {
   await page.getByText(title, { exact: true }).first().click();
   await page.getByRole("button", { name: "群设置" }).click();
+  await expect(page.getByRole("menuitem", { name: "定时任务" })).toBeVisible();
+  await page.getByRole("menuitem", { name: "群聊设置" }).click();
   await expect(page.getByRole("list", { name: "成员" })).toBeVisible();
 }
 

@@ -8,6 +8,10 @@ import {
   type DelegationTaskDto,
 } from "./chat";
 import { parseGroupsPayload, type GroupRoom } from "./groups";
+import {
+  parseSchedulePulsePayload,
+  type ScheduleFinishedNoticeDto,
+} from "./schedules";
 import { DesktopApiError } from "./error";
 
 export type DesktopPulseSnapshot = {
@@ -16,6 +20,8 @@ export type DesktopPulseSnapshot = {
   unseenDelegations: DelegationTaskDto[];
   runningJobs: BackgroundJobDto[];
   unseenJobs: BackgroundJobDto[];
+  runningScheduleIds: string[];
+  recentFinishedSchedules: ScheduleFinishedNoticeDto[];
   groups: GroupRoom[];
 };
 
@@ -39,12 +45,15 @@ export async function desktopPulse(
   if (!attentionRaw || typeof attentionRaw !== "object" || Array.isArray(attentionRaw)) {
     throw new DesktopApiError("桌面脉冲无效");
   }
+  const schedulePulse = parseSchedulePulsePayload(payload.schedules);
   return {
     attention: parseAttentionPayload(attentionRaw as Record<string, unknown>),
     runningDelegations: readTaskBucket(payload.delegations, "running").map(parseDelegationTask),
     unseenDelegations: readTaskBucket(payload.delegations, "unseen").map(parseDelegationTask),
     runningJobs: readTaskBucket(payload.background_jobs, "running").map(parseBackgroundJob),
     unseenJobs: readTaskBucket(payload.background_jobs, "unseen").map(parseBackgroundJob),
+    runningScheduleIds: schedulePulse.runningIds,
+    recentFinishedSchedules: schedulePulse.recentFinished,
     groups: parseGroupsPayload(payload.groups),
   };
 }

@@ -19,7 +19,7 @@ export function externalContextOf(ctx: AgentSdkStreamContext): ExternalAgentCont
       visit: ctx.visit,
       cwd: ctx.cwd,
       userDataRoot: ctx.userDataRoot,
-      ...(ctx.workspacePolicy ? { policy: ctx.workspacePolicy } : {}),
+      ...(ctx.workspaceBinding ? { binding: ctx.workspaceBinding } : {}),
       ...(ctx.groupId ? { groupId: ctx.groupId } : {}),
       ...(ctx.groupWorkspaceRoot ? { groupWorkspaceRoot: ctx.groupWorkspaceRoot } : {}),
       ...(ctx.agentName ? { agentName: ctx.agentName } : {}),

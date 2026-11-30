@@ -189,7 +189,14 @@ function projectSkills(cwd: string, rel: string, skills: ProjectableSkill[]): st
  * POSIX：普通目录符号链接。
  */
 export function linkSkillDir(targetDir: string, linkPath: string): void {
-  const absoluteTarget = path.resolve(targetDir);
+  let absoluteTarget = path.resolve(targetDir);
+  try {
+    if (fs.lstatSync(absoluteTarget).isSymbolicLink()) {
+      absoluteTarget = fs.realpathSync(absoluteTarget);
+    }
+  } catch {
+    // 目标尚不存在时保留 resolve 路径
+  }
   if (process.platform === "win32") {
     fs.symlinkSync(absoluteTarget, linkPath, "junction");
     return;

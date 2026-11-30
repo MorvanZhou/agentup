@@ -53,11 +53,12 @@ function serializeBackgroundJob(job: BackgroundJob): Record<string, unknown> {
  * 群列表不做控制面 backfill（仍走显式 GET /groups），避免轮询打云。
  */
 export function registerDesktopPulseRoutes(app: Hono<LocalAppEnv>, deps: LocalAppDeps): void {
-  const { delegation, backgroundJobs, groupTurns } = deps;
+  const { delegation, backgroundJobs, groupTurns, schedules } = deps;
 
   app.get("/desktop-pulse", (c) => {
-    bearer(c);
+    const token = bearer(c);
     const userId = requireUserId(c.req.query("user_id") ?? "");
+    schedules?.bindAuth(userId, token);
 
     const runningDelegations = delegation.listTasks(userId, { status: "running" });
     const unseenDelegations = delegation.listTasks(userId, { unseenOnly: true });
@@ -98,6 +99,9 @@ export function registerDesktopPulseRoutes(app: Hono<LocalAppEnv>, deps: LocalAp
         running: runningJobs.map(serializeBackgroundJob),
         unseen: unseenJobs.map(serializeBackgroundJob),
       },
+      schedules: schedules
+        ? schedules.consumePulse(userId)
+        : { runningIds: [], recentFinished: [] },
       groups,
     });
   });

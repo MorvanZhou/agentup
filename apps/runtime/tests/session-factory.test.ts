@@ -136,3 +136,38 @@ it("opens a delegation child in a fresh session that can deliver artifacts", asy
   const names = loader.resourceLoader?.options?.extensionFactories?.map((item) => item.name);
   expect(names).not.toContain("delegate");
 });
+
+it("opens a group-holder session in the member group sandbox cwd and a schedule session without ask_user or checkpoint", async () => {
+  const groupOpened = await openProfiledSession({
+    kind: "group-holder",
+    visit: visit(),
+    model,
+    approvals: new ApprovalBroker(),
+    askUser: new AskUserBroker(),
+    conversation: { kind: "group", userId: "patient", groupId: "grp1", holderAgentId: "tax-advisor" },
+  });
+  expect(groupOpened.binding.processCwd).toContain(path.join("groups", "grp1", "members", "tax-advisor", "cwd"));
+  expect(groupOpened.binding.deliveryRoot).toContain(path.join("groups", "grp1", "workspace"));
+
+  const runRoot = path.join(os.tmpdir(), "agentup-sched-factory", "s1", "runs", "r1");
+  const schedOpened = await openProfiledSession({
+    kind: "schedule",
+    visit: visit(),
+    model,
+    approvals: new ApprovalBroker(),
+    askUser: new AskUserBroker(),
+    scheduleId: "s1",
+    runId: "r1",
+    scheduleRun: {
+      workspaceDir: path.join(runRoot, "workspace"),
+      sessionDir: path.join(runRoot, "sessions"),
+    },
+  });
+  const schedSession = created[1];
+  expect(schedOpened.binding.processCwd).toBe(path.join(runRoot, "workspace"));
+  expect(schedSession?.tools).not.toContain("ask_user");
+  expect(schedSession?.tools).not.toContain("shell_hang_decide");
+  expect(schedSession?.tools).not.toContain("bg_run");
+  expect(schedSession?.tools).not.toContain("delegate_to_agent");
+  expect(schedSession?.sessionManager.fresh).toBe(true);
+});

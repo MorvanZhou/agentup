@@ -52,6 +52,7 @@ import {
   hitlBannerCopy,
   readBannerSurface,
   replyBannerCopy,
+  scheduleBannerCopy,
   suppressBecauseViewing,
   type BannerSurface,
 } from "./native/system-banner";
@@ -110,6 +111,10 @@ export function useDesktopApp(api = new DesktopApi()) {
   const pulseFleets = ref(emptyPulseFleets());
   /** pulse 附带：本机群列表（无云 backfill；显式 load 仍走 GET /groups）。 */
   const pulseGroups = ref<GroupRoom[]>([]);
+  /** pulse 附带：正在运行的定时任务 ID 列表。 */
+  const runningScheduleIds = ref<string[]>([]);
+  /** 定时任务运行状态发生变更时递增，供列表/详情页无感刷新。 */
+  const schedulePulseTick = ref(0);
   let pulseTimer: ReturnType<typeof setTimeout> | undefined;
   let unsubscribeBanner: (() => void) | undefined;
   let pulseInFlight = false;
@@ -257,6 +262,7 @@ export function useDesktopApp(api = new DesktopApi()) {
         attention.value = emptyAttention();
         pulseFleets.value = emptyPulseFleets();
         pulseGroups.value = [];
+        runningScheduleIds.value = [];
         pulseActive = false;
         return;
       }
@@ -779,8 +785,24 @@ export function useDesktopApp(api = new DesktopApi()) {
         unseenJobs: snap.unseenJobs,
       };
       pulseGroups.value = snap.groups;
+      const prevRunningKey = runningScheduleIds.value.slice().sort().join(",");
+      const nextRunningKey = snap.runningScheduleIds.slice().sort().join(",");
+      runningScheduleIds.value = snap.runningScheduleIds;
+      if (prevRunningKey !== nextRunningKey || snap.recentFinishedSchedules.length > 0) {
+        schedulePulseTick.value += 1;
+      }
       // 过期脉冲（换了账号）不弹，避免把上一身份的待处理事项通知出来。
-      if (epoch === hitlEpoch) publishHitlBanners(snap.attention);
+      if (epoch === hitlEpoch) {
+        publishHitlBanners(snap.attention);
+        for (const notice of snap.recentFinishedSchedules) {
+          const copy = scheduleBannerCopy(notice);
+          announceBanner({
+            ...copy,
+            target: { kind: "schedule", id: notice.scheduleId },
+            actionLabel: t("osBannerOpenSchedule"),
+          });
+        }
+      }
       pulseActive = desktopPulseIsActive({
         busyAgentIds: snap.attention.busyAgentIds,
         approvals: snap.attention.approvals,
@@ -790,6 +812,7 @@ export function useDesktopApp(api = new DesktopApi()) {
         runningJobs: snap.runningJobs,
         unseenDelegations: snap.unseenDelegations,
         unseenJobs: snap.unseenJobs,
+        runningScheduleIds: snap.runningScheduleIds,
         groups: snap.groups,
       });
       // 空闲→活跃时立刻按短间隔重排，避免卡在 12s 空闲拍上。
@@ -819,7 +842,12 @@ export function useDesktopApp(api = new DesktopApi()) {
   }
 
   /** 前台正看着这条会话时不弹。无桥接（浏览器 / 测试）时静默。 */
-  function announceBanner(input: { title: string; body: string; target: BannerSurface }): void {
+  function announceBanner(input: {
+    title: string;
+    body: string;
+    target: BannerSurface;
+    actionLabel?: string;
+  }): void {
     if (suppressBecauseViewing(windowFocused(), bannerSurface.value, input.target)) return;
     const bridge = typeof window !== "undefined" ? window.agentUp : undefined;
     if (typeof bridge?.showSystemBanner !== "function") return;
@@ -827,7 +855,7 @@ export function useDesktopApp(api = new DesktopApi()) {
       .showSystemBanner({
         ...input,
         // Windows toast 按钮文案；macOS 点横幅本体即可，有签名时也会显示按钮。
-        actionLabel: t("osBannerOpenChat"),
+        actionLabel: input.actionLabel ?? t("osBannerOpenChat"),
       })
       .catch(() => {
         /* 主进程不可用时忽略 */
@@ -999,6 +1027,7 @@ export function useDesktopApp(api = new DesktopApi()) {
   });
 
   return {
+    api,
     session,
     agents,
     personalAssistant,
@@ -1013,6 +1042,8 @@ export function useDesktopApp(api = new DesktopApi()) {
     attention,
     pulseFleets,
     pulseGroups,
+    runningScheduleIds,
+    schedulePulseTick,
     blockedAgentIds,
     blockedCount,
     conversationAttentionCount,

@@ -34,6 +34,7 @@ import * as settingsApi from "./settings";
 import * as stateApi from "./state";
 import * as groupsApi from "./groups";
 import * as projectRootsApi from "./project-roots";
+import * as schedulesApi from "./schedules";
 import * as followUpsApi from "./follow-ups";
 import * as pulseApi from "./pulse";
 import * as teamsApi from "./teams";
@@ -1157,5 +1158,64 @@ export class DesktopApi {
 
   clearGroupWorkspace(token: string, userId: string, groupId: string, includeWork: boolean): Promise<void> {
     return groupsApi.clearGroupWorkspace(this.http, token, userId, groupId, includeWork);
+  }
+
+  listSchedules(
+    token: string,
+    userId: string,
+    filter?: { agentId?: string; groupId?: string },
+  ) {
+    return schedulesApi.listSchedules(this.http, token, userId, filter);
+  }
+
+  getSchedule(token: string, userId: string, scheduleId: string, locale?: UiLocale) {
+    return schedulesApi.getSchedule(this.http, token, userId, scheduleId, locale);
+  }
+
+  createSchedule(
+    token: string,
+    userId: string,
+    input: schedulesApi.ScheduleCreateInput,
+    locale?: UiLocale,
+  ) {
+    return schedulesApi.createSchedule(this.http, token, userId, input, locale);
+  }
+
+  updateSchedule(
+    token: string,
+    userId: string,
+    scheduleId: string,
+    patch: schedulesApi.ScheduleUpdateInput,
+    locale?: UiLocale,
+  ) {
+    return schedulesApi.updateSchedule(this.http, token, userId, scheduleId, patch, locale);
+  }
+
+  deleteSchedule(token: string, userId: string, scheduleId: string, locale?: UiLocale): Promise<void> {
+    return schedulesApi.deleteSchedule(this.http, token, userId, scheduleId, locale);
+  }
+
+  listScheduleRuns(
+    token: string,
+    userId: string,
+    scheduleId: string,
+    limit?: number,
+    locale?: UiLocale,
+  ) {
+    return schedulesApi.listScheduleRuns(this.http, token, userId, scheduleId, limit, locale);
+  }
+
+  getScheduleRun(
+    token: string,
+    userId: string,
+    scheduleId: string,
+    runId: string,
+    locale?: UiLocale,
+  ) {
+    return schedulesApi.getScheduleRun(this.http, token, userId, scheduleId, runId, locale);
+  }
+
+  runScheduleNow(token: string, userId: string, scheduleId: string, locale?: UiLocale) {
+    return schedulesApi.runScheduleNow(this.http, token, userId, scheduleId, locale);
   }
 }

@@ -508,7 +508,7 @@ watch([groupSurface, () => roomGroups.selectedGroupId.value, selectedId], () => 
 // 系统横幅点击：打开对应单聊或群。Agent 列表还没到时先留着，到了再开。
 watch([pendingNotice, conversations], () => {
   const target = pendingNotice.value;
-  if (!target) return;
+  if (!target || target.kind === "schedule") return;
   if (target.kind === "group") {
     roomGroups.selectGroup(target.id);
     pendingNotice.value = null;

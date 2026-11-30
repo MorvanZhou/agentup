@@ -8,7 +8,11 @@ import {
 } from "../delegation/collaboration-prompt.js";
 import { detectHostEnvironment, type HostEnvironment } from "../environment.js";
 import { listVisitSkills, type InvocableSkill } from "../skills/skills.js";
-import { WORKSPACE_POLICY, sessionProjectRoots, type WorkspacePolicy } from "../context/workspace-policy.js";
+import {
+  resolveWorkspaceBinding,
+  writablePathsForBinding,
+  type WorkspaceBinding,
+} from "../workspace/binding.js";
 import { resolveAllowedRoots } from "../workspace/project-roots.js";
 
 /**
@@ -26,17 +30,17 @@ const MAX_FILE_CHARS = 200_000;
 
 export type ExternalAgentContextInput = {
   visit: Visit;
-  /** visit 的工作目录（`users/<uid>/agents/<id>/cwd`）。 */
+  /** 会话主工作目录（一对一=visit cwd，群=成员沙箱 cwd，定时=run workspace）。 */
   cwd: string;
   groupId?: string;
   userDataRoot?: string;
-  /** 执行场景（决定挂载目录从哪读）；默认一对一。 */
-  policy?: WorkspacePolicy;
-  /** 群工作区目录（`includeGroupWorkspace` 时并入可访问目录）。 */
+  /** 顶层挂载 binding；不传则按一对一/群默认回推。 */
+  binding?: WorkspaceBinding;
+  /** 群工作区目录（并入可访问目录）。 */
   groupWorkspaceRoot?: string;
   /** 会话名（便于它知道自己在跟谁说话）。 */
   agentName?: string;
-  /** 测试/群场景可直给；不给就按目录策略现算。 */
+  /** 测试/群场景可直给；不给就按 binding 现算。 */
   projectRoots?: string[];
   skills?: InvocableSkill[];
   /**
@@ -63,25 +67,34 @@ export type ExternalAgentContext = {
 
 export function buildExternalAgentContext(input: ExternalAgentContextInput): ExternalAgentContext {
   const { visit, cwd, userDataRoot } = input;
-  const roots =
-    input.projectRoots ??
-    sessionProjectRoots({ policy: input.policy ?? WORKSPACE_POLICY.single, visit, groupId: input.groupId });
-  const candidates = input.groupWorkspaceRoot ? [...roots, input.groupWorkspaceRoot] : roots;
+  const effectiveBinding =
+    input.binding ??
+    resolveWorkspaceBinding({
+      mode: input.groupId ? "group-holder" : "single",
+      visit,
+      ...(input.groupId ? { groupId: input.groupId } : {}),
+    });
+  const baseWritable = writablePathsForBinding(effectiveBinding, visit, input.projectRoots);
+  const candidates = input.groupWorkspaceRoot
+    ? [...baseWritable, input.groupWorkspaceRoot]
+    : baseWritable;
   const allowed = resolveAllowedRoots(cwd, candidates);
   // resolveAllowedRoots 会把 cwd 也算进来，且内部走 realpath（/var → /private/var）；
   // 这里同样比 realpath，否则 macOS 上去不掉 cwd 自己。
   const cwdReal = realOrSelf(cwd);
   const additionalDirs = allowed.filter((dir) => realOrSelf(dir) !== cwdReal);
   const skills = input.skills ?? readSkills(visit, userDataRoot);
+  const groupRoot = input.groupWorkspaceRoot ?? effectiveBinding.groupWorkspace?.root;
   return {
     systemAppend: composeSystemAppend({
       agentName: input.agentName,
-      persona: readPersona(visit, cwd),
+      persona: readPersona(visit, cwd, effectiveBinding.packageRoot),
       agentsMd: readAgentsMd(visit.root),
       skills,
       cwd,
       additionalDirs,
-      ...(input.groupWorkspaceRoot ? { groupWorkspaceRoot: input.groupWorkspaceRoot } : {}),
+      unattendedSchedule: effectiveBinding.mode === "schedule",
+      ...(groupRoot ? { groupWorkspaceRoot: groupRoot } : {}),
       ...(input.skillsProjectRel ? { skillsProjectRel: input.skillsProjectRel } : {}),
       ...(input.groupRoster ? { groupRoster: input.groupRoster } : {}),
     }),
@@ -98,6 +111,8 @@ export type SystemAppendInput = {
   skills: InvocableSkill[];
   cwd: string;
   additionalDirs: string[];
+  /** 是否为无人值守定时任务（不注入协作/预览，提示无人工交互）。 */
+  unattendedSchedule?: boolean;
   /** 群共享工作区绝对根；有则在目录列表里标明相对 WORK/ARTIFACT 的解析基准。 */
   groupWorkspaceRoot?: string;
   /** 方案 D 厂商投影路径；写入技能段指引。 */
@@ -162,19 +177,31 @@ export function composeSystemAppend(input: SystemAppendInput): string {
     ].join("\n"),
   );
   const roster = input.groupRoster?.trim() ?? "";
-  if (roster) {
-    sections.push(formatExternalGroupCollaborationPrompt());
-    sections.push(roster);
+  if (input.unattendedSchedule) {
+    sections.push(
+      [
+        "## Unattended Scheduled Task",
+        "- No human is monitoring this run in real time: do not ask clarifying questions; proceed with sensible defaults and state assumptions in your final output.",
+        "- Write intermediate files in `WORK/` and final deliverables in `ARTIFACT/` under your Working directory.",
+      ].join("\n"),
+    );
   } else {
-    sections.push(formatExternalCollaborationPrompt());
+    if (roster) {
+      sections.push(formatExternalGroupCollaborationPrompt());
+      sections.push(roster);
+    } else {
+      sections.push(formatExternalCollaborationPrompt());
+    }
+    sections.push(formatExternalPreviewPrompt());
   }
-  sections.push(formatExternalPreviewPrompt());
   sections.push(
     [
       "## Boundaries",
       "- You do not have AgentUp's built-in read / write / bash tools; use only your own tools for files and commands.",
       "- If this turn's MCP lists AgentUp tools (preview / delegation), you may call them as described; do not invent capabilities that are not listed. Skills do not go through MCP.",
-      "- Writes and execution require user approval first; if refused, pick another approach — do not keep retrying.",
+      input.unattendedSchedule
+        ? "- Unattended run: execute within your Working directory without waiting for interactive user prompts."
+        : "- Writes and execution require user approval first; if refused, pick another approach — do not keep retrying.",
       "- Keep artifacts in the session working directory; do not write outside the list above.",
     ].join("\n"),
   );
@@ -264,12 +291,13 @@ export function formatExternalGroupCollaborationPrompt(): string {
     "If those MCP tools are not listed this turn, do not invent them.",
   ].join("\n");
 }
-/** 人设：第三方 Agent 在 `cwd/.pi/SYSTEM.md`，私人助理投影到 `<root>/.runtime/SYSTEM.md`。 */
-export function readPersona(visit: Visit, cwd: string): string {
+/** 人设：第三方 Agent 优先读权威 `packageRoot/.pi/SYSTEM.md`（回落 `cwd/.pi/SYSTEM.md`），私人助理优先读 `<root>/.runtime/SYSTEM.md`。 */
+export function readPersona(visit: Visit, cwd: string, packageRoot?: string): string {
+  const pkgSystem = packageRoot ? [path.join(packageRoot, ".pi", "SYSTEM.md")] : [];
   const candidates =
     visit.kind === "personal"
-      ? [path.join(visit.root, ".runtime", "SYSTEM.md"), path.join(cwd, ".pi", "SYSTEM.md")]
-      : [path.join(cwd, ".pi", "SYSTEM.md")];
+      ? [path.join(visit.root, ".runtime", "SYSTEM.md"), ...pkgSystem, path.join(cwd, ".pi", "SYSTEM.md")]
+      : [...pkgSystem, path.join(cwd, ".pi", "SYSTEM.md")];
   for (const file of candidates) {
     const text = readTextFile(file);
     if (text.trim()) return text;

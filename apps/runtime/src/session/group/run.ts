@@ -1,11 +1,11 @@
 import fs from "node:fs";
-import path from "node:path";
 
 import type { ModelConfig } from "../../config/load.js";
 import { t } from "../../i18n/index.js";
 import type { Visit } from "../../package/sync.js";
 import { groupConversation, type ConversationRef } from "../core/conversation-ref.js";
 import { readLastAssistantAt } from "../history/history.js";
+import { groupMemberCwd } from "../workspace/binding.js";
 import type { ApprovalBroker } from "../hitl/approval/index.js";
 import type { ShellHangBroker } from "../hitl/shell-hang/index.js";
 import { expandSkillReferences } from "../skills/expand.js";
@@ -145,9 +145,10 @@ export function createHolderTurnDriver(deps: {
             run: () => session.prompt(expanded, { expandPromptTemplates: false }),
           });
           let message;
+          const holderCwd = groupMemberCwd(userDataRootFromVisit(visit), visit.userId, input.groupId, visit.agentId);
           try {
             message =
-              (await readLastAssistantAt(path.join(visit.root, "cwd"), input.sessionDir)) ?? undefined;
+              (await readLastAssistantAt(holderCwd, input.sessionDir)) ?? undefined;
           } catch {
             // 投影失败时仍交回正文；桌面回落为纯文本气泡。
           }
@@ -205,9 +206,10 @@ export function createHolderTurnDriver(deps: {
         const abortedNow = stopController.signal.aborted || input.signal.aborted;
         let message;
         if (!abortedNow) {
+          const holderCwd = groupMemberCwd(userDataRootFromVisit(visit), visit.userId, input.groupId, visit.agentId);
           try {
             message =
-              (await readLastAssistantAt(path.join(visit.root, "cwd"), input.sessionDir)) ??
+              (await readLastAssistantAt(holderCwd, input.sessionDir)) ??
               undefined;
           } catch {
             // 投影失败时仍交回正文

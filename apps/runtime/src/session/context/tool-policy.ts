@@ -83,6 +83,14 @@ export const TOOL_POLICY: Record<ExecutionMode, readonly PolicyToolName[]> = {
   ],
   "single-delegation": [...FILE_TOOLS, ...COMMON_TOOLS, "shell_hang_decide", "tool_search", "deliver_artifacts"],
   "group-delegation": [...FILE_TOOLS, ...COMMON_TOOLS, "shell_hang_decide", "tool_search", "complete_group_task"],
+  schedule: [
+    ...FILE_TOOLS,
+    "get_local_time",
+    "web_search",
+    "web_fetch",
+    "todo",
+    "tool_search",
+  ],
 };
 
 export function resolveExecutionTools(

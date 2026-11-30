@@ -10,6 +10,7 @@ import type { ShellHangBroker } from "../session/hitl/shell-hang/index.js";
 import type { DelegationService } from "../session/delegation/index.js";
 import type { GroupRooms, GroupTurns } from "../session/group/index.js";
 import type { PreviewService } from "../session/preview/service.js";
+import type { ScheduleService } from "../session/schedule/index.js";
 import type { AskUserBroker } from "../session/tools/index.js";
 import type { VisitChats } from "../session/turn/index.js";
 
@@ -28,6 +29,7 @@ export interface LocalAppDeps {
   groupTurns: GroupTurns;
   backgroundJobs: BackgroundJobs;
   preview: PreviewService;
+  schedules: ScheduleService;
   readModel: () => ModelConfig;
 }
 

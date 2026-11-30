@@ -6,7 +6,7 @@ import type { Message } from "@earendil-works/pi-ai";
 import { expect, it, vi } from "vitest";
 
 import type { Visit } from "../src/package/sync.js";
-import { WORKSPACE_POLICY, type WorkspacePolicy } from "../src/session/context/workspace-policy.js";
+import { resolveWorkspaceBinding, type WorkspaceBinding } from "../src/session/workspace/binding.js";
 
 /** 拦住本地 SDK 的动态 import：测试里换成可控的假 query。 */
 const { query } = vi.hoisted(() => ({ query: vi.fn() }));
@@ -95,7 +95,7 @@ async function openStream(options: {
   approvals?: { request: ReturnType<typeof vi.fn>; allowsTool?: (toolName: string) => boolean };
   askUser?: { request: ReturnType<typeof vi.fn> };
   visit?: Visit;
-  workspacePolicy?: WorkspacePolicy;
+  workspaceBinding?: WorkspaceBinding;
   groupId?: string;
   groupWorkspaceRoot?: string;
   mcpTools?: Array<{ name: string; description: string; inputSchema: Record<string, unknown>; handler: () => Promise<{ text: string }> }>;
@@ -108,15 +108,15 @@ async function openStream(options: {
       modelId: options.modelId ?? "claude-sonnet-5",
       apiKey: "ollama",
       kind: "agent-sdk",
-    }),
+    }, options.workspaceBinding ? { cwd: options.workspaceBinding.processCwd } : undefined),
     {
       userDataRoot: "/tmp/agentup",
       ...(options.approvals ? { approvals: options.approvals as never } : {}),
-      ...(options.askUser ? { askUser: options.askUser as never } : {}),
+      ...(options.askUser ? { approvals: options.approvals as never, askUser: options.askUser as never } : {}),
       userId: "guest",
       agentId: "a1",
       visit: current,
-      ...(options.workspacePolicy ? { workspacePolicy: options.workspacePolicy } : {}),
+      ...(options.workspaceBinding ? { workspaceBinding: options.workspaceBinding } : {}),
       ...(options.groupId ? { groupId: options.groupId } : {}),
       ...(options.groupWorkspaceRoot ? { groupWorkspaceRoot: options.groupWorkspaceRoot } : {}),
       ...(options.mcpTools ? { mcpTools: options.mcpTools } : {}),
@@ -273,14 +273,13 @@ it("接线：没有 visit 时只给 cwd，不编造上下文", async () => {
   expect(passed.options.additionalDirectories).toBeUndefined();
 });
 
-it("群会话只暴露群目录，不回落到成员的私人挂载", async () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "agentup-sdk-group-"));
+it("群会话只暴露群目录，不回落到成员的私人挂载或一对一 cwd", async () => {
+  const dataRoot = fs.mkdtempSync(path.join(os.tmpdir(), "agentup-sdk-group-"));
+  const dir = path.join(dataRoot, "users", "guest", "agents", "a1");
   const cwd = path.join(dir, "cwd");
-  const privateRoot = path.join(dir, "private-project");
-  const groupWorkspace = path.join(dir, "group-workspace");
+  const privateRoot = path.join(dataRoot, "private-project");
   fs.mkdirSync(cwd, { recursive: true });
   fs.mkdirSync(privateRoot);
-  fs.mkdirSync(groupWorkspace);
   fs.writeFileSync(path.join(dir, "instance.json"), JSON.stringify({ project_roots: [privateRoot] }));
   const current = {
     root: dir,
@@ -290,19 +289,21 @@ it("群会话只暴露群目录，不回落到成员的私人挂载", async () =
     projectTrust: "granted",
   } as unknown as Visit;
 
+  const binding = resolveWorkspaceBinding({ mode: "group-holder", visit: current, groupId: "g1" });
   setQuery([resultMessage()]);
   const { streamOf } = await openStream({
     visit: current,
-    workspacePolicy: WORKSPACE_POLICY["group-holder"],
+    workspaceBinding: binding,
     groupId: "g1",
-    groupWorkspaceRoot: groupWorkspace,
+    groupWorkspaceRoot: binding.deliveryRoot,
   });
   await collect(streamOf, [USER]);
 
   const passed = query.mock.calls[0]?.[0] as { options: Record<string, any> };
-  expect(passed.options.additionalDirectories).toContain(fs.realpathSync(groupWorkspace));
+  expect(passed.options.additionalDirectories).toContain(fs.realpathSync(binding.deliveryRoot));
   expect(passed.options.additionalDirectories).not.toContain(fs.realpathSync(privateRoot));
-  fs.rmSync(dir, { recursive: true, force: true });
+  expect(passed.options.additionalDirectories).not.toContain(fs.realpathSync(cwd));
+  fs.rmSync(dataRoot, { recursive: true, force: true });
 });
 
 it("占位模型 default 不传给外部 agent", async () => {

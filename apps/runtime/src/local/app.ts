@@ -20,6 +20,7 @@ import { PersonalAssistantError } from "./assistant/personal-assistant.js";
 import { registerLocalRoutes } from "./routes/index.js";
 import { UserResourceError } from "./assistant/user-resources.js";
 import { ProjectRootsError } from "../session/workspace/project-roots.js";
+import { ScheduleError } from "../session/schedule/index.js";
 import { WorkspaceError } from "./workspace.js";
 
 export type { LocalAppDeps, LocalAppEnv } from "./http.js";
@@ -46,10 +47,10 @@ export function createLocalApp(deps: LocalAppDeps): Hono<LocalAppEnv> {
       c.header("vary", "origin");
     }
     if (c.req.method === "OPTIONS") {
-      outgoing.setHeader("access-control-allow-headers", "authorization, content-type");
-      outgoing.setHeader("access-control-allow-methods", "GET, POST, PUT, DELETE, OPTIONS");
-      c.header("access-control-allow-headers", "authorization, content-type");
-      c.header("access-control-allow-methods", "GET, POST, PUT, DELETE, OPTIONS");
+      outgoing.setHeader("access-control-allow-headers", "authorization, content-type, x-ui-locale");
+      outgoing.setHeader("access-control-allow-methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS");
+      c.header("access-control-allow-headers", "authorization, content-type, x-ui-locale");
+      c.header("access-control-allow-methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS");
       return c.body(null, 204);
     }
     await next();
@@ -87,7 +88,11 @@ export function createLocalApp(deps: LocalAppDeps): Hono<LocalAppEnv> {
     if (error instanceof PersonalAssistantError || error instanceof LocalAgentError) {
       return json(c, 400, { error: error.message });
     }
-    if (error instanceof WorkspaceError || error instanceof ProjectRootsError) {
+    if (
+      error instanceof WorkspaceError ||
+      error instanceof ProjectRootsError ||
+      error instanceof ScheduleError
+    ) {
       return json(c, httpStatus(error.status, 400), { error: error.message });
     }
     if (error instanceof AttachmentError) {

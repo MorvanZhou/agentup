@@ -1,5 +1,5 @@
 import type { Visit } from "../../../../package/sync.js";
-import type { WorkspacePolicy } from "../../../context/workspace-policy.js";
+import type { WorkspaceBinding } from "../../../workspace/binding.js";
 import type { McpTool } from "../../mcp/server.js";
 import type { AskUserAnswer, AskUserQuestion } from "../../../tools/ask-user.js";
 import type { ExternalTodoProjector } from "../contract.js";
@@ -46,7 +46,7 @@ export type AgentSdkStreamContext = {
   agentId?: string;
   turnTimeoutMs?: number;
   visit?: Visit;
-  workspacePolicy?: WorkspacePolicy;
+  workspaceBinding?: WorkspaceBinding;
   groupId?: string;
   groupWorkspaceRoot?: string;
   agentName?: string;

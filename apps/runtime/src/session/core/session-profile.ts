@@ -1,13 +1,13 @@
 import type { ExecutionMode } from "../context/mode.js";
 
-export type SessionProfileKind = "interactive" | "group-holder" | "delegation";
+export type SessionProfileKind = "interactive" | "group-holder" | "delegation" | "schedule";
 
 export type SessionProfileServices = {
   delegation?: boolean;
   background?: boolean;
 };
 
-/** 三种会话共用一套拼装，差别只在这张表。群执掌与一对一均 continue（换人/清空仍 rm 目录），身份由 ConversationRef 区分。 */
+/** 所有会话共用一套拼装，差别只在这张表。群执掌与一对一均 continue（换人/清空仍 rm 目录），身份由 ConversationRef 区分。 */
 export type SessionProfile = {
   kind: SessionProfileKind;
   mode: ExecutionMode;
@@ -26,6 +26,7 @@ export type SessionProfile = {
   healInterrupted: boolean;
   persistModelRef: boolean;
   delegationLabels: boolean;
+  checkpoint: boolean;
 };
 
 const PROFILE: Record<ExecutionMode, SessionProfile> = {
@@ -47,6 +48,7 @@ const PROFILE: Record<ExecutionMode, SessionProfile> = {
     healInterrupted: true,
     persistModelRef: true,
     delegationLabels: false,
+    checkpoint: true,
   },
   "group-holder": {
     kind: "group-holder",
@@ -68,6 +70,7 @@ const PROFILE: Record<ExecutionMode, SessionProfile> = {
     healInterrupted: true,
     persistModelRef: false,
     delegationLabels: false,
+    checkpoint: true,
   },
   "single-delegation": {
     kind: "delegation",
@@ -87,6 +90,7 @@ const PROFILE: Record<ExecutionMode, SessionProfile> = {
     healInterrupted: false,
     persistModelRef: false,
     delegationLabels: false,
+    checkpoint: true,
   },
   "group-delegation": {
     kind: "delegation",
@@ -106,6 +110,27 @@ const PROFILE: Record<ExecutionMode, SessionProfile> = {
     healInterrupted: false,
     persistModelRef: false,
     delegationLabels: false,
+    checkpoint: true,
+  },
+  schedule: {
+    kind: "schedule",
+    mode: "schedule",
+    session: "fresh",
+    personalSkills: true,
+    personalMcp: true,
+    summary: false,
+    artifactPanel: false,
+    delegationInbox: false,
+    delegateTool: false,
+    backgroundTool: false,
+    deliverArtifacts: false,
+    completeGroupTask: false,
+    projectRootsPrompt: false,
+    collaborationPrompt: false,
+    healInterrupted: false,
+    persistModelRef: false,
+    delegationLabels: false,
+    checkpoint: false,
   },
 };
 
@@ -113,6 +138,7 @@ const MODE_FOR_KIND: Record<SessionProfileKind, ExecutionMode> = {
   interactive: "single",
   "group-holder": "group-holder",
   delegation: "single-delegation",
+  schedule: "schedule",
 };
 
 export function profileForMode(

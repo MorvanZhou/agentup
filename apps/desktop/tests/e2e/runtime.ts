@@ -121,8 +121,31 @@ export async function installRuntime(
       role?: string;
       background?: string;
     }>;
+    /** 预置定时任务列表。 */
+    schedules?: Array<Record<string, unknown>>;
   },
 ): Promise<void> {
+  const scheduleRecords: Array<Record<string, unknown>> = (options?.schedules ?? []).map(
+    (item, idx) => ({
+      id: typeof item.id === "string" ? item.id : `sch-${idx + 1}`,
+      userId: typeof item.userId === "string" ? item.userId : "patient-a",
+      title: typeof item.title === "string" ? item.title : `任务 ${idx + 1}`,
+      enabled: item.enabled !== false,
+      running: false,
+      runCount: typeof item.runCount === "number" ? item.runCount : 0,
+      scope: item.scope ?? { type: "agent", agentId: "personal-assistant" },
+      prompt: typeof item.prompt === "string" ? item.prompt : "执行任务",
+      trigger: item.trigger ?? { kind: "cron", expr: "0 9 * * *", timezone: "UTC" },
+      model: item.model ?? { mode: "inherit" },
+      unattendedAckAt: "2026-11-30T00:00:00.000Z",
+      nextRunAt: item.enabled === false ? null : "2026-12-01T09:00:00.000Z",
+      lastRunAt: item.lastRunAt ?? null,
+      lastRunStatus: item.lastRunStatus ?? null,
+      createdAt: "2026-11-30T00:00:00.000Z",
+      updatedAt: "2026-11-30T00:00:00.000Z",
+    }),
+  );
+  const scheduleRuns = new Map<string, Array<Record<string, unknown>>>();
   const histories: Record<string, unknown[]> = Object.fromEntries(
     Object.entries(options?.history ?? {}).map(([agentId, messages]) => [agentId, [...messages]]),
   );
@@ -2297,9 +2320,118 @@ export async function installRuntime(
         },
         delegations: { running: [], unseen: [] },
         background_jobs: { running: [], unseen: [] },
+        schedules: { runningIds: [], recentFinished: [] },
         // 侧栏群列表真正吃的是桌面 pulse（显式 GET /groups 的结果会被 pulse 覆盖）
         groups: groupRooms,
       });
+    }
+    if (path === "/schedules" && request.method() === "GET") {
+      const agentFilter = url.searchParams.get("agent_id");
+      const groupFilter = url.searchParams.get("group_id");
+      const filtered = scheduleRecords.filter((item) => {
+        const sc = item.scope as { type?: string; agentId?: string; groupId?: string };
+        if (agentFilter) return sc?.type === "agent" && sc.agentId === agentFilter;
+        if (groupFilter) return sc?.type === "group" && sc.groupId === groupFilter;
+        return true;
+      });
+      return json(route, 200, { schedules: filtered });
+    }
+    if (path === "/schedules" && request.method() === "POST") {
+      const body = request.postDataJSON() as Record<string, unknown>;
+      if (body.unattendedAck !== true && body.unattended_ack !== true) {
+        return json(route, 400, { error: "必须确认无人值守规则" });
+      }
+      const id = `sch-${scheduleRecords.length + 1}`;
+      const created: Record<string, unknown> = {
+        id,
+        userId: String(body.user_id ?? "patient-a"),
+        title: String(body.title ?? ""),
+        enabled: body.enabled !== false,
+        running: false,
+        runCount: 0,
+        scope: body.scope ?? { type: "agent", agentId: "personal-assistant" },
+        prompt: String(body.prompt ?? ""),
+        trigger: body.trigger ?? { kind: "cron", expr: "0 9 * * *", timezone: "UTC" },
+        model: body.model ?? { mode: "inherit" },
+        unattendedAckAt: "2026-11-30T08:00:00.000Z",
+        nextRunAt: "2026-12-01T09:00:00.000Z",
+        lastRunAt: null,
+        lastRunStatus: null,
+        createdAt: "2026-11-30T08:00:00.000Z",
+        updatedAt: "2026-11-30T08:00:00.000Z",
+      };
+      scheduleRecords.unshift(created);
+      return json(route, 201, { schedule: created });
+    }
+    const scheduleRunNowMatch = /^\/schedules\/([^/]+)\/run-now$/.exec(path);
+    if (scheduleRunNowMatch && request.method() === "POST") {
+      const sid = decodeURIComponent(scheduleRunNowMatch[1]!);
+      const sched = scheduleRecords.find((s) => s.id === sid);
+      if (!sched) return json(route, 404, { error: "找不到定时任务" });
+      const list = scheduleRuns.get(sid) ?? [];
+      const run: Record<string, unknown> = {
+        id: `run-${list.length + 1}`,
+        scheduleId: sid,
+        userId: sched.userId,
+        status: "completed",
+        triggerSource: "manual",
+        summary: `### 执行完成\n\n已完成任务「${String(sched.title)}」`,
+        error: null,
+        modelRef: { templateId: "openai", modelId: "gpt-4.1-mini" },
+        artifacts: [
+          {
+            path: "summary.md",
+            fullPath: `/tmp/schedules/${sid}/ARTIFACT/summary.md`,
+            size: 512,
+          },
+        ],
+        startedAt: "2026-11-30T08:05:00.000Z",
+        finishedAt: "2026-11-30T08:05:04.000Z",
+      };
+      list.unshift(run);
+      scheduleRuns.set(sid, list);
+      sched.lastRunStatus = "completed";
+      sched.lastRunAt = run.startedAt;
+      sched.runCount = list.length;
+      return json(route, 202, { run });
+    }
+    const scheduleRunsMatch = /^\/schedules\/([^/]+)\/runs$/.exec(path);
+    if (scheduleRunsMatch && request.method() === "GET") {
+      const sid = decodeURIComponent(scheduleRunsMatch[1]!);
+      return json(route, 200, { runs: scheduleRuns.get(sid) ?? [] });
+    }
+    const scheduleItemMatch = /^\/schedules\/([^/]+)$/.exec(path);
+    if (scheduleItemMatch) {
+      const sid = decodeURIComponent(scheduleItemMatch[1]!);
+      const idx = scheduleRecords.findIndex((s) => s.id === sid);
+      if (idx < 0) return json(route, 404, { error: "找不到定时任务" });
+      if (request.method() === "GET") {
+        return json(route, 200, { schedule: scheduleRecords[idx] });
+      }
+      if (request.method() === "PATCH") {
+        const body = request.postDataJSON() as Record<string, unknown>;
+        const updated = {
+          ...scheduleRecords[idx]!,
+          ...(body.title !== undefined ? { title: body.title } : {}),
+          ...(body.enabled !== undefined
+            ? {
+                enabled: Boolean(body.enabled),
+                nextRunAt: body.enabled ? "2026-12-01T09:00:00.000Z" : null,
+              }
+            : {}),
+          ...(body.scope !== undefined ? { scope: body.scope } : {}),
+          ...(body.prompt !== undefined ? { prompt: body.prompt } : {}),
+          ...(body.trigger !== undefined ? { trigger: body.trigger } : {}),
+          ...(body.model !== undefined ? { model: body.model } : {}),
+        };
+        scheduleRecords[idx] = updated;
+        return json(route, 200, { schedule: updated });
+      }
+      if (request.method() === "DELETE") {
+        scheduleRecords.splice(idx, 1);
+        scheduleRuns.delete(sid);
+        return json(route, 200, { ok: true });
+      }
     }
     const workspaceHit = matchWorkspace(path);
     if (workspaceHit) {

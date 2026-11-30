@@ -10,6 +10,9 @@ import PublishEditorPage from "../pages/agents/PublishEditorPage.vue";
 import TeamEditorPage from "../pages/agents/TeamEditorPage.vue";
 import TeamsOwnedPage from "../pages/agents/TeamsOwnedPage.vue";
 import ConversationPage from "../pages/conversation/ConversationPage.vue";
+import ScheduleCreatePage from "../pages/schedules/ScheduleCreatePage.vue";
+import ScheduleDetailPage from "../pages/schedules/ScheduleDetailPage.vue";
+import SchedulesPage from "../pages/schedules/SchedulesPage.vue";
 import SettingsPage from "../pages/settings/SettingsPage.vue";
 import { isAccountSession } from "../shared/model/session/session";
 import { isAuthGateReady, runWithAccount, whenAuthGateReady } from "./auth/auth-gate";
@@ -90,6 +93,18 @@ export const router = createRouter({
           name: "teams-owned-edit",
           component: TeamEditorPage,
           meta: { requiresAccount: true },
+        },
+        { path: "schedules", name: "schedules", component: SchedulesPage },
+        { path: "schedules/new", name: "schedules-new", component: ScheduleCreatePage },
+        {
+          path: "schedules/:scheduleId/edit",
+          name: "schedules-edit",
+          component: ScheduleCreatePage,
+        },
+        {
+          path: "schedules/:scheduleId",
+          name: "schedules-detail",
+          component: ScheduleDetailPage,
         },
         { path: "settings", name: "settings", component: SettingsPage },
       ],

@@ -7,6 +7,11 @@ import { loadModelConfig } from "../config/provider/index.js";
 import { Runtime, type Visit } from "../package/sync.js";
 import { BackgroundJobs } from "../session/background/index.js";
 import { PreviewService } from "../session/preview/service.js";
+import {
+  ScheduleService,
+  type ScheduleRunExecutionInput,
+  type ScheduleRunExecutionResult,
+} from "../session/schedule/index.js";
 import { ApprovalBroker } from "../session/hitl/approval/index.js";
 import { ShellHangBroker } from "../session/hitl/shell-hang/index.js";
 import { DelegationService, type DelegationTask } from "../session/delegation/index.js";
@@ -30,6 +35,7 @@ export interface LocalServer {
 export interface LocalServerOptions {
   openPrompt?: (visit: Visit, model: ModelConfig) => Promise<PromptSession>;
   readModel?: () => ModelConfig;
+  scheduleExecuteRun?: (input: ScheduleRunExecutionInput) => Promise<ScheduleRunExecutionResult>;
 }
 
 function resolveWakeVisit(
@@ -82,6 +88,11 @@ export function startLocalServer(config: LocalConfig, options: LocalServerOption
     },
   });
   const preview = new PreviewService(backgroundJobs);
+  const schedules = new ScheduleService({
+    userDataRoot: config.userDataRoot,
+    backendUrl: config.backendUrl,
+    ...(options.scheduleExecuteRun ? { executeRun: options.scheduleExecuteRun } : {}),
+  });
   const groupTurns = new GroupTurns(
     groups,
     createHolderTurnDriver({
@@ -130,9 +141,10 @@ export function startLocalServer(config: LocalConfig, options: LocalServerOption
     },
     shellHang,
   );
-  // 监听前收尾：上次退出留下的 running 没有执行体，避免编排条一直转。
+  // 监听前收尾：上次退出留下的 running 没有执行体，避免编排条一直转；定时任务同步执行漏跑 skip。
   delegation.recoverInterrupted();
   backgroundJobs.recoverInterrupted();
+  schedules.start();
   const app = createLocalApp({
     config,
     chats,
@@ -144,6 +156,7 @@ export function startLocalServer(config: LocalConfig, options: LocalServerOption
     groupTurns,
     backgroundJobs,
     preview,
+    schedules,
     readModel,
   });
   const server = createAdaptorServer({ fetch: app.fetch }) as Server;
@@ -155,6 +168,7 @@ export function startLocalServer(config: LocalConfig, options: LocalServerOption
       resolve({
         url: `http://127.0.0.1:${port}`,
         close: async () => {
+          await schedules.stop().catch(() => undefined);
           // 退出前清掉保活 CLI/serve，避免孤儿进程占端口
           const { disposeAllAgentSdkRuntimes } = await import(
             "../session/external/sdk/host/runtime-pool.js"

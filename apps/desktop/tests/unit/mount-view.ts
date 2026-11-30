@@ -12,6 +12,12 @@ function mountRouter() {
     history: createMemoryHistory(),
     routes: [
       { path: "/", name: "conversation", component: stub },
+      { path: "/market", name: "market", component: stub },
+      { path: "/agents/local", name: "agents-local", component: stub },
+      { path: "/schedules", name: "schedules", component: stub },
+      { path: "/schedules/new", name: "schedules-new", component: stub },
+      { path: "/schedules/:scheduleId/edit", name: "schedules-edit", component: stub },
+      { path: "/schedules/:scheduleId", name: "schedules-detail", component: stub },
       { path: "/settings", name: "settings", component: stub },
     ],
   });
