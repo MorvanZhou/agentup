@@ -43,10 +43,31 @@ function isUnderManagedWorkspace(dataRootReal, targetReal) {
     parts[2] === ".runtime" &&
     parts[3] === "groups" &&
     parts[4] &&
-    parts.length >= 6 &&
     parts[5] === "workspace"
   ) {
     return isInside(path.join(dataRootReal, ...parts.slice(0, 6)), targetReal);
+  }
+  // users/<uid>/.runtime/schedules/<sid>/files[/...]（任务配置依赖文件）
+  if (
+    parts[2] === ".runtime" &&
+    parts[3] === "schedules" &&
+    parts[4] &&
+    parts.length >= 6 &&
+    parts[5] === "files"
+  ) {
+    return isInside(path.join(dataRootReal, ...parts.slice(0, 6)), targetReal);
+  }
+  // users/<uid>/.runtime/schedules/<sid>/runs/<rid>/workspace[/...]（定时运行隔离工作区产物）
+  if (
+    parts[2] === ".runtime" &&
+    parts[3] === "schedules" &&
+    parts[4] &&
+    parts[5] === "runs" &&
+    parts[6] &&
+    parts.length >= 8 &&
+    parts[7] === "workspace"
+  ) {
+    return isInside(path.join(dataRootReal, ...parts.slice(0, 8)), targetReal);
   }
   return false;
 }

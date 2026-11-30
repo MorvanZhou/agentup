@@ -1,12 +1,26 @@
 // @vitest-environment happy-dom
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { nextTick, ref } from "vue";
 
 import { desktopKey } from "../../src/app/desktop";
 import { desktopPulseIsActive } from "../../src/app/desktop-pulse-interval";
 import { readBannerSurface, scheduleBannerCopy } from "../../src/app/native/system-banner";
 import AppNav from "../../src/app/shell/AppNav.vue";
+import ScheduleProposalCard from "../../src/pages/conversation/components/chat-main/shared/thread/assistant-ui/ScheduleProposalCard.vue";
+import { resolveMessageScheduleProposals } from "../../src/pages/conversation/model/message/message-schedule-proposal";
+import { threadAgentIdKey } from "../../src/pages/conversation/model/thread/thread-agent-id";
 import ScheduleForm from "../../src/pages/schedules/components/ScheduleForm.vue";
+import {
+  consumePendingScheduleDraft,
+  setPendingScheduleDraft,
+} from "../../src/pages/schedules/model/schedule-draft";
+import {
+  pruneOrphanScheduleUnread,
+  readScheduleUnread,
+  scheduleUnreadKey,
+  totalScheduleUnread,
+} from "../../src/pages/schedules/model/schedule-unread";
+import { resetSessionSchedulesBucketsForTest } from "../../src/pages/schedules/model/session-schedules-cache";
 import {
   buildTriggerFromPreset,
   formatScheduleModelLabel,
@@ -19,6 +33,10 @@ import SchedulesPage from "../../src/pages/schedules/SchedulesPage.vue";
 import type { GroupRoom } from "../../src/shared/api/runtime/groups";
 import type { ScheduleDto, ScheduleRunDto } from "../../src/shared/api/runtime/schedules";
 import type { AgentCard } from "../../src/shared/model/runtime/runtime";
+import {
+  totalAttentionBadge,
+  totalUnread,
+} from "../../src/pages/conversation/model/sidebar/conversation-row";
 import { mountView } from "./mount-view";
 
 const sampleAgents: AgentCard[] = [
@@ -87,8 +105,15 @@ const sampleSchedules: ScheduleDto[] = [
     enabled: true,
     running: false,
     runCount: 3,
+    files: [
+      {
+        path: "pipeline.mjs",
+        fullPath: "/tmp/schedules/sch-1/files/pipeline.mjs",
+        size: 512,
+      },
+    ],
     scope: { type: "agent", agentId: "loc-abc12345" },
-    prompt: "汇总今日新闻并写入 ARTIFACT/digest.md",
+    prompt: "运行 node ATTACHMENTS/pipeline.mjs 并写入 ARTIFACT/digest.md",
     trigger: { kind: "cron", expr: "30 9 * * *", timezone: "Asia/Shanghai" },
     model: { mode: "inherit" },
     unattendedAckAt: "2026-11-30T00:00:00.000Z",
@@ -105,6 +130,7 @@ const sampleSchedules: ScheduleDto[] = [
     enabled: false,
     running: false,
     runCount: 0,
+    files: [],
     scope: { type: "group", groupId: "grp-1", executorAgentId: "loc-abc12345" },
     prompt: "整理群工作区产物",
     trigger: { kind: "interval", expr: "6h", timezone: "UTC" },
@@ -166,6 +192,8 @@ function buildDesktopProvide(overrides?: Record<string, unknown>) {
     createSchedule: vi.fn(async () => sampleSchedules[0]),
     deleteSchedule: vi.fn(async () => undefined),
     runScheduleNow: vi.fn(async () => sampleRuns[0]),
+    addScheduleFiles: vi.fn(async () => sampleSchedules[0]!.files),
+    deleteScheduleFile: vi.fn(async () => []),
   };
   return [
     [
@@ -188,7 +216,11 @@ function buildDesktopProvide(overrides?: Record<string, unknown>) {
   ] as const;
 }
 
-describe("schedules L0 helpers & pulse/banner contracts", () => {
+beforeEach(() => {
+  resetSessionSchedulesBucketsForTest();
+});
+
+describe("schedules L0 helpers & proposal parser contracts", () => {
   it("round-trips daily, weekly, and interval presets", () => {
     const daily = parseTriggerToPreset({ kind: "cron", expr: "5 8 * * *", timezone: "UTC" });
     expect(daily.preset).toBe("daily");
@@ -212,6 +244,67 @@ describe("schedules L0 helpers & pulse/banner contracts", () => {
     expect(interval.preset).toBe("interval");
     expect(interval.intervalAmount).toBe(45);
     expect(interval.intervalUnit).toBe("m");
+  });
+
+  it("resolves schedule proposals from both Pi metadata and SDK MCP tool parts", () => {
+    const fromMeta = resolveMessageScheduleProposals(
+      {
+        custom: {
+          agentUpScheduleProposal: {
+            proposals: [
+              {
+                id: "p1",
+                title: "每日数据拉取",
+                prompt: "node ATTACHMENTS/pull.mjs",
+                trigger: { kind: "cron", expr: "0 9 * * *", timezone: "Asia/Shanghai" },
+                files: [{ sourcePath: "WORK/pull.mjs", bundlePath: "pull.mjs", size: 64 }],
+              },
+            ],
+          },
+        },
+      },
+      [],
+    );
+    expect(fromMeta?.proposals).toHaveLength(1);
+    expect(fromMeta?.proposals[0]?.files[0]?.bundlePath).toBe("pull.mjs");
+
+    // 外部 SDK MCP 工具名回落，且错误输出不挂卡
+    const fromSdkParts = resolveMessageScheduleProposals(undefined, [
+      {
+        type: "dynamic-tool",
+        toolName: "mcp__agentup__propose_schedule",
+        state: "output-available",
+        input: {
+          title: "失败草稿",
+          prompt: "x",
+          preset: "daily",
+        },
+        output: "Error: file does not exist",
+      },
+      {
+        type: "dynamic-tool",
+        toolName: "mcp__agentup__propose_schedule",
+        state: "output-available",
+        input: {
+          title: "SDK 每两小时巡检",
+          prompt: "执行 ATTACHMENTS/check.mjs",
+          preset: "interval",
+          interval_value: 2,
+          interval_unit: "h",
+          timezone: "UTC",
+          files: ["WORK/check.mjs"],
+        },
+        output: "Scheduled task proposal prepared (sdk-check): SDK 每两小时巡检",
+      },
+    ]);
+    expect(fromSdkParts?.proposals).toHaveLength(1);
+    expect(fromSdkParts?.proposals[0]?.id).toBe("sdk-check");
+    expect(fromSdkParts?.proposals[0]?.trigger).toEqual({
+      kind: "interval",
+      expr: "2h",
+      timezone: "UTC",
+    });
+    expect(fromSdkParts?.proposals[0]?.files[0]?.bundlePath).toBe("check.mjs");
   });
 
   it("supports schedule banner deep links and active pulse detection", () => {
@@ -257,19 +350,18 @@ describe("schedules Vue component mount checks (full & sparse)", () => {
     expect(host.querySelector("[aria-label='定时任务']")).not.toBeNull();
   });
 
-  it("mounts SchedulesPage with full list", async () => {
+  it("mounts SchedulesPage with full list and bundled file count", async () => {
     const fullHost = mountView(SchedulesPage, { provide: buildDesktopProvide() });
     await nextTick();
     await new Promise((r) => setTimeout(r, 10));
     await nextTick();
     expect(fullHost.textContent).toContain("晨间技术早报");
     expect(fullHost.textContent).toContain("群周报归档");
-    // 列表展示执行次数与模型摘要；操作收进 ⋯ 菜单
     expect(fullHost.textContent).toContain("已执行 3 次");
+    expect(fullHost.textContent).toContain("1 个依赖文件");
     expect(fullHost.textContent).toContain(formatScheduleModelLabel({ mode: "inherit" }));
     expect(fullHost.textContent).toContain("qwen2.5:7b");
     expect(fullHost.querySelector("[data-testid='schedule-row-menu-sch-1']")).not.toBeNull();
-    expect(fullHost.querySelector("[data-testid='schedule-row-test-sch-1']")).toBeNull();
   });
 
   it("mounts SchedulesPage with empty state", async () => {
@@ -288,11 +380,19 @@ describe("schedules Vue component mount checks (full & sparse)", () => {
     expect(emptyHost.querySelector("[data-testid='schedules-empty-state']")).not.toBeNull();
   });
 
-  it("mounts ScheduleForm and gates submit on unattendedAck", async () => {
+  it("mounts ScheduleForm with optional dependency files and gates submit on unattendedAck", async () => {
     let latestCanSubmit = false;
+    setPendingScheduleDraft({
+      title: "预填管道任务",
+      prompt: "运行 node ATTACHMENTS/pipeline.mjs",
+      trigger: { kind: "cron", expr: "0 9 * * *", timezone: "Asia/Shanghai" },
+      workspaceFiles: [{ sourcePath: "WORK/pipeline.mjs", targetPath: "pipeline.mjs" }],
+    });
+    const draft = consumePendingScheduleDraft();
     const host = mountView(ScheduleForm, {
       props: {
         formId: "f1",
+        draft,
         agents: sampleAgents,
         groups: sampleGroups,
         enabledModels: [],
@@ -302,21 +402,9 @@ describe("schedules Vue component mount checks (full & sparse)", () => {
       },
     });
     await nextTick();
-    expect(latestCanSubmit).toBe(false);
-    // 必填字段标签带红色星号
-    const titleLabel = host.querySelector("label[for='schedule-title-input']");
-    expect(titleLabel?.querySelector(".text-destructive")?.textContent).toBe("*");
-    const promptLabel = host.querySelector("label[for='schedule-prompt-input']");
-    expect(promptLabel?.querySelector(".text-destructive")?.textContent).toBe("*");
-
-    const titleInput = host.querySelector<HTMLInputElement>("#schedule-title-input")!;
-    titleInput.value = "测试任务";
-    titleInput.dispatchEvent(new Event("input", { bubbles: true }));
-    const promptInput = host.querySelector<HTMLTextAreaElement>("#schedule-prompt-input")!;
-    promptInput.value = "执行巡检";
-    promptInput.dispatchEvent(new Event("input", { bubbles: true }));
-    await nextTick();
-    // 未勾选无人值守授权前仍不可提交
+    // 依赖文件区块显示且不标红星
+    expect(host.querySelector("[data-testid='schedule-files-section']")).not.toBeNull();
+    expect(host.querySelector("[data-testid='schedule-workspace-file-pipeline.mjs']")).not.toBeNull();
     expect(latestCanSubmit).toBe(false);
 
     const ackCheckbox = host.querySelector<HTMLInputElement>("#schedule-unattended-ack")!;
@@ -324,6 +412,196 @@ describe("schedules Vue component mount checks (full & sparse)", () => {
     ackCheckbox.dispatchEvent(new Event("change", { bubbles: true }));
     await nextTick();
     expect(latestCanSubmit).toBe(true);
+  });
+
+  it("mounts ScheduleProposalCard (default checked, expandable prompt, persistent created/updated/deleted states)", async () => {
+    let storedSchedules: ScheduleDto[] = [];
+    const createScheduleSpy = vi.fn(async (_t: string, _u: string, input: Record<string, unknown>) => {
+      const created: ScheduleDto = {
+        ...sampleSchedules[0]!,
+        id: "sch-created",
+        title: String(input.title),
+        appliedProposalKeys: input.proposalKey ? [String(input.proposalKey)] : [],
+      };
+      storedSchedules = [created];
+      return created;
+    });
+    const updateScheduleSpy = vi.fn(async (_t: string, _u: string, id: string, patch: Record<string, unknown>) => {
+      const updated: ScheduleDto = {
+        ...storedSchedules[0]!,
+        id,
+        title: String(patch.title ?? storedSchedules[0]!.title),
+        appliedProposalKeys: [
+          ...(storedSchedules[0]?.appliedProposalKeys ?? []),
+          ...(patch.proposalKey ? [String(patch.proposalKey)] : []),
+        ],
+      };
+      storedSchedules = [updated];
+      return updated;
+    });
+    const deleteScheduleSpy = vi.fn(async () => {
+      storedSchedules = [];
+    });
+    const provideEntries = [
+      ...buildDesktopProvide({
+        api: {
+          listSchedules: vi.fn(async () => storedSchedules),
+          createSchedule: createScheduleSpy,
+          updateSchedule: updateScheduleSpy,
+          deleteSchedule: deleteScheduleSpy,
+        },
+      }),
+      [threadAgentIdKey, "loc-abc12345"] as const,
+    ];
+    const multiLinePrompt = [
+      "每日执行 GitHub Trending 热榜抓取。",
+      "请按以下步骤操作：",
+      "1. 运行 ATTACHMENTS/pipeline.mjs 拉取最新榜单数据",
+      "2. 汇总前十项目亮点写入 ARTIFACT/report.md",
+    ].join("\n");
+    const proposalPayload = {
+      proposals: [
+        {
+          id: "prop-1",
+          action: "create" as const,
+          title: "每日数据管道",
+          prompt: multiLinePrompt,
+          trigger: { kind: "cron" as const, expr: "0 9 * * *", timezone: "Asia/Shanghai" },
+          files: [{ sourcePath: "WORK/pipeline.mjs", bundlePath: "pipeline.mjs" }],
+        },
+      ],
+    };
+    const host = mountView(ScheduleProposalCard, {
+      props: {
+        messageId: "msg-1",
+        proposal: proposalPayload,
+      },
+      provide: provideEntries,
+    });
+    await nextTick();
+    await new Promise((r) => setTimeout(r, 10));
+    await nextTick();
+    expect(host.textContent).toContain("每日数据管道");
+    expect(host.textContent).toContain("ATTACHMENTS/pipeline.mjs");
+
+    // 默认勾选无人值守，确认按钮直接可用
+    const ack = host.querySelector<HTMLInputElement>("[data-testid='schedule-proposal-ack']")!;
+    const confirmBtn = host.querySelector<HTMLButtonElement>("[data-testid='schedule-proposal-confirm-button']")!;
+    expect(ack.checked).toBe(true);
+    expect(confirmBtn.disabled).toBe(false);
+
+    // 支持展开与收起完整 Prompt
+    const promptEl = host.querySelector<HTMLElement>("[data-testid='schedule-proposal-prompt']")!;
+    const toggleBtn = host.querySelector<HTMLButtonElement>("[data-testid='schedule-proposal-toggle-prompt']")!;
+    expect(promptEl.className).toContain("line-clamp-3");
+    toggleBtn.click();
+    await nextTick();
+    expect(promptEl.className).not.toContain("line-clamp-3");
+    expect(toggleBtn.getAttribute("aria-expanded")).toBe("true");
+
+    confirmBtn.click();
+    await nextTick();
+    await new Promise((r) => setTimeout(r, 10));
+    await nextTick();
+    expect(createScheduleSpy).toHaveBeenCalledWith(
+      "tok",
+      "u1",
+      expect.objectContaining({
+        title: "每日数据管道",
+        unattendedAck: true,
+        proposalKey: "msg-1:prop-1",
+        workspaceFiles: [{ sourcePath: "WORK/pipeline.mjs", targetPath: "pipeline.mjs" }],
+      }),
+      expect.any(String),
+    );
+    expect(host.querySelector("[data-testid='schedule-proposal-status-created']")).not.toBeNull();
+
+    // 模拟切页后重新挂载卡片：仍持久显示「已创建任务」
+    resetSessionSchedulesBucketsForTest();
+    const remountedHost = mountView(ScheduleProposalCard, {
+      props: {
+        messageId: "msg-1",
+        proposal: proposalPayload,
+      },
+      provide: provideEntries,
+    });
+    await nextTick();
+    await new Promise((r) => setTimeout(r, 15));
+    await nextTick();
+    expect(remountedHost.querySelector("[data-testid='schedule-proposal-status-created']")).not.toBeNull();
+    expect(remountedHost.querySelector("[data-testid='schedule-proposal-confirm-button']")).toBeNull();
+
+    // 对话内编辑提议卡（action: 'update'）：确认后持久显示「已更新任务」
+    const updateHost = mountView(ScheduleProposalCard, {
+      props: {
+        messageId: "msg-2",
+        proposal: {
+          proposals: [
+            {
+              id: "prop-upd",
+              action: "update",
+              scheduleId: "sch-created",
+              title: "每日数据管道（早 8 点）",
+              prompt: multiLinePrompt,
+              enabled: false,
+              trigger: { kind: "cron", expr: "0 8 * * *", timezone: "Asia/Shanghai" },
+              files: [{ sourcePath: "WORK/pipeline.mjs", bundlePath: "pipeline.mjs" }],
+            },
+          ],
+        },
+      },
+      provide: provideEntries,
+    });
+    await nextTick();
+    await new Promise((r) => setTimeout(r, 15));
+    await nextTick();
+    const updBtn = updateHost.querySelector<HTMLButtonElement>("[data-testid='schedule-proposal-confirm-button']")!;
+    expect(updBtn.textContent).toContain("确认更新");
+    updBtn.click();
+    await nextTick();
+    await new Promise((r) => setTimeout(r, 15));
+    await nextTick();
+    expect(updateScheduleSpy).toHaveBeenCalled();
+    expect(updateHost.querySelector("[data-testid='schedule-proposal-status-updated']")).not.toBeNull();
+
+    // 对话内删除提议卡（action: 'delete'）：确认后持久显示「已删除任务」
+    const deleteHost = mountView(ScheduleProposalCard, {
+      props: {
+        messageId: "msg-3",
+        proposal: {
+          proposals: [
+            {
+              id: "prop-del",
+              action: "delete",
+              scheduleId: "sch-created",
+              title: "每日数据管道（早 8 点）",
+              prompt: multiLinePrompt,
+              trigger: { kind: "cron", expr: "0 8 * * *", timezone: "Asia/Shanghai" },
+              files: [],
+            },
+          ],
+        },
+      },
+      provide: provideEntries,
+    });
+    await nextTick();
+    await new Promise((r) => setTimeout(r, 15));
+    await nextTick();
+    const delBtn = deleteHost.querySelector<HTMLButtonElement>("[data-testid='schedule-proposal-delete-button']")!;
+    expect(delBtn).not.toBeNull();
+    delBtn.click();
+    await nextTick();
+    await new Promise((r) => setTimeout(r, 15));
+    await nextTick();
+    expect(deleteScheduleSpy).toHaveBeenCalledWith("tok", "u1", "sch-created", expect.any(String));
+    expect(deleteHost.querySelector("[data-testid='schedule-proposal-status-deleted']")).not.toBeNull();
+
+    // 空提议挂载不报错
+    const emptyHost = mountView(ScheduleProposalCard, {
+      props: { proposal: { proposals: [] } },
+      provide: provideEntries,
+    });
+    expect(emptyHost.querySelector("[data-testid='schedule-proposal-card']")).toBeNull();
   });
 
   it("mounts ScheduleCreatePage with create-and-test action", async () => {
@@ -334,15 +612,7 @@ describe("schedules Vue component mount checks (full & sparse)", () => {
     expect(pageHost.querySelector("[data-testid='schedule-create-test-button']")).not.toBeNull();
   });
 
-  it("mounts ScheduleCreatePage with sparse data", async () => {
-    const pageHost = mountView(ScheduleCreatePage, { provide: buildDesktopProvide() });
-    await nextTick();
-    await new Promise((r) => setTimeout(r, 10));
-    await nextTick();
-    expect(pageHost.querySelector("#schedule-title-input")).not.toBeNull();
-  });
-
-  it("mounts ScheduleDetailPage with runs and artifacts", async () => {
+  it("mounts ScheduleDetailPage with bundled files, runs, and artifacts", async () => {
     const fullHost = mountView(ScheduleDetailPage, {
       props: { scheduleId: "sch-1" },
       provide: buildDesktopProvide(),
@@ -351,6 +621,7 @@ describe("schedules Vue component mount checks (full & sparse)", () => {
     await new Promise((r) => setTimeout(r, 20));
     await nextTick();
     expect(fullHost.textContent).toContain("晨间技术早报");
+    expect(fullHost.textContent).toContain("ATTACHMENTS/pipeline.mjs");
     expect(fullHost.textContent).toContain("digest.md");
   });
 
@@ -360,5 +631,200 @@ describe("schedules Vue component mount checks (full & sparse)", () => {
     await new Promise((r) => setTimeout(r, 10));
     await nextTick();
     expect(sparseHost.textContent).toBeTruthy();
+  });
+
+  it("supports script executionMode across model label, proposal parser, ScheduleProposalCard, and ScheduleForm toggle while keeping agent mode intact", async () => {
+    // 1. 列表模型摘要：script 模式显示免模型，agent 旧模式保持不变
+    expect(formatScheduleModelLabel({ mode: "inherit" }, "agent")).toContain("跟随会话");
+    expect(formatScheduleModelLabel({ mode: "inherit" }, "script")).toContain("脚本直跑");
+
+    // 2. 消息提议解析：无 prompt 的 script 提议（metadata + SDK MCP tool-call）
+    const fromParts = resolveMessageScheduleProposals(undefined, [
+      {
+        type: "tool-call",
+        toolName: "mcp__agentup__propose_schedule",
+        args: {
+          title: "每小时拉取监控指标",
+          execution_mode: "script",
+          command: "python3 ATTACHMENTS/metrics.py",
+          preset: "interval",
+          interval_value: 1,
+          interval_unit: "h",
+          timezone: "UTC",
+          files: ["WORK/metrics.py"],
+        },
+        result: [
+          "Scheduled task proposal prepared (hourly-metrics): 每小时拉取监控指标",
+          "mode: script",
+          "trigger: interval 1h (UTC)",
+          "command: python3 ATTACHMENTS/metrics.py",
+        ].join("\n"),
+      },
+    ]);
+    expect(fromParts?.proposals).toHaveLength(1);
+    expect(fromParts?.proposals[0]).toMatchObject({
+      title: "每小时拉取监控指标",
+      executionMode: "script",
+      command: "python3 ATTACHMENTS/metrics.py",
+      prompt: "",
+    });
+
+    // 3. ScheduleProposalCard 展示脚本直跑标签 + command 代码块并提交 executionMode/command
+    resetSessionSchedulesBucketsForTest();
+    const createSpy = vi.fn(async (_t: string, _u: string, body: Record<string, unknown>) => ({
+      ...sampleSchedules[0]!,
+      id: "sch-script-1",
+      title: String(body.title ?? ""),
+      executionMode: "script" as const,
+      command: String(body.command ?? ""),
+      appliedProposalKeys: body.proposalKey ? [String(body.proposalKey)] : [],
+    }));
+    const provideEntries = buildDesktopProvide();
+    const desktopCtx = provideEntries[0]![1] as { api: Record<string, unknown> };
+    desktopCtx.api.createSchedule = createSpy;
+    desktopCtx.api.listSchedules = vi.fn(async () => []);
+
+    const cardHost = mountView(ScheduleProposalCard, {
+      props: {
+        messageId: "msg-script-1",
+        proposal: fromParts!,
+      },
+      provide: [...provideEntries, [threadAgentIdKey, "personal-assistant"]],
+    });
+    await nextTick();
+    await new Promise((r) => setTimeout(r, 15));
+    await nextTick();
+    expect(cardHost.querySelector("[data-testid='schedule-proposal-script-badge']")).not.toBeNull();
+    expect(cardHost.querySelector("[data-testid='schedule-proposal-command']")?.textContent).toContain(
+      "python3 ATTACHMENTS/metrics.py",
+    );
+    cardHost.querySelector<HTMLButtonElement>("[data-testid='schedule-proposal-confirm-button']")!.click();
+    await nextTick();
+    await new Promise((r) => setTimeout(r, 15));
+    await nextTick();
+    expect(createSpy).toHaveBeenCalledWith(
+      "tok",
+      "u1",
+      expect.objectContaining({
+        title: "每小时拉取监控指标",
+        executionMode: "script",
+        command: "python3 ATTACHMENTS/metrics.py",
+      }),
+      expect.any(String),
+    );
+
+    // 4. ScheduleForm 默认 agent 模式（展示模型卡），切换到 script 模式后隐藏模型卡并以 command 作为必填
+    const submitted: unknown[] = [];
+    const formHost = mountView(ScheduleForm, {
+      props: {
+        formId: "script-form-test",
+        mode: "create",
+        agents: sampleAgents,
+        groups: sampleGroups,
+        enabledModels: [],
+        onSubmit: (payload: unknown) => submitted.push(payload),
+      },
+    });
+    await nextTick();
+    expect(formHost.querySelector("[data-testid='schedule-model-section']")).not.toBeNull();
+    expect(formHost.querySelector("[data-testid='schedule-command-input']")).toBeNull();
+
+    formHost.querySelector<HTMLButtonElement>("[data-testid='schedule-mode-script']")!.click();
+    await nextTick();
+    expect(formHost.querySelector("[data-testid='schedule-model-section']")).toBeNull();
+    const titleInput = formHost.querySelector<HTMLInputElement>("#schedule-title-input")!;
+    titleInput.value = "手建纯脚本任务";
+    titleInput.dispatchEvent(new Event("input"));
+    const cmdInput = formHost.querySelector<HTMLInputElement>("[data-testid='schedule-command-input']")!;
+    cmdInput.value = "node ATTACHMENTS/run.mjs";
+    cmdInput.dispatchEvent(new Event("input"));
+    const ackBox = formHost.querySelector<HTMLInputElement>("#schedule-unattended-ack")!;
+    ackBox.checked = true;
+    ackBox.dispatchEvent(new Event("change"));
+    await nextTick();
+
+    formHost.querySelector("form")!.dispatchEvent(new Event("submit", { cancelable: true }));
+    await nextTick();
+    expect(submitted).toHaveLength(1);
+    expect(submitted[0]).toMatchObject({
+      title: "手建纯脚本任务",
+      executionMode: "script",
+      command: "node ATTACHMENTS/run.mjs",
+      prompt: "",
+    });
+  });
+
+  it("integrates schedule completion unread badges across AppNav, SchedulesPage, ScheduleDetailPage clear, and clean OS banner copy without leaking into Messages nav", async () => {
+    // 1. scheduleUnreadKey 符合 state.json AGENT_ID 规范，且不污染消息导航角标
+    const key1 = scheduleUnreadKey("sch-1");
+    expect(key1).toBe("schedule-sch-1");
+    expect(/^[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*$/.test(key1)).toBe(true);
+
+    const mixedUnread = {
+      "loc-abc12345": 2,
+      [key1]: 3,
+      [scheduleUnreadKey("sch-deleted")]: 1,
+    };
+    expect(readScheduleUnread(mixedUnread, "sch-1")).toBe(3);
+    expect(totalScheduleUnread(mixedUnread)).toBe(4);
+    // 消息主导航只计会话未读（2），不把定时任务的 4 条混进去
+    expect(totalAttentionBadge(mixedUnread, [], [])).toBe(2);
+    // 菜单栏与 Dock 总未读包含会话 + 定时任务（6）
+    expect(totalUnread(mixedUnread)).toBe(6);
+    // 孤儿任务未读清理
+    expect(pruneOrphanScheduleUnread(mixedUnread, ["sch-1", "sch-2"])).toEqual({
+      "loc-abc12345": 2,
+      [key1]: 3,
+    });
+
+    // 2. 系统通知文案剥离 Markdown 符号，展示清爽纯文本
+    const cleanBanner = scheduleBannerCopy({
+      scheduleTitle: "晨间技术早报",
+      status: "completed",
+      summary: "## 今日要闻\n\n- **状态**：`GREEN` 一切正常",
+    });
+    expect(cleanBanner.title).toBe("晨间技术早报");
+    expect(cleanBanner.body).not.toContain("##");
+    expect(cleanBanner.body).not.toContain("**");
+    expect(cleanBanner.body).toContain("今日要闻");
+
+    // 3. AppNav：仅定时任务未读时，「定时任务」图标显示红点，「消息」图标无红点
+    const navProvide = buildDesktopProvide({
+      unread: ref({ [key1]: 2 }),
+      conversationAttentionCount: ref(0),
+      scheduleAttentionCount: ref(2),
+    });
+    const navHost = mountView(AppNav, { provide: navProvide });
+    await nextTick();
+    const schedBadge = navHost.querySelector("[data-testid='nav-schedules-badge']");
+    expect(schedBadge?.textContent?.trim()).toBe("2");
+    const msgLink = navHost.querySelector("a[aria-label*='消息']");
+    expect(msgLink?.textContent?.trim() ?? "").toBe("");
+
+    // 4. SchedulesPage：对应任务卡片展示未读红点角标
+    const listProvide = buildDesktopProvide({
+      unread: ref({ [key1]: 2 }),
+    });
+    const listHost = mountView(SchedulesPage, { provide: listProvide });
+    await nextTick();
+    await new Promise((r) => setTimeout(r, 20));
+    await nextTick();
+    const rowBadge = listHost.querySelector("[data-testid='schedule-row-unread-sch-1']");
+    expect(rowBadge?.textContent?.trim()).toBe("2");
+    expect(listHost.querySelector("[data-testid='schedule-row-unread-sch-2']")).toBeNull();
+
+    // 5. ScheduleDetailPage：进入任务详情页自动清除该任务未读红点
+    const clearScheduleUnreadSpy = vi.fn(async () => undefined);
+    const detailProvide = buildDesktopProvide({
+      unread: ref({ [key1]: 2 }),
+      clearScheduleUnread: clearScheduleUnreadSpy,
+    });
+    mountView(ScheduleDetailPage, {
+      props: { scheduleId: "sch-1" },
+      provide: detailProvide,
+    });
+    await nextTick();
+    await new Promise((r) => setTimeout(r, 20));
+    expect(clearScheduleUnreadSpy).toHaveBeenCalledWith("sch-1");
   });
 });

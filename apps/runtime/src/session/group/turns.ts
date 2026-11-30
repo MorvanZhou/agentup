@@ -17,6 +17,7 @@ import {
   slugifyPreviewId,
   type AgentUpPreviewData,
 } from "../tools/present-preview.js";
+import { scheduleProposalsFromParts } from "../tools/propose-schedule.js";
 import { isAllowedPreviewUrl } from "../workspace/workspace-config.js";
 import { formatFinishedDelegationCue, holderSessionRelative, projectTranscript } from "./wave.js";
 
@@ -525,11 +526,18 @@ export function assistantPayloadFromMessage(message: UIMessage | undefined): Gro
     if ("agentUpDeliverables" in custom) assistantCustom.agentUpDeliverables = custom.agentUpDeliverables;
     if ("agentUpReplyModel" in custom) assistantCustom.agentUpReplyModel = custom.agentUpReplyModel;
     if ("agentUpPreview" in custom) assistantCustom.agentUpPreview = custom.agentUpPreview;
+    if ("agentUpScheduleProposal" in custom) {
+      assistantCustom.agentUpScheduleProposal = custom.agentUpScheduleProposal;
+    }
   }
   // custom 漏投影时（旧 runtime / 竞态）：从 present_preview 工具入参回落，避免群气泡无配方卡
   if (!("agentUpPreview" in assistantCustom)) {
     const fromParts = previewFromPresentPreviewParts(payload.parts);
     if (fromParts) assistantCustom.agentUpPreview = fromParts;
+  }
+  if (!("agentUpScheduleProposal" in assistantCustom)) {
+    const fromScheduleParts = scheduleProposalsFromParts(payload.parts);
+    if (fromScheduleParts) assistantCustom.agentUpScheduleProposal = fromScheduleParts;
   }
   if (Object.keys(assistantCustom).length > 0) payload.assistantCustom = assistantCustom;
   return payload;

@@ -26,6 +26,7 @@ import { createCheckpointExtension } from "../checkpoint/extension.js";
 import { formatEnvironmentPrompt } from "../environment.js";
 import { createArtifactsExtension } from "../history/artifacts.js";
 import { createPresentPreviewExtension } from "../tools/present-preview.js";
+import { createProposeScheduleExtension } from "../tools/propose-schedule.js";
 import { createDeliverablesExtension } from "../history/deliverables.js";
 import { healInterruptedSessionTools } from "../history/history.js";
 import { createReplyModelExtension } from "../history/reply-model.js";
@@ -105,6 +106,7 @@ type SharedOpen = {
     groupId?: string;
     /** Recipe 写入根：群共享 workspace，否则 cwd。 */
     workspaceRoot?: string;
+    getAllowedRoots?: () => string[];
   }) => McpTool[];
 };
 
@@ -117,6 +119,8 @@ export type ProfiledSessionRequest = SharedOpen &
         services?: SessionProfileServices;
         /** 群执掌：除自己外的成员名片。一对一不传。 */
         groupRosterPrompt?: string;
+        /** 群执掌：群内全部成员 agentId（供 propose_schedule 校验指定执行方）。 */
+        groupMemberIds?: readonly string[];
       }
     | {
         kind: "delegation";
@@ -275,6 +279,16 @@ export async function openProfiledSession(input: ProfiledSessionRequest): Promis
             createPresentPreviewExtension({
               workspaceRoot: binding.deliveryRoot,
             }),
+            createProposeScheduleExtension({
+              workspaceRoot: binding.deliveryRoot,
+              getAllowedRoots: () => sessionProjectRootsForBinding(binding, visit),
+              groupMemberIds: input.kind === "group-holder" ? input.groupMemberIds : undefined,
+              userDataRoot: userDataRootFromVisit(visit),
+              userId: visit.userId,
+              conversationScope: groupId
+                ? { type: "group", groupId }
+                : { type: "agent", agentId: visit.agentId },
+            }),
           ]
         : []),
       ...(profile.deliverArtifacts && deliverState && artifactBefore
@@ -395,6 +409,7 @@ export async function openProfiledSession(input: ProfiledSessionRequest): Promis
             ...(input.externalMcp?.({
               cwd: binding.processCwd,
               workspaceRoot: binding.deliveryRoot,
+              getAllowedRoots: () => sessionProjectRootsForBinding(binding, visit),
               ...(groupId ? { groupId } : {}),
             }) ?? []),
           ],

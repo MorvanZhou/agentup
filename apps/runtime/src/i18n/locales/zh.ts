@@ -151,4 +151,9 @@ export const zh: Record<string, string> = {
   "schedule.noModelConfigured": "尚未配置可用模型，请先在设置或对应会话中配置模型",
   "schedule.agentUnavailable": "无法打开执行该任务的 Agent",
   "schedule.groupUnavailable": "所属群聊不存在或执行成员已不在群内",
+  "schedule.fileInvalidPath": "任务依赖文件路径无效或不允许使用符号链接",
+  "schedule.fileTooLarge": "任务依赖文件超过大小限制（单文件上限 10MB，总计上限 20MB）",
+  "schedule.fileLimitExceeded": "任务依赖文件数量超过上限（最多 50 个）",
+  "schedule.commandRequired": "脚本直跑模式下执行命令不能为空",
+  "schedule.scriptTimedOut": "脚本执行超时（超过 10 分钟上限）",
 };

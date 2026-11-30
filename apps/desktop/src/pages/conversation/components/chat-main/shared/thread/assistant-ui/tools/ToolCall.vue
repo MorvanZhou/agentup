@@ -29,8 +29,10 @@ import FindTool from "./files/FindTool.vue";
 import GenericTool from "./shared/GenericTool.vue";
 import GrepTool from "./files/GrepTool.vue";
 import LocalTimeTool from "./session/LocalTimeTool.vue";
+import ListSchedulesTool from "./session/ListSchedulesTool.vue";
 import PresentArtifactsTool from "./session/PresentArtifactsTool.vue";
 import PresentPreviewTool from "./session/PresentPreviewTool.vue";
+import ProposeScheduleTool from "./session/ProposeScheduleTool.vue";
 import LsTool from "./files/LsTool.vue";
 import McpResourceTool from "./mcp/McpResourceTool.vue";
 import McpTool from "./mcp/McpTool.vue";
@@ -165,6 +167,10 @@ const component = computed(() => {
       return PresentArtifactsTool;
     case "present_preview":
       return PresentPreviewTool;
+    case "list_schedules":
+      return ListSchedulesTool;
+    case "propose_schedule":
+      return ProposeScheduleTool;
     case "todo":
     case "TaskCreate":
     case "TaskUpdate":

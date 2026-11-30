@@ -349,7 +349,7 @@ export function unwrapDshMcpTool(
     return { name: "ask_user", args };
   }
   const agentup =
-    /^(agent_search|delegate_to_agent|check_delegation|steer_|resolve_|cancel_|deliver_artifacts|complete_group_task)/.test(
+    /^(agent_search|delegate_to_agent|check_delegation|steer_|resolve_|cancel_|deliver_artifacts|complete_group_task|present_preview|list_schedules|propose_schedule)/.test(
       rawName,
     );
   if (agentup) {

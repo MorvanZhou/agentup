@@ -48,6 +48,8 @@ export type GroupAssistantCustom = {
   agentUpReplyModel?: unknown;
   /** present_preview 登记的 Launch Recipe（顶栏常驻「启动预览」认 workspace.json；此字段供投影/回放）。 */
   agentUpPreview?: unknown;
+  /** propose_schedule 提议的定时任务确认卡。 */
+  agentUpScheduleProposal?: unknown;
 };
 
 export type GroupLine = {

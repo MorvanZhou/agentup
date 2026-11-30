@@ -1,6 +1,7 @@
 import type { GroupRoom } from "../../../shared/api/runtime/groups";
 import type {
   ScheduleDto,
+  ScheduleExecutionModeDto,
   ScheduleModelSpecDto,
   ScheduleRunStatusDto,
   ScheduleTriggerDto,
@@ -202,8 +203,14 @@ export function formatScheduleStatusLabel(
   return t("schedulesNeverRun");
 }
 
-/** 列表卡片展示用的模型摘要：跟随会话 / 固定 modelId。 */
-export function formatScheduleModelLabel(model?: ScheduleModelSpecDto | null): string {
+/** 列表卡片展示用的模型摘要：纯脚本直跑显示免模型，否则跟随会话 / 固定 modelId。 */
+export function formatScheduleModelLabel(
+  model?: ScheduleModelSpecDto | null,
+  executionMode?: ScheduleExecutionModeDto | null,
+): string {
+  if (executionMode === "script") {
+    return t("schedulesModeScriptBadge");
+  }
   if (model?.mode === "fixed" && model.ref?.modelId) {
     return model.ref.modelId;
   }

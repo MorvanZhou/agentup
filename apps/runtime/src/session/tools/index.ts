@@ -103,6 +103,29 @@ export {
 } from "./present-preview.js";
 
 export {
+  AGENTUP_SCHEDULE_PROPOSAL_CUSTOM_TYPE,
+  LIST_SCHEDULES_MCP_TOOL,
+  LIST_SCHEDULES_TOOL,
+  PROPOSE_SCHEDULE_MCP_TOOL,
+  PROPOSE_SCHEDULE_TOOL,
+  buildProposedSchedule,
+  createProposeScheduleExtension,
+  isListSchedulesToolName,
+  isProposeScheduleToolName,
+  listScopedSchedules,
+  parseScheduleProposalEntryData,
+  scheduleProposalsFromParts,
+  slugifyProposalId,
+  triggerFromProposalParams,
+  type AgentUpScheduleProposalData,
+  type ProposedSchedule,
+  type ProposedScheduleFile,
+  type ProposeScheduleResult,
+  type ScheduleConversationScope,
+  type ScheduleProposalAction,
+} from "./propose-schedule.js";
+
+export {
   COMPLETE_GROUP_TASK_TOOL,
   createCompleteGroupTaskExtension,
   normalizeGroupWorkspacePaths,

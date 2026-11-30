@@ -11,6 +11,8 @@ export type GroupAssistantCustom = {
   agentUpReplyModel?: unknown;
   /** present_preview 登记的 Launch Recipe（气泡脚卡）。 */
   agentUpPreview?: unknown;
+  /** propose_schedule 提议的定时任务确认卡。 */
+  agentUpScheduleProposal?: unknown;
 };
 
 export type GroupDelegationActivity = "queued" | "running";

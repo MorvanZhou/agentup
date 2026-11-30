@@ -31,7 +31,7 @@ test("主导航进入定时任务空态、从单聊与群聊下拉直达创建�
 
   await signIn(page);
 
-  // 1. 从群聊顶栏菜单进入「定时任务」：直接进创建表单（预填当前群），不经列表
+  // 1. 从群聊顶栏菜单进入「定时任务」：直接进创建表单（预填当前群），并附带可选依赖文件
   await expect(page.getByRole("heading", { name: "运维值班群", level: 1 })).toBeVisible();
   await page.getByRole("button", { name: "群设置" }).click();
   await page.getByRole("menuitem", { name: "定时任务" }).click();
@@ -41,7 +41,14 @@ test("主导航进入定时任务空态、从单聊与群聊下拉直达创建�
   await expect(page.getByTestId("schedule-create-test-button")).toBeDisabled();
 
   await page.locator("#schedule-title-input").fill("群聊晚间巡检");
-  await page.locator("#schedule-prompt-input").fill("输出巡检摘要并写入 ARTIFACT/summary.md");
+  await page.locator("#schedule-prompt-input").fill("执行 ATTACHMENTS/check.mjs 并写入 ARTIFACT/summary.md");
+  await page.getByTestId("schedule-file-input").setInputFiles({
+    name: "check.mjs",
+    mimeType: "text/javascript",
+    buffer: Buffer.from("console.log('nightly check');\n", "utf8"),
+  });
+  await expect(page.getByTestId("schedule-pending-file-check.mjs")).toBeVisible();
+
   // 未勾选无人值守确认框前按钮仍禁用
   await expect(submitBtn).toBeDisabled();
 
@@ -50,8 +57,9 @@ test("主导航进入定时任务空态、从单聊与群聊下拉直达创建�
   await expect(page.getByTestId("schedule-create-test-button")).toBeEnabled();
   await submitBtn.click();
 
-  // 创建成功后跳转详情页，触发「测试运行」并展示终态 Markdown 与 ARTIFACT 产物
+  // 创建成功后跳转详情页，可见任务依赖文件，触发「测试运行」并展示终态 Markdown 与 ARTIFACT 产物
   await expect(page.getByRole("heading", { name: "群聊晚间巡检", level: 1 })).toBeVisible();
+  await expect(page.getByTestId("schedule-detail-file-check.mjs")).toBeVisible();
   await expect(page.getByTestId("schedule-runs-empty")).toBeVisible();
 
   await page.getByTestId("schedule-run-now-button").click();
@@ -59,11 +67,12 @@ test("主导航进入定时任务空态、从单聊与群聊下拉直达创建�
   await expect(runDetail).toContainText("已完成任务「群聊晚间巡检」");
   await expect(runDetail).toContainText("summary.md");
 
-  // 2. 主导航进列表：可见既有单聊任务 + 新建群任务；次数/模型在卡片上；测试收进 ⋯ 菜单
+  // 2. 主导航进列表：可见既有单聊任务 + 新建群任务；次数/模型/依赖文件数在卡片上；测试收进 ⋯ 菜单
   await page.getByRole("link", { name: "定时任务" }).click();
   const weatherRow = page.getByTestId("schedule-row-sch-weather");
   await expect(weatherRow).toBeVisible();
   await expect(page.getByText("群聊晚间巡检")).toBeVisible();
+  await expect(page.getByText("1 个依赖文件")).toBeVisible();
   await expect(weatherRow.getByTestId("schedule-row-run-count")).toContainText("已执行");
   await expect(weatherRow.getByTestId("schedule-row-model")).toBeVisible();
   await page.getByTestId("schedule-row-menu-sch-weather").click();
@@ -80,4 +89,380 @@ test("主导航进入定时任务空态、从单聊与群聊下拉直达创建�
   await page.getByRole("menuitem", { name: "定时任务" }).click();
   await expect(page.getByTestId("schedule-submit-button")).toBeVisible();
   await expect(page.locator("#schedule-title-input")).toBeVisible();
+});
+
+test("对话中 Agent 提议新建、编辑与删除定时任务：确认后跨切页持久展示已创建/已更新/已删除状态", async ({
+  page,
+}) => {
+  await installRuntime(page, {
+    recruited: ["weather"],
+    localVersions: { weather: 1 },
+    history: {
+      weather: [
+        {
+          id: "u-1",
+          role: "user",
+          parts: [{ type: "text", text: "帮我写好拉取脚本后，每天早上 8:30 自动跑一次" }],
+        },
+        {
+          id: "a-1",
+          role: "assistant",
+          parts: [
+            {
+              type: "dynamic-tool",
+              toolCallId: "tc-propose-1",
+              toolName: "mcp__agentup__propose_schedule",
+              state: "output-available",
+              input: {
+                title: "每日气象脚本拉取",
+                prompt: [
+                  "每日执行气象数据拉取。",
+                  "请按以下步骤操作：",
+                  "1. 执行 node ATTACHMENTS/fetch-weather.mjs 获取最新预报",
+                  "2. 输出简报到 ARTIFACT/report.md",
+                ].join("\n"),
+                preset: "daily",
+                time: "08:30",
+                timezone: "Asia/Shanghai",
+                files: ["WORK/fetch-weather.mjs"],
+              },
+              output: "Scheduled task proposal prepared (weather-pipe): 每日气象脚本拉取",
+            },
+            {
+              type: "text",
+              text: "脚本已验证通过，请在下方卡片确认启用定时运行。",
+            },
+          ],
+        },
+        {
+          id: "u-2",
+          role: "user",
+          parts: [{ type: "text", text: "把时间改到早上 7:30，顺便更新脚本" }],
+        },
+        {
+          id: "a-2",
+          role: "assistant",
+          parts: [
+            {
+              type: "dynamic-tool",
+              toolCallId: "tc-list-1",
+              toolName: "mcp__agentup__list_schedules",
+              state: "output-available",
+              input: {},
+              output: "Scheduled tasks in this conversation (1):\n1. [sch-1] 每日气象脚本拉取",
+            },
+            {
+              type: "dynamic-tool",
+              toolCallId: "tc-upd-1",
+              toolName: "mcp__agentup__propose_schedule",
+              state: "output-available",
+              input: {
+                action: "update",
+                schedule_id: "sch-1",
+                title: "每日气象脚本拉取（早间版）",
+                preset: "daily",
+                time: "07:30",
+                timezone: "Asia/Shanghai",
+                files: ["WORK/fetch-weather-v2.mjs"],
+              },
+              output: [
+                "Scheduled task update proposal prepared (upd-weather) [schedule_id=sch-1]: 每日气象脚本拉取（早间版）",
+                "trigger: cron 30 7 * * * (Asia/Shanghai)",
+              ].join("\n"),
+            },
+            {
+              type: "text",
+              text: "已为你准备好更新卡片，点击确认更新即可生效。",
+            },
+          ],
+        },
+        {
+          id: "u-3",
+          role: "user",
+          parts: [{ type: "text", text: "不用跑了，帮我把这个定时任务删掉" }],
+        },
+        {
+          id: "a-3",
+          role: "assistant",
+          parts: [
+            {
+              type: "dynamic-tool",
+              toolCallId: "tc-del-1",
+              toolName: "mcp__agentup__propose_schedule",
+              state: "output-available",
+              input: {
+                action: "delete",
+                schedule_id: "sch-1",
+              },
+              output: [
+                "Scheduled task delete proposal prepared (del-weather) [schedule_id=sch-1]: 每日气象脚本拉取（早间版）",
+                "trigger: cron 30 7 * * * (Asia/Shanghai)",
+              ].join("\n"),
+            },
+            {
+              type: "text",
+              text: "点击下方确认删除即可移除该定时任务。",
+            },
+          ],
+        },
+      ],
+    },
+  });
+
+  await signIn(page);
+  await page.getByText("Weaty", { exact: true }).first().click();
+
+  const cards = page.getByTestId("schedule-proposal-card");
+  const createCard = cards.nth(0);
+  const updateCard = cards.nth(1);
+  const deleteCard = cards.nth(2);
+
+  await expect(createCard).toBeVisible();
+  await expect(createCard).toContainText("每日气象脚本拉取");
+  await expect(createCard.getByTestId("schedule-proposal-file-chip")).toContainText(
+    "ATTACHMENTS/fetch-weather.mjs",
+  );
+
+  // 1. 默认已勾选无人值守确认，支持展开完整 Prompt，直接一键创建（生成 sch-1）
+  await expect(createCard.getByTestId("schedule-proposal-ack")).toBeChecked();
+  const togglePromptBtn = createCard.getByTestId("schedule-proposal-toggle-prompt");
+  await togglePromptBtn.click();
+  await expect(togglePromptBtn).toHaveAttribute("aria-expanded", "true");
+
+  await createCard.getByTestId("schedule-proposal-confirm-button").click();
+  await expect(createCard.getByTestId("schedule-proposal-status-created")).toBeVisible();
+
+  // 切去详情页再切回消息页：验证第 1 张卡片跨页面持久保持「已创建任务」状态！
+  await createCard.getByTestId("schedule-proposal-view-button").click();
+  await expect(page.getByRole("heading", { name: "每日气象脚本拉取", level: 1 })).toBeVisible();
+  await expect(page.getByTestId("schedule-detail-file-fetch-weather.mjs")).toBeVisible();
+
+  await page.getByRole("link", { name: "消息" }).click();
+  await page.getByText("Weaty", { exact: true }).first().click();
+  await expect(createCard.getByTestId("schedule-proposal-status-created")).toBeVisible();
+
+  // 2. 第 2 张编辑卡片：确认更新 sch-1，切页回来后持久保持「已更新任务」状态
+  await expect(updateCard.getByTestId("schedule-proposal-confirm-button")).toContainText("确认更新");
+  await updateCard.getByTestId("schedule-proposal-confirm-button").click();
+  await expect(updateCard.getByTestId("schedule-proposal-status-updated")).toBeVisible();
+
+  await updateCard.getByTestId("schedule-proposal-view-button").click();
+  await expect(page.getByRole("heading", { name: "每日气象脚本拉取（早间版）", level: 1 })).toBeVisible();
+  await expect(page.getByTestId("schedule-detail-file-fetch-weather-v2.mjs")).toBeVisible();
+
+  // 3. 返回消息页，确认删除：删除卡片持久变为「已删除任务」
+  await page.getByRole("link", { name: "消息" }).click();
+  await page.getByText("Weaty", { exact: true }).first().click();
+  await expect(updateCard.getByTestId("schedule-proposal-status-updated")).toBeVisible();
+
+  await deleteCard.getByTestId("schedule-proposal-delete-button").click();
+  await expect(deleteCard.getByTestId("schedule-proposal-status-deleted")).toBeVisible();
+
+  // 再次切走并回到消息页，删除卡片依然保持「已删除任务」
+  await page.getByRole("link", { name: "定时任务" }).click();
+  await expect(page.getByTestId("schedules-empty-state")).toBeVisible();
+  await page.getByRole("link", { name: "消息" }).click();
+  await page.getByText("Weaty", { exact: true }).first().click();
+  await expect(deleteCard.getByTestId("schedule-proposal-status-deleted")).toBeVisible();
+});
+
+test("纯脚本直跑模式（免模型）：对话提议自动识别 script 模式，支持进表单微调命令并创建即测试展示脚本 stdout", async ({
+  page,
+}) => {
+  await installRuntime(page, {
+    recruited: ["weather"],
+    localVersions: { weather: 1 },
+    history: {
+      weather: [
+        {
+          id: "u-s1",
+          role: "user",
+          parts: [{ type: "text", text: "每隔 2 小时直接运行写好的 check-api.py，把输出展示在结果里就行" }],
+        },
+        {
+          id: "a-s1",
+          role: "assistant",
+          parts: [
+            {
+              type: "dynamic-tool",
+              toolCallId: "tc-script-1",
+              toolName: "mcp__agentup__propose_schedule",
+              state: "output-available",
+              input: {
+                title: "API 连通性纯脚本巡检",
+                execution_mode: "script",
+                command: "python3 ATTACHMENTS/check-api.py",
+                preset: "interval",
+                interval_value: 2,
+                interval_unit: "h",
+                timezone: "Asia/Shanghai",
+                files: ["WORK/check-api.py"],
+              },
+              output: [
+                "Scheduled task proposal prepared (api-script): API 连通性纯脚本巡检",
+                "mode: script",
+                "trigger: interval 2h (Asia/Shanghai)",
+                "command: python3 ATTACHMENTS/check-api.py",
+              ].join("\n"),
+            },
+            {
+              type: "text",
+              text: "该任务仅需执行脚本并展示标准输出，已自动设为纯脚本直跑模式（免消耗模型额度）。",
+            },
+          ],
+        },
+      ],
+    },
+  });
+
+  await signIn(page);
+  await page.getByText("Weaty", { exact: true }).first().click();
+
+  const card = page.getByTestId("schedule-proposal-card").first();
+  await expect(card).toBeVisible();
+  await expect(card.getByTestId("schedule-proposal-script-badge")).toContainText("脚本直跑（免模型）");
+  await expect(card.getByTestId("schedule-proposal-command")).toContainText(
+    "python3 ATTACHMENTS/check-api.py",
+  );
+
+  // 点击「调整配置」进入新建表单：预填为纯脚本直跑模式，隐藏模型选择区，也可随时来回切换 AI 模式
+  await card.getByTestId("schedule-proposal-customize-button").click();
+  await expect(page.getByTestId("schedule-command-input")).toHaveValue(
+    "python3 ATTACHMENTS/check-api.py",
+  );
+  await expect(page.getByTestId("schedule-model-section")).toHaveCount(0);
+
+  // 验证手动切回 AI 模式仍能露出模型选择卡，再切回纯脚本直跑微调命令参数
+  await page.getByTestId("schedule-mode-agent").click();
+  await expect(page.getByTestId("schedule-model-section")).toBeVisible();
+  await page.getByTestId("schedule-mode-script").click();
+  await page.getByTestId("schedule-command-input").fill("python3 ATTACHMENTS/check-api.py --json");
+
+  await page.locator("#schedule-unattended-ack").check();
+  await page.getByTestId("schedule-create-test-button").click();
+
+  // 进入详情页并自动完成一次免模型运行，展示命令块、免模型徽标与脚本 stdout
+  await expect(page.getByRole("heading", { name: "API 连通性纯脚本巡检", level: 1 })).toBeVisible();
+  await expect(page.getByTestId("schedule-detail-command")).toContainText(
+    "python3 ATTACHMENTS/check-api.py --json",
+  );
+  const runDetail = page.getByTestId("schedule-run-detail");
+  await expect(runDetail).toContainText("脚本标准输出");
+  await expect(runDetail).toContainText("0 LLM tokens");
+
+  // 主列表行模型摘要处清晰显示「脚本直跑（免模型）」
+  await page.getByRole("link", { name: "定时任务" }).click();
+  await expect(page.getByTestId("schedule-row-model").first()).toContainText("脚本直跑（免模型）");
+});
+
+test("定时任务后台完成接入通知系统：弹出系统横幅、点亮导航/卡片/Dock/菜单栏红点，查看详情后自动清零", async ({
+  page,
+}) => {
+  await page.addInitScript(() => {
+    const banners: Array<Record<string, unknown>> = [];
+    const appBadges: number[] = [];
+    const menuBadges: number[] = [];
+    const openListeners: Array<(target: unknown) => void> = [];
+    (window as unknown as Record<string, unknown>).__testBanners = banners;
+    (window as unknown as Record<string, unknown>).__testAppBadges = appBadges;
+    (window as unknown as Record<string, unknown>).__testMenuBadges = menuBadges;
+    (window as unknown as Record<string, unknown>).__clickLastBanner = () => {
+      const last = banners[banners.length - 1];
+      if (last?.target) {
+        for (const fn of openListeners) fn(last.target);
+      }
+    };
+    (window as unknown as Record<string, unknown>).agentUp = {
+      showSystemBanner: async (payload: Record<string, unknown>) => {
+        banners.push(payload);
+        return true;
+      },
+      setAppBadge: async (count: number) => {
+        appBadges.push(count);
+      },
+      setMenuBarUnread: async (count: number) => {
+        menuBadges.push(count);
+      },
+      onSystemBannerOpen: (cb: (target: unknown) => void) => {
+        openListeners.push(cb);
+        return () => undefined;
+      },
+      takePendingSystemBanner: async () => null,
+    };
+  });
+
+  await installRuntime(page, {
+    recruited: ["weather"],
+    localVersions: { weather: 1 },
+    schedules: [
+      {
+        id: "sch-weather",
+        title: "每日天气预警",
+        scope: { type: "agent", agentId: "weather" },
+        prompt: "检查今日极端天气",
+        trigger: { kind: "cron", expr: "0 8 * * *", timezone: "UTC" },
+        lastRunStatus: "completed",
+        runCount: 1,
+      },
+    ],
+    scheduleFinishedNotices: [
+      {
+        scheduleId: "sch-weather",
+        scheduleTitle: "每日天气预警",
+        runId: "run-1",
+        status: "completed",
+        summary: "## 预警摘要\n\n- **广州**：晴朗无极端天气",
+        error: null,
+        finishedAt: "2026-11-30T08:00:05.000Z",
+      },
+    ],
+  });
+
+  await signIn(page);
+
+  // 1. 当前停留在消息页：脉冲拉到后台任务完成通知 → 导航「定时任务」亮红点 1，消息导航不串台
+  await expect(page.getByTestId("nav-schedules-badge")).toHaveText("1");
+  await expect(page.getByTestId("nav-conversation-badge")).toHaveCount(0);
+
+  // 系统横幅、Dock 角标与菜单栏角标全部收到通知
+  const bannerSnapshot = await page.evaluate(() => ({
+    banners: (window as unknown as { __testBanners: Array<Record<string, unknown>> }).__testBanners,
+    lastAppBadge: (window as unknown as { __testAppBadges: number[] }).__testAppBadges.at(-1),
+    lastMenuBadge: (window as unknown as { __testMenuBadges: number[] }).__testMenuBadges.at(-1),
+  }));
+  expect(bannerSnapshot.banners).toHaveLength(1);
+  expect(bannerSnapshot.banners[0]).toMatchObject({
+    title: "每日天气预警",
+    actionLabel: "查看任务",
+    target: { kind: "schedule", id: "sch-weather" },
+  });
+  expect(String(bannerSnapshot.banners[0]?.body ?? "")).toContain("预警摘要");
+  expect(String(bannerSnapshot.banners[0]?.body ?? "")).not.toContain("##");
+  expect(bannerSnapshot.lastAppBadge).toBe(1);
+  expect(bannerSnapshot.lastMenuBadge).toBe(1);
+
+  // 2. 进入定时任务列表页（未读时 aria-label 带「1 条未读」后缀）：对应任务卡片头像右上角展示未读红点 1
+  await page.getByRole("link", { name: /^定时任务/ }).click();
+  await expect(page.getByTestId("schedule-row-unread-sch-weather")).toHaveText("1");
+  await expect(page.getByTestId("nav-schedules-badge")).toHaveText("1");
+
+  // 3. 点击系统通知（或卡片）进入任务详情页：自动清除红点并将 Dock/菜单栏角标归零
+  await page.evaluate(() => {
+    (window as unknown as { __clickLastBanner: () => void }).__clickLastBanner();
+  });
+  await expect(page.getByRole("heading", { name: "每日天气预警", level: 1 })).toBeVisible();
+  await expect(page.getByTestId("nav-schedules-badge")).toHaveCount(0);
+
+  await expect
+    .poll(async () =>
+      page.evaluate(() => ({
+        app: (window as unknown as { __testAppBadges: number[] }).__testAppBadges.at(-1),
+        menu: (window as unknown as { __testMenuBadges: number[] }).__testMenuBadges.at(-1),
+      })),
+    )
+    .toEqual({ app: 0, menu: 0 });
+
+  // 返回列表页确认卡片红点也已持久消失
+  await page.getByRole("link", { name: /^定时任务/ }).click();
+  await expect(page.getByTestId("schedule-row-unread-sch-weather")).toHaveCount(0);
 });

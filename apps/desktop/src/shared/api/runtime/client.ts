@@ -1218,4 +1218,27 @@ export class DesktopApi {
   runScheduleNow(token: string, userId: string, scheduleId: string, locale?: UiLocale) {
     return schedulesApi.runScheduleNow(this.http, token, userId, scheduleId, locale);
   }
+
+  addScheduleFiles(
+    token: string,
+    userId: string,
+    scheduleId: string,
+    input: {
+      workspaceFiles?: schedulesApi.ScheduleWorkspaceFileSpecDto[];
+      uploadFiles?: schedulesApi.ScheduleUploadFileInputDto[];
+    },
+    locale?: UiLocale,
+  ) {
+    return schedulesApi.addScheduleFiles(this.http, token, userId, scheduleId, input, locale);
+  }
+
+  deleteScheduleFile(
+    token: string,
+    userId: string,
+    scheduleId: string,
+    relPath: string,
+    locale?: UiLocale,
+  ) {
+    return schedulesApi.deleteScheduleFile(this.http, token, userId, scheduleId, relPath, locale);
+  }
 }

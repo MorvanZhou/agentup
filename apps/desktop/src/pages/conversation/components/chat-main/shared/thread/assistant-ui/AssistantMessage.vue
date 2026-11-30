@@ -37,11 +37,16 @@ import {
   resolveMessagePreviewRecipes,
   type AgentUpPreview,
 } from "../../../../../model/message/message-preview";
+import {
+  resolveMessageScheduleProposals,
+  type AgentUpScheduleProposal,
+} from "../../../../../model/message/message-schedule-proposal";
 import AssistAgentsPanel from "./byproducts/AssistAgentsPanel.vue";
 import AssistantByproductContent from "./byproducts/AssistantByproductContent.vue";
 import DeliverablesGrid from "./DeliverablesGrid.vue";
 import PreviewRecipesCard from "./PreviewRecipesCard.vue";
 import ReplyModelMark from "./ReplyModelMark.vue";
+import ScheduleProposalCard from "./ScheduleProposalCard.vue";
 import ChatBubble from "../../ChatBubble.vue";
 
 /** 选区复制：跳过 tab/操作栏等 chrome，压掉块级壳带来的尾部空行。 */
@@ -217,6 +222,10 @@ const deliverables = computed(() => readAgentUpDeliverables(metadata.value));
 const previewRecipes = computed((): AgentUpPreview | null =>
   resolveMessagePreviewRecipes(metadata.value, parts.value),
 );
+/** 定时任务提议确认卡：仅本条 metadata / propose_schedule parts。 */
+const scheduleProposals = computed((): AgentUpScheduleProposal | null =>
+  resolveMessageScheduleProposals(metadata.value, parts.value),
+);
 </script>
 
 <template>
@@ -340,6 +349,13 @@ const previewRecipes = computed((): AgentUpPreview | null =>
       <PreviewRecipesCard
         v-if="previewRecipes && previewRecipes.recipes.length > 0"
         :preview="previewRecipes"
+      />
+      <!-- 定时任务提议卡：支持新建/编辑/启停/删除确认及持久完成态 -->
+      <ScheduleProposalCard
+        v-if="scheduleProposals && scheduleProposals.proposals.length > 0"
+        :proposal="scheduleProposals"
+        :message-id="messageId"
+        :author-agent-id="profileAgentId"
       />
     </template>
   </ChatBubble>

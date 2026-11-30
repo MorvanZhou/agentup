@@ -3,15 +3,25 @@ import { BotIcon, ClockIcon, MessageSquareIcon, SettingsIcon, StoreIcon } from "
 import { computed } from "vue";
 import { RouterLink, useRoute } from "vue-router";
 
-import { totalUnread, unreadLabel } from "../../pages/conversation/model/sidebar/conversation-row";
+import {
+  totalConversationUnread,
+  unreadLabel,
+} from "../../pages/conversation/model/sidebar/conversation-row";
+import { totalScheduleUnread } from "../../pages/schedules/model/schedule-unread";
 import { t } from "../../shared/model/ui/ui-locale";
 import { useDesktop } from "../desktop";
 
 const route = useRoute();
-const { blockedCount, conversationAttentionCount, unread } = useDesktop();
-/** 数字角标与侧栏各行汇总数一致（未读 + 本会话 HITL）。 */
+const desktop = useDesktop();
+const { blockedCount, conversationAttentionCount, unread } = desktop;
+/** 数字角标与侧栏各行汇总数一致（会话未读 + 本会话 HITL，排除定时任务未读）。 */
 const conversationBadge = computed(() => unreadLabel(conversationAttentionCount.value));
-const unreadCount = computed(() => totalUnread(unread.value));
+const conversationUnreadCount = computed(() => totalConversationUnread(unread.value));
+/** 定时任务完成未读数字角标。 */
+const scheduleUnreadCount = computed(
+  () => desktop.scheduleAttentionCount?.value ?? totalScheduleUnread(unread.value),
+);
+const scheduleBadge = computed(() => unreadLabel(scheduleUnreadCount.value));
 
 const items = computed(() => [
   { id: "conversation" as const, to: { name: "conversation" as const }, label: t("navMessages"), icon: MessageSquareIcon },
@@ -29,10 +39,19 @@ function itemActive(id: "conversation" | "market" | "agents" | "schedules"): boo
 }
 
 function itemAriaLabel(item: { id: string; label: string }): string {
+  if (item.id === "schedules") {
+    const parts = [item.label];
+    if (scheduleUnreadCount.value > 0) {
+      parts.push(`${scheduleUnreadCount.value} ${t("navUnread")}`);
+    }
+    return parts.join("，");
+  }
   if (item.id !== "conversation") return item.label;
   const parts = [item.label];
   if (blockedCount.value > 0) parts.push(`${unreadLabel(blockedCount.value)} ${t("navBlocked")}`);
-  if (unreadCount.value > 0) parts.push(`${unreadCount.value} ${t("navUnread")}`);
+  if (conversationUnreadCount.value > 0) {
+    parts.push(`${conversationUnreadCount.value} ${t("navUnread")}`);
+  }
   return parts.join("，");
 }
 </script>
@@ -57,10 +76,19 @@ function itemAriaLabel(item: { id: string; label: string }): string {
       <component :is="item.icon" class="size-6" />
       <span
         v-if="item.id === 'conversation' && conversationBadge"
+        data-testid="nav-conversation-badge"
         class="absolute top-1.5 right-1.5 grid min-h-4 min-w-4 place-items-center rounded-full bg-destructive px-0.5 text-xs leading-none font-semibold text-white"
         aria-hidden="true"
       >
         {{ conversationBadge }}
+      </span>
+      <span
+        v-else-if="item.id === 'schedules' && scheduleBadge"
+        data-testid="nav-schedules-badge"
+        class="absolute top-1.5 right-1.5 grid min-h-4 min-w-4 place-items-center rounded-full bg-destructive px-0.5 text-xs leading-none font-semibold text-white"
+        aria-hidden="true"
+      >
+        {{ scheduleBadge }}
       </span>
     </RouterLink>
     <!-- 设置入口：宽屏沉底，窄屏跟在主导航后 -->

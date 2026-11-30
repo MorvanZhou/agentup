@@ -6,16 +6,19 @@ import { useRoute, useRouter } from "vue-router";
 import { useDesktop } from "../../app/desktop";
 import { DesktopApi } from "../../shared/api/runtime";
 import type { GroupRoom } from "../../shared/api/runtime/groups";
-import type {
-  ScheduleCreateInput,
-  ScheduleDto,
-} from "../../shared/api/runtime/schedules";
+import type { ScheduleDto } from "../../shared/api/runtime/schedules";
 import PageEditorHeader from "../../shared/components/PageEditorHeader.vue";
 import UiFormSkeleton from "../../shared/components/UiFormSkeleton.vue";
 import type { AvailableProviderModel } from "../../shared/model/runtime/runtime";
 import { showToast } from "../../shared/model/ui/toast";
 import { t, uiLocale } from "../../shared/model/ui/ui-locale";
-import ScheduleForm from "./components/ScheduleForm.vue";
+import ScheduleForm, {
+  type ScheduleFormSubmitPayload,
+} from "./components/ScheduleForm.vue";
+import {
+  consumePendingScheduleDraft,
+  type PendingScheduleDraft,
+} from "./model/schedule-draft";
 
 const FORM_ID = "schedule-editor-form";
 
@@ -37,6 +40,9 @@ const prefillAgentId = computed(() =>
 const prefillGroupId = computed(() =>
   typeof route.query.groupId === "string" ? route.query.groupId.trim() : "",
 );
+
+// 新建或从对话编辑卡跳入时消费一次暂存的草稿
+const pendingDraft = ref<PendingScheduleDraft | null>(consumePendingScheduleDraft());
 
 const initialSchedule = ref<ScheduleDto | null>(null);
 const localGroups = ref<GroupRoom[]>([]);
@@ -99,10 +105,12 @@ watch(
   { immediate: true },
 );
 
-async function onSubmit(input: ScheduleCreateInput): Promise<void> {
+async function onSubmit(input: ScheduleFormSubmitPayload): Promise<void> {
   const cur = session.value;
   if (!cur || saving.value) return;
   const shouldTest = testAfterSave.value;
+  const proposalKey = pendingDraft.value?.proposalKey;
+  const draftEnabled = pendingDraft.value?.enabled;
   saving.value = true;
   try {
     if (isEdit.value) {
@@ -113,12 +121,27 @@ async function onSubmit(input: ScheduleCreateInput): Promise<void> {
         {
           title: input.title,
           scope: input.scope,
+          ...(input.executionMode ? { executionMode: input.executionMode } : {}),
+          ...(input.command !== undefined ? { command: input.command } : {}),
           prompt: input.prompt,
           trigger: input.trigger,
           model: input.model,
+          ...(typeof draftEnabled === "boolean" ? { enabled: draftEnabled } : {}),
+          ...(proposalKey ? { proposalKey } : {}),
+          ...(input.removeFiles?.length ? { removeFiles: input.removeFiles } : {}),
+          ...(input.workspaceFiles?.length ? { workspaceFiles: input.workspaceFiles } : {}),
         },
         uiLocale.value,
       );
+      if (input.uploadFiles?.length) {
+        await api.addScheduleFiles(
+          cur.token,
+          cur.userId,
+          saved.id,
+          { uploadFiles: input.uploadFiles },
+          uiLocale.value,
+        );
+      }
       showToast(t("schedulesSavedToast"), "success");
       await router.replace({
         name: "schedules-detail",
@@ -126,10 +149,14 @@ async function onSubmit(input: ScheduleCreateInput): Promise<void> {
         ...(shouldTest ? { query: { test: "1" } } : {}),
       });
     } else {
+      const { removeFiles: _unusedRemove, ...createPayload } = input;
       const created = await api.createSchedule(
         cur.token,
         cur.userId,
-        input,
+        {
+          ...createPayload,
+          ...(proposalKey ? { proposalKey } : {}),
+        },
         uiLocale.value,
       );
       showToast(t("schedulesCreatedToast"), "success");
@@ -256,6 +283,7 @@ function goBack(): void {
           :form-id="FORM_ID"
           :mode="isEdit ? 'edit' : 'create'"
           :initial="initialSchedule"
+          :draft="pendingDraft"
           :prefill-agent-id="prefillAgentId"
           :prefill-group-id="prefillGroupId"
           :agents="conversations"

@@ -1,19 +1,31 @@
+import fs from "node:fs";
+import path from "node:path";
+
 import { t, type UiLocale } from "../../i18n/index.js";
+import { PERSONAL_ASSISTANT_ID } from "../../local/assistant/personal-assistant.js";
 import { GroupStore } from "../group/store.js";
+import { groupDirPath, groupWorkspaceRoot } from "../group/workspace.js";
+import { isInside, readProjectRoots } from "../workspace/project-roots.js";
 import { computeNextRunAt } from "./cron.js";
 import {
   executeScheduledRun,
+  executeScheduledScriptRun,
   resolveScheduleExecutorVisit,
   resolveScheduleModel,
   type ScheduleRunExecutionInput,
   type ScheduleRunExecutionResult,
+  type ScheduleScriptExecutionInput,
   type ScheduleVisitResolverDeps,
 } from "./runner.js";
 import { ScheduleStore, type CreateScheduleInput, type UpdateScheduleInput } from "./store.js";
 import {
   ScheduleError,
+  type ScheduleFileEntry,
   type ScheduleRecord,
   type ScheduleRunMeta,
+  type ScheduleScope,
+  type ScheduleUploadFileInput,
+  type ScheduleWorkspaceFileSpec,
 } from "./types.js";
 
 const DEFAULT_TICK_MS = 10_000;
@@ -27,6 +39,8 @@ export type ScheduleServiceOptions = {
   tickMs?: number;
   /** 可选注入自定义执行器（用于单元测试或替身）。 */
   executeRun?: (input: ScheduleRunExecutionInput) => Promise<ScheduleRunExecutionResult>;
+  /** 可选注入自定义纯脚本执行器（用于单元测试或替身）。 */
+  executeScriptRun?: (input: ScheduleScriptExecutionInput) => Promise<ScheduleRunExecutionResult>;
 };
 
 type ActiveRunSlot = {
@@ -44,6 +58,9 @@ export class ScheduleService {
   private readonly tokens: Map<string, string>;
   private readonly resolverDeps: ScheduleVisitResolverDeps;
   private readonly executeFn: (input: ScheduleRunExecutionInput) => Promise<ScheduleRunExecutionResult>;
+  private readonly executeScriptFn: (
+    input: ScheduleScriptExecutionInput,
+  ) => Promise<ScheduleRunExecutionResult>;
 
   constructor(options: ScheduleServiceOptions) {
     this.store = options.store ?? new ScheduleStore(options.userDataRoot);
@@ -59,6 +76,8 @@ export class ScheduleService {
     this.executeFn =
       options.executeRun ??
       ((input) => executeScheduledRun({ userDataRoot: options.userDataRoot }, input));
+    this.executeScriptFn =
+      options.executeScriptRun ?? ((input) => executeScheduledScriptRun(input));
   }
 
   bindAuth(userId: string, token: string): void {
@@ -96,21 +115,56 @@ export class ScheduleService {
     }
   }
 
-  create(input: CreateScheduleInput): ScheduleRecord {
-    this.assertGroupScopeValid(input.userId, input.scope, input.locale);
-    return this.store.create(input);
+  create(
+    input: CreateScheduleInput & {
+      workspaceFiles?: readonly ScheduleWorkspaceFileSpec[];
+      uploadFiles?: readonly ScheduleUploadFileInput[];
+    },
+  ): ScheduleRecord {
+    const locale = input.locale ?? "zh";
+    this.assertGroupScopeValid(input.userId, input.scope, locale);
+    const created = this.store.create(input);
+    try {
+      if (input.workspaceFiles && input.workspaceFiles.length > 0) {
+        this.importWorkspaceFiles(input.userId, created.id, input.workspaceFiles, locale);
+      }
+      if (input.uploadFiles && input.uploadFiles.length > 0) {
+        this.addUploadFiles(input.userId, created.id, input.uploadFiles, locale);
+      }
+      return created;
+    } catch (err) {
+      try {
+        this.store.delete(input.userId, created.id, locale);
+      } catch {
+        // ignore rollback cleanup error
+      }
+      throw err;
+    }
   }
 
   update(
     userId: string,
     scheduleId: string,
-    patch: UpdateScheduleInput,
+    patch: UpdateScheduleInput & {
+      workspaceFiles?: readonly ScheduleWorkspaceFileSpec[];
+      removeFiles?: readonly string[];
+    },
     locale: UiLocale = "zh",
   ): ScheduleRecord {
     if (patch.scope) {
       this.assertGroupScopeValid(userId, patch.scope, locale);
     }
     const updated = this.store.update(userId, scheduleId, patch, locale);
+    if (patch.removeFiles && patch.removeFiles.length > 0) {
+      for (const rel of patch.removeFiles) {
+        if (typeof rel === "string" && rel.trim()) {
+          this.removeFile(userId, scheduleId, rel.trim(), locale);
+        }
+      }
+    }
+    if (patch.workspaceFiles && patch.workspaceFiles.length > 0) {
+      this.importWorkspaceFiles(userId, scheduleId, patch.workspaceFiles, locale);
+    }
     if (!updated.enabled) {
       const running = this.activeRuns.get(this.slotKey(userId, scheduleId));
       running?.abortController.abort();
@@ -139,6 +193,106 @@ export class ScheduleService {
 
   countRuns(userId: string, scheduleId: string): number {
     return this.store.countRuns(userId, scheduleId);
+  }
+
+  listFiles(userId: string, scheduleId: string): ScheduleFileEntry[] {
+    return this.store.listFiles(userId, scheduleId);
+  }
+
+  /** 将本机上传文件（base64 或同机 sourcePath）写入任务配置文件夹 `files/`。 */
+  addUploadFiles(
+    userId: string,
+    scheduleId: string,
+    uploads: readonly ScheduleUploadFileInput[],
+    locale: UiLocale = "zh",
+  ): ScheduleFileEntry[] {
+    this.store.get(userId, scheduleId, locale);
+    for (const item of uploads) {
+      const name = typeof item.name === "string" ? item.name.trim() : "";
+      const sourcePath = typeof item.sourcePath === "string" ? item.sourcePath.trim() : "";
+      if (sourcePath) {
+        const rel = name || path.basename(sourcePath);
+        this.store.copyIntoBundle(userId, scheduleId, sourcePath, rel, locale);
+        continue;
+      }
+      const rawB64 = typeof item.contentBase64 === "string" ? stripDataUrl(item.contentBase64) : "";
+      if (!name || !rawB64 || !/^[A-Za-z0-9+/=]+$/.test(rawB64)) {
+        throw new ScheduleError(t("schedule.fileInvalidPath", locale), 400);
+      }
+      const bytes = Buffer.from(rawB64, "base64");
+      this.store.writeBundleFile(userId, scheduleId, name, bytes, locale);
+    }
+    return this.store.listFiles(userId, scheduleId);
+  }
+
+  /**
+   * 从任务所属会话的受管工作区（及已授权 `project_roots`）快照导入依赖文件或子目录到 `files/`。
+   * 严格拒绝越界路径与符号链接。
+   */
+  importWorkspaceFiles(
+    userId: string,
+    scheduleId: string,
+    specs: readonly ScheduleWorkspaceFileSpec[],
+    locale: UiLocale = "zh",
+  ): ScheduleFileEntry[] {
+    const schedule = this.store.get(userId, scheduleId, locale);
+    const { primaryCwd, allowedRoots } = this.resolveScopeWorkspaceRoots(userId, schedule.scope, locale);
+
+    for (const spec of specs) {
+      const sourceRaw = typeof spec === "string" ? spec : spec.sourcePath;
+      const targetRaw = typeof spec === "string" ? undefined : spec.targetPath;
+      if (typeof sourceRaw !== "string" || !sourceRaw.trim()) {
+        throw new ScheduleError(t("schedule.fileInvalidPath", locale), 400);
+      }
+      const trimmedSource = sourceRaw.trim();
+      const candidateAbs = path.resolve(primaryCwd, trimmedSource);
+
+      let lstat: fs.Stats;
+      try {
+        lstat = fs.lstatSync(candidateAbs);
+      } catch {
+        throw new ScheduleError(t("schedule.fileInvalidPath", locale), 400);
+      }
+      if (lstat.isSymbolicLink()) {
+        throw new ScheduleError(t("schedule.fileInvalidPath", locale), 400);
+      }
+
+      let realCandidate: string;
+      try {
+        realCandidate = fs.realpathSync(candidateAbs);
+      } catch {
+        throw new ScheduleError(t("schedule.fileInvalidPath", locale), 400);
+      }
+
+      const permitted = allowedRoots.some((root) => {
+        let realRoot: string;
+        try {
+          realRoot = fs.realpathSync(root);
+        } catch {
+          realRoot = path.resolve(root);
+        }
+        return isInside(realRoot, realCandidate);
+      });
+      if (!permitted) {
+        throw new ScheduleError(t("schedule.fileInvalidPath", locale), 400);
+      }
+
+      const targetRel =
+        targetRaw && targetRaw.trim() ? targetRaw.trim() : path.basename(candidateAbs);
+      this.store.copyIntoBundle(userId, scheduleId, realCandidate, targetRel, locale);
+    }
+
+    return this.store.listFiles(userId, scheduleId);
+  }
+
+  removeFile(
+    userId: string,
+    scheduleId: string,
+    relPath: string,
+    locale: UiLocale = "zh",
+  ): ScheduleFileEntry[] {
+    this.store.deleteFile(userId, scheduleId, relPath, locale);
+    return this.store.listFiles(userId, scheduleId);
   }
 
   getRun(
@@ -285,25 +439,54 @@ export class ScheduleService {
     const promise = (async () => {
       let resolvedRef = meta.modelRef;
       try {
-        const visit = await resolveScheduleExecutorVisit(this.resolverDeps, schedule, locale);
-        const { ref, config: model } = resolveScheduleModel(
-          this.resolverDeps,
-          schedule,
-          visit,
-          locale,
-        );
-        resolvedRef = ref;
-        const result = await this.executeFn({
-          schedule,
-          visit,
-          model,
-          modelRef: ref,
-          runId,
-          workspaceDir,
-          sessionDir,
-          signal: abortController.signal,
-          locale,
-        });
+        const isScript = (schedule.executionMode ?? "agent") === "script";
+        let result: ScheduleRunExecutionResult;
+        if (isScript) {
+          // 纯脚本直跑：仅校验归属群/Agent 合法性并准备隔离工作区，零模型解析、零 LLM 调用
+          if (schedule.scope.type === "group") {
+            this.assertGroupScopeValid(schedule.userId, schedule.scope, locale);
+          }
+          const bundledFiles = this.store.stageFilesIntoRunWorkspace(
+            schedule.userId,
+            schedule.id,
+            runId,
+          );
+          result = await this.executeScriptFn({
+            schedule,
+            runId,
+            workspaceDir,
+            bundledFiles,
+            signal: abortController.signal,
+            locale,
+          });
+          resolvedRef = null;
+        } else {
+          const visit = await resolveScheduleExecutorVisit(this.resolverDeps, schedule, locale);
+          const { ref, config: model } = resolveScheduleModel(
+            this.resolverDeps,
+            schedule,
+            visit,
+            locale,
+          );
+          resolvedRef = ref;
+          const bundledFiles = this.store.stageFilesIntoRunWorkspace(
+            schedule.userId,
+            schedule.id,
+            runId,
+          );
+          result = await this.executeFn({
+            schedule,
+            visit,
+            model,
+            modelRef: ref,
+            runId,
+            workspaceDir,
+            sessionDir,
+            bundledFiles,
+            signal: abortController.signal,
+            locale,
+          });
+        }
         const finishedAt = new Date().toISOString();
         const artifacts = this.store.collectRunArtifacts(schedule.userId, schedule.id, runId);
         const status = result.error ? "failed" : "completed";
@@ -312,7 +495,7 @@ export class ScheduleService {
           status,
           summary: result.summary || null,
           error: result.error ?? null,
-          modelRef: result.modelRef ?? resolvedRef,
+          modelRef: result.modelRef === undefined ? resolvedRef : result.modelRef,
           artifacts,
           finishedAt,
         };
@@ -376,7 +559,47 @@ export class ScheduleService {
     }
   }
 
+  private resolveScopeWorkspaceRoots(
+    userId: string,
+    scope: ScheduleScope,
+    locale: UiLocale,
+  ): { primaryCwd: string; allowedRoots: string[] } {
+    const userDataRoot = this.resolverDeps.userDataRoot;
+    if (scope.type === "group") {
+      try {
+        const wsRoot = groupWorkspaceRoot(userDataRoot, userId, scope.groupId);
+        const gDir = groupDirPath(userDataRoot, userId, scope.groupId);
+        const projectRoots = readProjectRoots(gDir, "group");
+        return {
+          primaryCwd: wsRoot,
+          allowedRoots: [wsRoot, ...projectRoots],
+        };
+      } catch {
+        throw new ScheduleError(t("schedule.groupUnavailable", locale), 400);
+      }
+    }
+    const visitRoot =
+      scope.agentId === PERSONAL_ASSISTANT_ID
+        ? path.join(userDataRoot, "users", userId, "personal-assistant")
+        : path.join(userDataRoot, "users", userId, "agents", scope.agentId);
+    const primaryCwd = path.join(visitRoot, "cwd");
+    const projectRoots = readProjectRoots(
+      visitRoot,
+      scope.agentId === PERSONAL_ASSISTANT_ID ? "personal" : "agent",
+    );
+    return {
+      primaryCwd,
+      allowedRoots: [primaryCwd, ...projectRoots],
+    };
+  }
+
   private slotKey(userId: string, scheduleId: string): string {
     return `${userId}:${scheduleId}`;
   }
+}
+
+function stripDataUrl(value: string): string {
+  const trimmed = value.trim();
+  const match = /^data:[^;]+;base64,(.+)$/s.exec(trimmed);
+  return (match?.[1] ?? trimmed).replace(/\s+/g, "");
 }

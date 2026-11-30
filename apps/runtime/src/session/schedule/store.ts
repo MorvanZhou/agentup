@@ -3,10 +3,16 @@ import path from "node:path";
 
 import { t, type UiLocale } from "../../i18n/index.js";
 import { shortId } from "../../ids/short-id.js";
+import { isBlockedPath, isInside } from "../workspace/project-roots.js";
 import { computeNextRunAt, defaultLocalTimezone, validateScheduleTrigger } from "./cron.js";
 import {
+  MAX_SCHEDULE_FILES,
+  MAX_SCHEDULE_SINGLE_FILE_BYTES,
+  MAX_SCHEDULE_TOTAL_FILES_BYTES,
   ScheduleError,
   type ScheduleArtifactEntry,
+  type ScheduleExecutionMode,
+  type ScheduleFileEntry,
   type ScheduleModelSpec,
   type ScheduleRecord,
   type ScheduleRunMeta,
@@ -37,10 +43,13 @@ export type CreateScheduleInput = {
   title: string;
   enabled?: boolean;
   scope: ScheduleScope;
-  prompt: string;
+  executionMode?: ScheduleExecutionMode;
+  command?: string;
+  prompt?: string;
   trigger: ScheduleTrigger;
   model?: ScheduleModelSpec;
   unattendedAck: boolean;
+  proposalKey?: string;
   now?: Date;
   locale?: UiLocale;
 };
@@ -49,9 +58,12 @@ export type UpdateScheduleInput = {
   title?: string;
   enabled?: boolean;
   scope?: ScheduleScope;
+  executionMode?: ScheduleExecutionMode;
+  command?: string;
   prompt?: string;
   trigger?: ScheduleTrigger;
   model?: ScheduleModelSpec;
+  proposalKey?: string;
   now?: Date;
 };
 
@@ -68,6 +80,11 @@ export class ScheduleStore {
 
   scheduleFile(userId: string, scheduleId: string): string {
     return path.join(this.scheduleDir(userId, scheduleId), "schedule.json");
+  }
+
+  /** 任务配置依赖文件夹：`users/<uid>/.runtime/schedules/<sid>/files/`。 */
+  filesRoot(userId: string, scheduleId: string): string {
+    return path.join(this.scheduleDir(userId, scheduleId), "files");
   }
 
   runsRoot(userId: string, scheduleId: string): string {
@@ -111,9 +128,20 @@ export class ScheduleStore {
     const title = input.title.trim();
     if (!title) throw new ScheduleError("任务标题不能为空", 400);
     if (title.length > 120) throw new ScheduleError("任务标题不能超过 120 个字符", 400);
-    const prompt = input.prompt.trim();
-    if (!prompt) throw new ScheduleError("任务指令不能为空", 400);
-    if (prompt.length > 32_000) throw new ScheduleError("任务指令过长", 400);
+
+    const executionMode: ScheduleExecutionMode =
+      input.executionMode === "script" ? "script" : "agent";
+    const command = typeof input.command === "string" ? input.command.trim() : "";
+    const prompt = typeof input.prompt === "string" ? input.prompt.trim() : "";
+    if (executionMode === "script") {
+      if (!command) throw new ScheduleError(t("schedule.commandRequired", locale), 400);
+      if (command.length > 8_000) throw new ScheduleError("脚本执行命令过长", 400);
+      if (prompt.length > 32_000) throw new ScheduleError("任务备注过长", 400);
+    } else {
+      if (!prompt) throw new ScheduleError("任务指令不能为空", 400);
+      if (prompt.length > 32_000) throw new ScheduleError("任务指令过长", 400);
+      if (command.length > 8_000) throw new ScheduleError("脚本执行命令过长", 400);
+    }
 
     const scope = validateScope(input.scope);
     const trigger = validateScheduleTrigger({
@@ -127,16 +155,20 @@ export class ScheduleStore {
     const nowIso = now.toISOString();
 
     const id = this.allocateScheduleId(input.userId);
+    const proposalKey = typeof input.proposalKey === "string" ? input.proposalKey.trim().slice(0, 160) : "";
     const record: ScheduleRecord = {
       id,
       userId: assertSafeId(input.userId, "userId"),
       title,
       enabled,
       scope,
+      executionMode,
+      ...(command ? { command } : {}),
       prompt,
       trigger,
       model,
       unattendedAckAt: nowIso,
+      ...(proposalKey ? { appliedProposalKeys: [proposalKey] } : {}),
       nextRunAt: enabled ? computeNextRunAt(trigger, now) : null,
       lastRunAt: null,
       lastRunStatus: null,
@@ -202,11 +234,33 @@ export class ScheduleStore {
       if (title.length > 120) throw new ScheduleError("任务标题不能超过 120 个字符", 400);
     }
 
+    const executionMode: ScheduleExecutionMode =
+      patch.executionMode !== undefined
+        ? patch.executionMode === "script"
+          ? "script"
+          : "agent"
+        : current.executionMode === "script"
+          ? "script"
+          : "agent";
+
+    let command = current.command ?? "";
+    if (patch.command !== undefined) {
+      command = patch.command.trim();
+    }
+
     let prompt = current.prompt;
     if (patch.prompt !== undefined) {
       prompt = patch.prompt.trim();
+    }
+
+    if (executionMode === "script") {
+      if (!command) throw new ScheduleError(t("schedule.commandRequired", locale), 400);
+      if (command.length > 8_000) throw new ScheduleError("脚本执行命令过长", 400);
+      if (prompt.length > 32_000) throw new ScheduleError("任务备注过长", 400);
+    } else {
       if (!prompt) throw new ScheduleError("任务指令不能为空", 400);
       if (prompt.length > 32_000) throw new ScheduleError("任务指令过长", 400);
+      if (command.length > 8_000) throw new ScheduleError("脚本执行命令过长", 400);
     }
 
     const scope = patch.scope !== undefined ? validateScope(patch.scope) : current.scope;
@@ -233,14 +287,23 @@ export class ScheduleStore {
       nextRunAt = computeNextRunAt(trigger, now);
     }
 
+    const proposalKey = typeof patch.proposalKey === "string" ? patch.proposalKey.trim().slice(0, 160) : "";
+    const prevKeys = Array.isArray(current.appliedProposalKeys) ? current.appliedProposalKeys : [];
+    const mergedKeys = proposalKey
+      ? [...prevKeys.filter((k) => k !== proposalKey), proposalKey].slice(-100)
+      : prevKeys;
+
     const updated: ScheduleRecord = {
       ...current,
       title,
       enabled,
       scope,
+      executionMode,
+      command: command || undefined,
       prompt,
       trigger,
       model,
+      ...(mergedKeys.length > 0 ? { appliedProposalKeys: mergedKeys } : {}),
       nextRunAt,
       updatedAt: nowIso,
     };
@@ -369,6 +432,217 @@ export class ScheduleStore {
     return entries;
   }
 
+  /** 列出该任务配置文件夹 `files/` 下的全部常规依赖文件（按相对路径升序）。 */
+  listFiles(userId: string, scheduleId: string): ScheduleFileEntry[] {
+    const root = this.filesRoot(userId, scheduleId);
+    if (!fs.existsSync(root)) return [];
+    const entries: ScheduleFileEntry[] = [];
+    const walk = (dir: string, relPrefix: string) => {
+      for (const item of fs.readdirSync(dir, { withFileTypes: true })) {
+        if (item.name.startsWith(".")) continue;
+        const full = path.join(dir, item.name);
+        const rel = relPrefix ? `${relPrefix}/${item.name}` : item.name;
+        let stat: fs.Stats;
+        try {
+          stat = fs.lstatSync(full);
+        } catch {
+          continue;
+        }
+        if (stat.isSymbolicLink()) continue;
+        if (stat.isDirectory()) {
+          walk(full, rel);
+        } else if (stat.isFile()) {
+          entries.push({ path: rel, fullPath: full, size: stat.size });
+        }
+      }
+    };
+    walk(root, "");
+    entries.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+    return entries;
+  }
+
+  /** 将二进制字节写入任务配置依赖文件 `files/<relPath>`（校验上限与路径安全）。 */
+  writeBundleFile(
+    userId: string,
+    scheduleId: string,
+    relPath: string,
+    bytes: Buffer,
+    locale: UiLocale = "zh",
+  ): ScheduleFileEntry {
+    this.get(userId, scheduleId, locale);
+    const normalized = normalizeScheduleBundlePath(relPath, locale);
+    if (bytes.length > MAX_SCHEDULE_SINGLE_FILE_BYTES) {
+      throw new ScheduleError(t("schedule.fileTooLarge", locale), 400);
+    }
+    const root = path.resolve(this.filesRoot(userId, scheduleId));
+    const dest = path.resolve(root, normalized);
+    if (!isInside(root, dest) || dest === root) {
+      throw new ScheduleError(t("schedule.fileInvalidPath", locale), 400);
+    }
+    this.assertBundleQuota(userId, scheduleId, [{ relPath: normalized, size: bytes.length }], locale);
+    fs.mkdirSync(path.dirname(dest), { recursive: true });
+    fs.writeFileSync(dest, bytes);
+    return { path: normalized, fullPath: dest, size: bytes.length };
+  }
+
+  /**
+   * 将同机常规文件或目录快照拷入任务配置文件夹 `files/`。
+   * 拒绝符号链接、敏感系统路径、超文件数与超总大小。
+   */
+  copyIntoBundle(
+    userId: string,
+    scheduleId: string,
+    sourceAbsPath: string,
+    targetRelPath: string,
+    locale: UiLocale = "zh",
+  ): ScheduleFileEntry[] {
+    this.get(userId, scheduleId, locale);
+    const resolvedSrc = path.resolve(sourceAbsPath);
+    if (isBlockedPath(resolvedSrc)) {
+      throw new ScheduleError(t("schedule.fileInvalidPath", locale), 400);
+    }
+    let stat: fs.Stats;
+    try {
+      stat = fs.lstatSync(resolvedSrc);
+    } catch {
+      throw new ScheduleError(t("schedule.fileInvalidPath", locale), 400);
+    }
+    if (stat.isSymbolicLink()) {
+      throw new ScheduleError(t("schedule.fileInvalidPath", locale), 400);
+    }
+
+    const baseRel = normalizeScheduleBundlePath(targetRelPath, locale);
+    const pendingCopies: Array<{ src: string; relPath: string; size: number }> = [];
+
+    if (stat.isFile()) {
+      if (stat.size > MAX_SCHEDULE_SINGLE_FILE_BYTES) {
+        throw new ScheduleError(t("schedule.fileTooLarge", locale), 400);
+      }
+      pendingCopies.push({ src: resolvedSrc, relPath: baseRel, size: stat.size });
+    } else if (stat.isDirectory()) {
+      const walkSrc = (dir: string, prefix: string) => {
+        for (const item of fs.readdirSync(dir, { withFileTypes: true })) {
+          if (item.name.startsWith(".")) continue;
+          const nextSrc = path.join(dir, item.name);
+          let st: fs.Stats;
+          try {
+            st = fs.lstatSync(nextSrc);
+          } catch {
+            throw new ScheduleError(t("schedule.fileInvalidPath", locale), 400);
+          }
+          if (st.isSymbolicLink()) {
+            throw new ScheduleError(t("schedule.fileInvalidPath", locale), 400);
+          }
+          const nextRel = normalizeScheduleBundlePath(`${prefix}/${item.name}`, locale);
+          if (st.isDirectory()) {
+            walkSrc(nextSrc, nextRel);
+          } else if (st.isFile()) {
+            if (st.size > MAX_SCHEDULE_SINGLE_FILE_BYTES) {
+              throw new ScheduleError(t("schedule.fileTooLarge", locale), 400);
+            }
+            pendingCopies.push({ src: nextSrc, relPath: nextRel, size: st.size });
+          } else {
+            throw new ScheduleError(t("schedule.fileInvalidPath", locale), 400);
+          }
+        }
+      };
+      walkSrc(resolvedSrc, baseRel);
+    } else {
+      throw new ScheduleError(t("schedule.fileInvalidPath", locale), 400);
+    }
+
+    this.assertBundleQuota(userId, scheduleId, pendingCopies, locale);
+    const root = path.resolve(this.filesRoot(userId, scheduleId));
+    const written: ScheduleFileEntry[] = [];
+    for (const item of pendingCopies) {
+      const dest = path.resolve(root, item.relPath);
+      if (!isInside(root, dest) || dest === root) {
+        throw new ScheduleError(t("schedule.fileInvalidPath", locale), 400);
+      }
+      fs.mkdirSync(path.dirname(dest), { recursive: true });
+      fs.copyFileSync(item.src, dest);
+      written.push({ path: item.relPath, fullPath: dest, size: item.size });
+    }
+    return written;
+  }
+
+  /** 从任务配置文件夹移除指定依赖文件，并顺手收掉空子目录。 */
+  deleteFile(userId: string, scheduleId: string, relPath: string, locale: UiLocale = "zh"): void {
+    this.get(userId, scheduleId, locale);
+    const normalized = normalizeScheduleBundlePath(relPath, locale);
+    const root = path.resolve(this.filesRoot(userId, scheduleId));
+    const target = path.resolve(root, normalized);
+    if (!isInside(root, target) || target === root) {
+      throw new ScheduleError(t("schedule.fileInvalidPath", locale), 400);
+    }
+    if (!fs.existsSync(target)) return;
+    const stat = fs.lstatSync(target);
+    if (stat.isSymbolicLink()) {
+      fs.unlinkSync(target);
+      return;
+    }
+    if (stat.isDirectory()) {
+      fs.rmSync(target, { recursive: true, force: true });
+    } else if (stat.isFile()) {
+      fs.unlinkSync(target);
+    }
+    let parent = path.dirname(target);
+    while (parent !== root && isInside(root, parent)) {
+      try {
+        if (fs.readdirSync(parent).length === 0) {
+          fs.rmdirSync(parent);
+          parent = path.dirname(parent);
+        } else {
+          break;
+        }
+      } catch {
+        break;
+      }
+    }
+  }
+
+  /**
+   * 每次运行前将 `schedules/<id>/files/` 快照复制到 `runs/<runId>/workspace/ATTACHMENTS/`，
+   * 既保证单次运行在 `processCwd` 内合法读取/执行，又保护任务配置母本不被运行期改写。
+   */
+  stageFilesIntoRunWorkspace(
+    userId: string,
+    scheduleId: string,
+    runId: string,
+  ): ScheduleFileEntry[] {
+    const files = this.listFiles(userId, scheduleId);
+    if (files.length === 0) return [];
+    const attachmentsDir = path.join(this.runWorkspaceDir(userId, scheduleId, runId), "ATTACHMENTS");
+    fs.mkdirSync(attachmentsDir, { recursive: true });
+    for (const file of files) {
+      const dest = path.resolve(attachmentsDir, file.path);
+      if (!isInside(attachmentsDir, dest) || dest === attachmentsDir) continue;
+      fs.mkdirSync(path.dirname(dest), { recursive: true });
+      fs.copyFileSync(file.fullPath, dest);
+    }
+    return files;
+  }
+
+  private assertBundleQuota(
+    userId: string,
+    scheduleId: string,
+    incoming: ReadonlyArray<{ relPath: string; size: number }>,
+    locale: UiLocale,
+  ): void {
+    const existing = new Map(this.listFiles(userId, scheduleId).map((f) => [f.path, f.size]));
+    for (const item of incoming) {
+      existing.set(item.relPath, item.size);
+    }
+    if (existing.size > MAX_SCHEDULE_FILES) {
+      throw new ScheduleError(t("schedule.fileLimitExceeded", locale), 400);
+    }
+    let totalBytes = 0;
+    for (const sz of existing.values()) totalBytes += sz;
+    if (totalBytes > MAX_SCHEDULE_TOTAL_FILES_BYTES) {
+      throw new ScheduleError(t("schedule.fileTooLarge", locale), 400);
+    }
+  }
+
   /**
    * 进程启动恢复（合盖即停 + 漏跑 skip）：
    * 1. 将盘上残留 `running` 的 run 标为 `failed`（应用退出中断），并标记 `notified = true` 避免冷启动刷屏横幅
@@ -470,6 +744,7 @@ export class ScheduleStore {
         });
       }
     }
+    out.sort((a, b) => a.finishedAt.localeCompare(b.finishedAt));
     return out;
   }
 
@@ -520,6 +795,26 @@ function validateModelSpec(spec: ScheduleModelSpec): ScheduleModelSpec {
     };
   }
   throw new ScheduleError("无效的模型配置模式", 400);
+}
+
+export function normalizeScheduleBundlePath(raw: string, locale: UiLocale = "zh"): string {
+  const cleaned = raw.trim().replace(/\\/g, "/").replace(/^\/+|\/+$/g, "");
+  if (!cleaned || cleaned.length > 180 || /[\u0000-\u001f]/.test(cleaned)) {
+    throw new ScheduleError(t("schedule.fileInvalidPath", locale), 400);
+  }
+  const parts = cleaned.split("/");
+  const safeParts: string[] = [];
+  for (const part of parts) {
+    const seg = part.trim();
+    if (!seg || seg === "." || seg === ".." || seg.startsWith(".")) {
+      throw new ScheduleError(t("schedule.fileInvalidPath", locale), 400);
+    }
+    if (/[<>:"|?*]/.test(seg)) {
+      throw new ScheduleError(t("schedule.fileInvalidPath", locale), 400);
+    }
+    safeParts.push(seg);
+  }
+  return safeParts.join("/");
 }
 
 function readJsonSafe<T>(filePath: string): T | null {

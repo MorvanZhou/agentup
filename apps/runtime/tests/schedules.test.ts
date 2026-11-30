@@ -383,3 +383,289 @@ it("serves /schedules CRUD, run-now, and /desktop-pulse schedule notices over HT
     await server.close();
   }
 });
+
+it("bundles task dependency files from conversation workspace & uploads, blocks traversal/symlinks, and stages them into ATTACHMENTS/ on each run", async () => {
+  const { startLocalServer } = await import("../src/local/server.js");
+  seedProviders(dataRoot);
+  const paCwd = path.join(dataRoot, "users", "guest", "personal-assistant", "cwd");
+  fs.mkdirSync(path.join(paCwd, "WORK"), { recursive: true });
+  fs.writeFileSync(
+    path.join(paCwd, "WORK", "pipeline.mjs"),
+    "console.log('pipeline v1');\n",
+    "utf8",
+  );
+  // 越界符号链接：必须拒绝打包进任务配置
+  const secretFile = path.join(dataRoot, "outside-secret.txt");
+  fs.writeFileSync(secretFile, "top-secret", "utf8");
+  fs.symlinkSync(secretFile, path.join(paCwd, "WORK", "leak.txt"));
+
+  let observedAttachments: string[] = [];
+  let observedFileBody = "";
+  const server = await startLocalServer(
+    {
+      host: "127.0.0.1",
+      port: 0,
+      userDataRoot: dataRoot,
+      backendUrl: "http://127.0.0.1:65530",
+    },
+    {
+      scheduleExecuteRun: async ({ workspaceDir }) => {
+        const attDir = path.join(workspaceDir, "ATTACHMENTS");
+        observedAttachments = fs.existsSync(attDir) ? fs.readdirSync(attDir).sort() : [];
+        const p = path.join(attDir, "pipeline.mjs");
+        if (fs.existsSync(p)) {
+          observedFileBody = fs.readFileSync(p, "utf8");
+        }
+        return { summary: "pipeline executed" };
+      },
+    },
+  );
+
+  try {
+    const headers = {
+      authorization: "Bearer guest",
+      "content-type": "application/json",
+    };
+
+    // 1. 拒绝路径穿越与符号链接
+    const traversalRes = await fetch(`${server.url}/schedules`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        user_id: "guest",
+        title: "越界测试",
+        scope: { type: "agent", agentId: "personal-assistant" },
+        prompt: "run",
+        trigger: { kind: "interval", expr: "1h", timezone: "UTC" },
+        unattendedAck: true,
+        workspaceFiles: ["../outside-secret.txt"],
+      }),
+    });
+    expect(traversalRes.status).toBe(400);
+
+    const symlinkRes = await fetch(`${server.url}/schedules`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        user_id: "guest",
+        title: "软链测试",
+        scope: { type: "agent", agentId: "personal-assistant" },
+        prompt: "run",
+        trigger: { kind: "interval", expr: "1h", timezone: "UTC" },
+        unattendedAck: true,
+        workspaceFiles: ["WORK/leak.txt"],
+      }),
+    });
+    expect(symlinkRes.status).toBe(400);
+
+    // 2. 正常从会话 WORK/pipeline.mjs 打包 + 附带上传 README.md
+    const createRes = await fetch(`${server.url}/schedules`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        user_id: "guest",
+        title: "数据管道",
+        scope: { type: "agent", agentId: "personal-assistant" },
+        prompt: "node ATTACHMENTS/pipeline.mjs",
+        trigger: { kind: "interval", expr: "1h", timezone: "UTC" },
+        unattendedAck: true,
+        workspaceFiles: ["WORK/pipeline.mjs"],
+        uploadFiles: [
+          {
+            name: "README.md",
+            contentBase64: Buffer.from("# Pipeline Guide\n", "utf8").toString("base64"),
+          },
+        ],
+      }),
+    });
+    expect(createRes.status).toBe(201);
+    const createdJson = (await createRes.json()) as {
+      schedule: { id: string; files: Array<{ path: string; size: number }> };
+    };
+    expect(createdJson.schedule.files.map((f) => f.path)).toEqual(["README.md", "pipeline.mjs"]);
+
+    // 修改原会话里的 WORK/pipeline.mjs，验证任务快照独立不受污染
+    fs.writeFileSync(path.join(paCwd, "WORK", "pipeline.mjs"), "corrupted draft\n", "utf8");
+
+    // 3. 运行时自动拷入本次 run 的 ATTACHMENTS/
+    const runRes = await fetch(`${server.url}/schedules/${createdJson.schedule.id}/run-now`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ user_id: "guest" }),
+    });
+    expect(runRes.status).toBe(202);
+    const { run } = (await runRes.json()) as { run: { id: string } };
+    for (let i = 0; i < 30; i += 1) {
+      const r = await fetch(
+        `${server.url}/schedules/${createdJson.schedule.id}/runs/${run.id}?user_id=guest`,
+        { headers },
+      );
+      const data = (await r.json()) as { run: { status: string } };
+      if (data.run.status !== "running") break;
+      await new Promise((res) => setTimeout(res, 20));
+    }
+    expect(observedAttachments).toEqual(["README.md", "pipeline.mjs"]);
+    expect(observedFileBody).toBe("console.log('pipeline v1');\n");
+
+    // 4. 删除单个依赖文件 & 新增依赖文件
+    const delFileRes = await fetch(
+      `${server.url}/schedules/${createdJson.schedule.id}/files?user_id=guest&path=README.md`,
+      { method: "DELETE", headers },
+    );
+    expect(delFileRes.status).toBe(200);
+    const afterDel = (await delFileRes.json()) as { files: Array<{ path: string }> };
+    expect(afterDel.files.map((f) => f.path)).toEqual(["pipeline.mjs"]);
+  } finally {
+    await server.close();
+  }
+});
+
+it("script executionMode runs command directly without any LLM model, captures stdout + ARTIFACT, and surfaces non-zero exit errors", async () => {
+  const { startLocalServer } = await import("../src/local/server.js");
+  // 注意：故意不调用 seedProviders(dataRoot)，验证纯脚本模式零模型配置也能跑通！
+  const paCwd = path.join(dataRoot, "users", "guest", "personal-assistant", "cwd");
+  fs.mkdirSync(path.join(paCwd, "WORK"), { recursive: true });
+  fs.writeFileSync(
+    path.join(paCwd, "WORK", "job.mjs"),
+    [
+      'import fs from "node:fs";',
+      'fs.writeFileSync("ARTIFACT/metrics.txt", "ok=1\\n", "utf8");',
+      'console.log("## Daily Metrics\\n\\n- Status: GREEN");',
+    ].join("\n"),
+    "utf8",
+  );
+
+  let llmInvocations = 0;
+  const server = await startLocalServer(
+    {
+      host: "127.0.0.1",
+      port: 0,
+      userDataRoot: dataRoot,
+      backendUrl: "http://127.0.0.1:65530",
+    },
+    {
+      scheduleExecuteRun: async () => {
+        llmInvocations += 1;
+        return { summary: "should-not-be-called" };
+      },
+    },
+  );
+
+  try {
+    const headers = {
+      Authorization: "Bearer guest",
+      "Content-Type": "application/json",
+    };
+
+    // 1. script 模式缺少 command 时 400 拒绝
+    const missingCmdRes = await fetch(`${server.url}/schedules`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        user_id: "guest",
+        title: "缺命令脚本任务",
+        executionMode: "script",
+        command: "   ",
+        scope: { type: "agent", agentId: "personal-assistant" },
+        trigger: { kind: "interval", expr: "1h", timezone: "UTC" },
+        unattendedAck: true,
+      }),
+    });
+    expect(missingCmdRes.status).toBe(400);
+
+    // 2. 创建纯脚本直跑任务（无需 prompt，自动打包 WORK/job.mjs -> ATTACHMENTS/job.mjs）
+    const createRes = await fetch(`${server.url}/schedules`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        user_id: "guest",
+        title: "纯脚本日报拉取",
+        executionMode: "script",
+        command: `"${process.execPath}" ATTACHMENTS/job.mjs`,
+        prompt: "",
+        scope: { type: "agent", agentId: "personal-assistant" },
+        trigger: { kind: "interval", expr: "1h", timezone: "UTC" },
+        unattendedAck: true,
+        workspaceFiles: ["WORK/job.mjs"],
+      }),
+    });
+    expect(createRes.status).toBe(201);
+    const created = (await createRes.json()) as {
+      schedule: { id: string; executionMode: string; command: string };
+    };
+    expect(created.schedule.executionMode).toBe("script");
+    expect(created.schedule.command).toContain("ATTACHMENTS/job.mjs");
+
+    // 3. 触发执行：零 LLM 调用，stdout 进入 summary，ARTIFACT 自动归档
+    const runRes = await fetch(`${server.url}/schedules/${created.schedule.id}/run-now`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ user_id: "guest" }),
+    });
+    expect(runRes.status).toBe(202);
+    const { run } = (await runRes.json()) as { run: { id: string } };
+
+    let finishedRun: {
+      status: string;
+      summary: string | null;
+      error: string | null;
+      modelRef: unknown;
+      artifacts: Array<{ path: string }>;
+    } | null = null;
+    for (let i = 0; i < 60; i += 1) {
+      const r = await fetch(
+        `${server.url}/schedules/${created.schedule.id}/runs/${run.id}?user_id=guest`,
+        { headers },
+      );
+      const data = (await r.json()) as { run: NonNullable<typeof finishedRun> };
+      if (data.run.status !== "running") {
+        finishedRun = data.run;
+        break;
+      }
+      await new Promise((res) => setTimeout(res, 25));
+    }
+    expect(llmInvocations).toBe(0);
+    expect(finishedRun?.status).toBe("completed");
+    expect(finishedRun?.modelRef).toBeNull();
+    expect(finishedRun?.summary).toContain("## Daily Metrics");
+    expect(finishedRun?.summary).toContain("Status: GREEN");
+    expect(finishedRun?.artifacts.map((a) => a.path)).toEqual(["metrics.txt"]);
+
+    // 4. 更新命令为非 0 退出脚本，验证 stderr 进 error 且部分 stdout 保留在 summary
+    const patchRes = await fetch(`${server.url}/schedules/${created.schedule.id}`, {
+      method: "PATCH",
+      headers,
+      body: JSON.stringify({
+        user_id: "guest",
+        command: `"${process.execPath}" -e "console.log('partial-out'); console.error('boom-err'); process.exit(2);"`,
+      }),
+    });
+    expect(patchRes.status).toBe(200);
+
+    const failTrigger = await fetch(`${server.url}/schedules/${created.schedule.id}/run-now`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ user_id: "guest" }),
+    });
+    const failStart = (await failTrigger.json()) as { run: { id: string } };
+    let failedRun: NonNullable<typeof finishedRun> | null = null;
+    for (let i = 0; i < 60; i += 1) {
+      const r = await fetch(
+        `${server.url}/schedules/${created.schedule.id}/runs/${failStart.run.id}?user_id=guest`,
+        { headers },
+      );
+      const data = (await r.json()) as { run: NonNullable<typeof finishedRun> };
+      if (data.run.status !== "running") {
+        failedRun = data.run;
+        break;
+      }
+      await new Promise((res) => setTimeout(res, 25));
+    }
+    expect(llmInvocations).toBe(0);
+    expect(failedRun?.status).toBe("failed");
+    expect(failedRun?.summary).toContain("partial-out");
+    expect(failedRun?.error).toContain("boom-err");
+  } finally {
+    await server.close();
+  }
+});

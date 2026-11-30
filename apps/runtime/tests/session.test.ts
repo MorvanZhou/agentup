@@ -196,6 +196,8 @@ it("makes builtin tools available for runtime approval", async () => {
     "resolve_delegation_update",
     "present_artifacts",
     "present_preview",
+    "list_schedules",
+    "propose_schedule",
   ]);
   expect(options.noTools).toBeUndefined();
 });
@@ -272,13 +274,15 @@ it("passes the explicit session plan to the Pi SDK", async () => {
     "resolve_delegation_update",
     "present_artifacts",
     "present_preview",
+    "list_schedules",
+    "propose_schedule",
   ]);
   expect(options.thinkingLevel).toBe("off");
   expect(options.model).toMatchObject({ api: "openai-completions", baseUrl: model.baseUrl, provider: "ollama" });
   expect(options.modelRuntime.getModel("ollama", "qwen")).toMatchObject({ id: "qwen", apiKey: "ollama" });
   expect(options.settingsManager.options.projectTrusted).toBe(true);
-  // 上列 + tool_search/codemode/mcp（平台 playwright）
-  expect(options.resourceLoader.options.extensionFactories).toHaveLength(18);
+  // 上列 + tool_search/codemode/mcp（平台 playwright）+ propose_schedule
+  expect(options.resourceLoader.options.extensionFactories).toHaveLength(19);
   expect(options.resourceLoader.options.disabledBuiltinExtensions).toEqual([]);
   expect(options.resourceLoader.options.noSkills).toBe(true);
   expect(options.resourceLoader.options.additionalSkillPaths).toEqual([]);

@@ -123,6 +123,8 @@ export async function installRuntime(
     }>;
     /** 预置定时任务列表。 */
     schedules?: Array<Record<string, unknown>>;
+    /** 预置待通过 /desktop-pulse 一次性下发的定时任务完成通知。 */
+    scheduleFinishedNotices?: Array<Record<string, unknown>>;
   },
 ): Promise<void> {
   const scheduleRecords: Array<Record<string, unknown>> = (options?.schedules ?? []).map(
@@ -133,11 +135,13 @@ export async function installRuntime(
       enabled: item.enabled !== false,
       running: false,
       runCount: typeof item.runCount === "number" ? item.runCount : 0,
+      files: Array.isArray(item.files) ? item.files : [],
       scope: item.scope ?? { type: "agent", agentId: "personal-assistant" },
       prompt: typeof item.prompt === "string" ? item.prompt : "执行任务",
       trigger: item.trigger ?? { kind: "cron", expr: "0 9 * * *", timezone: "UTC" },
       model: item.model ?? { mode: "inherit" },
       unattendedAckAt: "2026-11-30T00:00:00.000Z",
+      appliedProposalKeys: Array.isArray(item.appliedProposalKeys) ? item.appliedProposalKeys : [],
       nextRunAt: item.enabled === false ? null : "2026-12-01T09:00:00.000Z",
       lastRunAt: item.lastRunAt ?? null,
       lastRunStatus: item.lastRunStatus ?? null,
@@ -146,6 +150,9 @@ export async function installRuntime(
     }),
   );
   const scheduleRuns = new Map<string, Array<Record<string, unknown>>>();
+  const pendingScheduleNotices: Array<Record<string, unknown>> = [
+    ...(options?.scheduleFinishedNotices ?? []),
+  ];
   const histories: Record<string, unknown[]> = Object.fromEntries(
     Object.entries(options?.history ?? {}).map(([agentId, messages]) => [agentId, [...messages]]),
   );
@@ -2320,7 +2327,10 @@ export async function installRuntime(
         },
         delegations: { running: [], unseen: [] },
         background_jobs: { running: [], unseen: [] },
-        schedules: { runningIds: [], recentFinished: [] },
+        schedules: {
+          runningIds: [],
+          recentFinished: pendingScheduleNotices.splice(0, pendingScheduleNotices.length),
+        },
         // 侧栏群列表真正吃的是桌面 pulse（显式 GET /groups 的结果会被 pulse 覆盖）
         groups: groupRooms,
       });
@@ -2342,6 +2352,38 @@ export async function installRuntime(
         return json(route, 400, { error: "必须确认无人值守规则" });
       }
       const id = `sch-${scheduleRecords.length + 1}`;
+      const files: Array<{ path: string; fullPath: string; size: number }> = [];
+      if (Array.isArray(body.workspaceFiles)) {
+        for (const item of body.workspaceFiles) {
+          const target =
+            typeof item === "string"
+              ? item.split("/").pop() || item
+              : typeof (item as { targetPath?: unknown })?.targetPath === "string"
+                ? String((item as { targetPath: string }).targetPath)
+                : String((item as { sourcePath?: unknown })?.sourcePath ?? "file").split("/").pop() || "file";
+          files.push({
+            path: target,
+            fullPath: `/tmp/schedules/${id}/files/${target}`,
+            size: 128,
+          });
+        }
+      }
+      if (Array.isArray(body.uploadFiles)) {
+        for (const item of body.uploadFiles) {
+          if (!item || typeof item !== "object") continue;
+          const name = String((item as { name?: unknown }).name ?? "file");
+          const b64 = String((item as { contentBase64?: unknown }).contentBase64 ?? "");
+          files.push({
+            path: name,
+            fullPath: `/tmp/schedules/${id}/files/${name}`,
+            size: b64 ? Math.max(1, Math.floor((b64.length * 3) / 4)) : 64,
+          });
+        }
+      }
+      const proposalKey =
+        typeof body.proposalKey === "string" && body.proposalKey.trim()
+          ? body.proposalKey.trim()
+          : "";
       const created: Record<string, unknown> = {
         id,
         userId: String(body.user_id ?? "patient-a"),
@@ -2349,11 +2391,15 @@ export async function installRuntime(
         enabled: body.enabled !== false,
         running: false,
         runCount: 0,
+        files,
         scope: body.scope ?? { type: "agent", agentId: "personal-assistant" },
+        executionMode: body.executionMode === "script" ? "script" : "agent",
+        command: typeof body.command === "string" ? body.command : "",
         prompt: String(body.prompt ?? ""),
         trigger: body.trigger ?? { kind: "cron", expr: "0 9 * * *", timezone: "UTC" },
         model: body.model ?? { mode: "inherit" },
         unattendedAckAt: "2026-11-30T08:00:00.000Z",
+        appliedProposalKeys: proposalKey ? [proposalKey] : [],
         nextRunAt: "2026-12-01T09:00:00.000Z",
         lastRunAt: null,
         lastRunStatus: null,
@@ -2363,21 +2409,57 @@ export async function installRuntime(
       scheduleRecords.unshift(created);
       return json(route, 201, { schedule: created });
     }
+    const scheduleFilesMatch = /^\/schedules\/([^/]+)\/files$/.exec(path);
+    if (scheduleFilesMatch) {
+      const sid = decodeURIComponent(scheduleFilesMatch[1]!);
+      const sched = scheduleRecords.find((s) => s.id === sid);
+      if (!sched) return json(route, 404, { error: "找不到定时任务" });
+      const existing = Array.isArray(sched.files)
+        ? [...(sched.files as Array<{ path: string; fullPath: string; size: number }>)]
+        : [];
+      if (request.method() === "POST") {
+        const body = request.postDataJSON() as Record<string, unknown>;
+        if (Array.isArray(body.uploadFiles)) {
+          for (const item of body.uploadFiles) {
+            if (!item || typeof item !== "object") continue;
+            const name = String((item as { name?: unknown }).name ?? "file");
+            const filtered = existing.filter((f) => f.path !== name);
+            filtered.push({
+              path: name,
+              fullPath: `/tmp/schedules/${sid}/files/${name}`,
+              size: 96,
+            });
+            existing.splice(0, existing.length, ...filtered);
+          }
+        }
+        sched.files = existing;
+        return json(route, 200, { files: existing });
+      }
+      if (request.method() === "DELETE") {
+        const target = url.searchParams.get("path") ?? "";
+        const nextFiles = existing.filter((f) => f.path !== target);
+        sched.files = nextFiles;
+        return json(route, 200, { files: nextFiles });
+      }
+    }
     const scheduleRunNowMatch = /^\/schedules\/([^/]+)\/run-now$/.exec(path);
     if (scheduleRunNowMatch && request.method() === "POST") {
       const sid = decodeURIComponent(scheduleRunNowMatch[1]!);
       const sched = scheduleRecords.find((s) => s.id === sid);
       if (!sched) return json(route, 404, { error: "找不到定时任务" });
       const list = scheduleRuns.get(sid) ?? [];
+      const isScript = sched.executionMode === "script";
       const run: Record<string, unknown> = {
         id: `run-${list.length + 1}`,
         scheduleId: sid,
         userId: sched.userId,
         status: "completed",
         triggerSource: "manual",
-        summary: `### 执行完成\n\n已完成任务「${String(sched.title)}」`,
+        summary: isScript
+          ? `### 脚本标准输出\n\n\`${String(sched.command || "")}\` -> OK (0 LLM tokens)`
+          : `### 执行完成\n\n已完成任务「${String(sched.title)}」`,
         error: null,
-        modelRef: { templateId: "openai", modelId: "gpt-4.1-mini" },
+        modelRef: isScript ? null : { templateId: "openai", modelId: "gpt-4.1-mini" },
         artifacts: [
           {
             path: "summary.md",
@@ -2393,6 +2475,15 @@ export async function installRuntime(
       sched.lastRunStatus = "completed";
       sched.lastRunAt = run.startedAt;
       sched.runCount = list.length;
+      pendingScheduleNotices.push({
+        scheduleId: sid,
+        scheduleTitle: String(sched.title ?? ""),
+        runId: run.id,
+        status: "completed",
+        summary: run.summary,
+        error: null,
+        finishedAt: run.finishedAt,
+      });
       return json(route, 202, { run });
     }
     const scheduleRunsMatch = /^\/schedules\/([^/]+)\/runs$/.exec(path);
@@ -2410,8 +2501,42 @@ export async function installRuntime(
       }
       if (request.method() === "PATCH") {
         const body = request.postDataJSON() as Record<string, unknown>;
+        const cur = scheduleRecords[idx]!;
+        const prevKeys = Array.isArray(cur.appliedProposalKeys)
+          ? [...(cur.appliedProposalKeys as string[])]
+          : [];
+        const pKey =
+          typeof body.proposalKey === "string" && body.proposalKey.trim()
+            ? body.proposalKey.trim()
+            : "";
+        if (pKey && !prevKeys.includes(pKey)) prevKeys.push(pKey);
+
+        let nextFiles = Array.isArray(cur.files)
+          ? [...(cur.files as Array<{ path: string; fullPath: string; size: number }>)]
+          : [];
+        if (Array.isArray(body.removeFiles)) {
+          const rmSet = new Set(body.removeFiles.map(String));
+          nextFiles = nextFiles.filter((f) => !rmSet.has(f.path));
+        }
+        if (Array.isArray(body.workspaceFiles)) {
+          for (const item of body.workspaceFiles) {
+            const target =
+              typeof item === "string"
+                ? item.split("/").pop() || item
+                : typeof (item as { targetPath?: unknown })?.targetPath === "string"
+                  ? String((item as { targetPath: string }).targetPath)
+                  : String((item as { sourcePath?: unknown })?.sourcePath ?? "file").split("/").pop() || "file";
+            nextFiles = nextFiles.filter((f) => f.path !== target);
+            nextFiles.push({
+              path: target,
+              fullPath: `/tmp/schedules/${sid}/files/${target}`,
+              size: 160,
+            });
+          }
+        }
+
         const updated = {
-          ...scheduleRecords[idx]!,
+          ...cur,
           ...(body.title !== undefined ? { title: body.title } : {}),
           ...(body.enabled !== undefined
             ? {
@@ -2420,9 +2545,13 @@ export async function installRuntime(
               }
             : {}),
           ...(body.scope !== undefined ? { scope: body.scope } : {}),
+          ...(body.executionMode !== undefined ? { executionMode: body.executionMode } : {}),
+          ...(body.command !== undefined ? { command: body.command } : {}),
           ...(body.prompt !== undefined ? { prompt: body.prompt } : {}),
           ...(body.trigger !== undefined ? { trigger: body.trigger } : {}),
           ...(body.model !== undefined ? { model: body.model } : {}),
+          appliedProposalKeys: prevKeys,
+          files: nextFiles,
         };
         scheduleRecords[idx] = updated;
         return json(route, 200, { schedule: updated });

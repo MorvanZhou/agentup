@@ -18,6 +18,10 @@ import {
   AGENTUP_PREVIEW_CUSTOM_TYPE,
   parsePreviewEntryData,
 } from "../tools/present-preview.js";
+import {
+  AGENTUP_SCHEDULE_PROPOSAL_CUSTOM_TYPE,
+  parseScheduleProposalEntryData,
+} from "../tools/propose-schedule.js";
 import { healInterruptedSessionTools, settleInterruptedToolParts } from "./heal.js";
 import {
   AGENTUP_REPLY_MODEL_CUSTOM_TYPE,
@@ -95,6 +99,19 @@ export function projectHistoryFromManager(manager: SessionManager, idPrefix = "s
         const message = raw as { role?: unknown; __agentUpDelegation?: unknown };
         if (message.role !== "assistant" || message.__agentUpDelegation === true) continue;
         messages[index] = { ...message, __agentUpPreview: preview };
+        break;
+      }
+      continue;
+    }
+    if (entry.type === "custom" && entry.customType === AGENTUP_SCHEDULE_PROPOSAL_CUSTOM_TYPE) {
+      const proposal = parseScheduleProposalEntryData(entry.data);
+      if (!proposal) continue;
+      for (let index = messages.length - 1; index >= 0; index -= 1) {
+        const raw = messages[index];
+        if (!raw || typeof raw !== "object") continue;
+        const message = raw as { role?: unknown; __agentUpDelegation?: unknown };
+        if (message.role !== "assistant" || message.__agentUpDelegation === true) continue;
+        messages[index] = { ...message, __agentUpScheduleProposal: proposal };
         break;
       }
       continue;
@@ -279,7 +296,10 @@ export function projectHistory(
         (raw as { __agentUpDeliverables?: unknown }).__agentUpDeliverables,
       );
       const preview = parsePreviewEntryData((raw as { __agentUpPreview?: unknown }).__agentUpPreview);
-      if (summary || artifacts || deliverables || preview) {
+      const scheduleProposal = parseScheduleProposalEntryData(
+        (raw as { __agentUpScheduleProposal?: unknown }).__agentUpScheduleProposal,
+      );
+      if (summary || artifacts || deliverables || preview || scheduleProposal) {
         const prev =
           typeof assistant.metadata === "object" && assistant.metadata
             ? (assistant.metadata as Record<string, unknown>)
@@ -297,6 +317,7 @@ export function projectHistory(
             ...(artifacts ? { agentUpArtifacts: artifacts } : {}),
             ...(deliverables ? { agentUpDeliverables: deliverables } : {}),
             ...(preview ? { agentUpPreview: preview } : {}),
+            ...(scheduleProposal ? { agentUpScheduleProposal: scheduleProposal } : {}),
           },
         };
       }

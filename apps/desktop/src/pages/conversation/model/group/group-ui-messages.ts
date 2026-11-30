@@ -83,6 +83,7 @@ export type GroupUiCustom = {
   agentUpDeliverables?: unknown;
   agentUpReplyModel?: unknown;
   agentUpPreview?: unknown;
+  agentUpScheduleProposal?: unknown;
 };
 
 function authorOf(
@@ -135,6 +136,9 @@ function agentMessage(
       : {}),
     ...(line.assistantCustom?.agentUpPreview !== undefined
       ? { agentUpPreview: line.assistantCustom.agentUpPreview }
+      : {}),
+    ...(line.assistantCustom?.agentUpScheduleProposal !== undefined
+      ? { agentUpScheduleProposal: line.assistantCustom.agentUpScheduleProposal }
       : {}),
   };
   if (Array.isArray(line.parts) && line.parts.length > 0) {

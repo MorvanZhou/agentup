@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import {
+  FileCode2Icon,
   FileTextIcon,
   FolderOpenIcon,
   PencilIcon,
@@ -98,10 +99,11 @@ const targetDisplay = computed(() =>
     : null,
 );
 
-// 前台正查看该任务详情页时抑制重复系统横幅
+// 前台正查看该任务详情页时抑制重复系统横幅，并进入即消掉该任务的完成未读红点
 onMounted(() => {
   if (scheduleId.value) {
     setBannerSurface({ kind: "schedule", id: scheduleId.value });
+    void desktop.clearScheduleUnread?.(scheduleId.value);
   }
 });
 
@@ -168,7 +170,10 @@ watch(
     runs.value = [];
     selectedRunId.value = "";
     autoTestConsumed = false;
-    if (id) setBannerSurface({ kind: "schedule", id });
+    if (id) {
+      setBannerSurface({ kind: "schedule", id });
+      void desktop.clearScheduleUnread?.(id);
+    }
     void loadDetail(false);
   },
   { immediate: true },
@@ -178,11 +183,11 @@ watch(schedulePulseTick, () => {
   void loadDetail(true);
 });
 
-// 运行期间局部轮询详情，保证立即执行后无需等长脉冲也能看到完成结果
+// 运行期间局部轮询详情，并在运行收尾瞬间拉取脉冲，保证后台及时弹系统通知、前台及时静默消化
 let localPollTimer: ReturnType<typeof setInterval> | undefined;
 watch(
   isRunning,
-  (running) => {
+  (running, wasRunning) => {
     if (localPollTimer) {
       clearInterval(localPollTimer);
       localPollTimer = undefined;
@@ -191,6 +196,8 @@ watch(
       localPollTimer = setInterval(() => {
         void loadDetail(true);
       }, 1500);
+    } else if (wasRunning) {
+      void pullPulse?.();
     }
   },
   { immediate: true },
@@ -257,8 +264,10 @@ async function confirmDelete(): Promise<void> {
   const cur = session.value;
   if (!cur || !schedule.value || deleting.value) return;
   deleting.value = true;
+  const targetId = schedule.value.id;
   try {
-    await api.deleteSchedule(cur.token, cur.userId, schedule.value.id, uiLocale.value);
+    await api.deleteSchedule(cur.token, cur.userId, targetId, uiLocale.value);
+    void desktop.clearScheduleUnread?.(targetId);
     confirmDeleteOpen.value = false;
     showToast(t("schedulesDeletedToast"), "success");
     await router.replace({ name: "schedules" });
@@ -408,11 +417,79 @@ function runStatusBadgeClass(status: ScheduleRunDto["status"]): string {
               </div>
             </div>
 
-            <!-- 任务指令原文 -->
-            <div class="rounded-lg border border-rule bg-background px-3.5 py-2.5">
+            <!-- 纯脚本直跑模式命令块 / AI 任务指令原文 -->
+            <div
+              v-if="schedule.executionMode === 'script' && schedule.command"
+              data-testid="schedule-detail-command"
+              class="flex flex-col gap-1.5 rounded-lg border border-rule bg-background px-3.5 py-2.5"
+            >
+              <div class="flex items-center gap-2">
+                <span class="rounded bg-muted px-1.5 py-0.5 text-[11px] font-medium text-foreground">
+                  {{ t("schedulesModeScriptBadge") }}
+                </span>
+                <span class="text-[11px] text-muted-foreground">
+                  {{ t("schedulesFieldCommand") }}
+                </span>
+              </div>
+              <code class="block whitespace-pre-wrap break-all font-mono text-xs text-foreground">
+                {{ schedule.command }}
+              </code>
+            </div>
+
+            <div
+              v-if="schedule.prompt || schedule.executionMode !== 'script'"
+              class="rounded-lg border border-rule bg-background px-3.5 py-2.5"
+            >
               <p class="m-0 whitespace-pre-wrap text-xs leading-relaxed text-foreground/90">
                 {{ schedule.prompt }}
               </p>
+            </div>
+
+            <!-- 任务依赖文件列表（存在绑定文件时展示） -->
+            <div
+              v-if="(schedule.files?.length ?? 0) > 0"
+              data-testid="schedule-detail-files"
+              class="flex flex-col gap-2 border-t border-rule pt-3"
+            >
+              <span class="text-xs font-semibold text-muted-foreground">
+                {{ t("schedulesDetailFiles") }}
+              </span>
+              <div class="flex flex-col gap-1.5">
+                <div
+                  v-for="file in schedule.files"
+                  :key="file.path"
+                  :data-testid="`schedule-detail-file-${file.path}`"
+                  class="flex items-center justify-between gap-3 rounded-lg border border-rule bg-background px-3 py-2"
+                >
+                  <div class="flex min-w-0 items-center gap-2">
+                    <FileCode2Icon class="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+                    <span class="truncate font-mono text-xs font-medium text-foreground">
+                      ATTACHMENTS/{{ file.path }}
+                    </span>
+                    <span class="shrink-0 text-[11px] text-muted-foreground">
+                      {{ formatFileSize(file.size) }}
+                    </span>
+                  </div>
+                  <div class="flex shrink-0 items-center gap-1.5">
+                    <button
+                      type="button"
+                      class="inline-flex min-h-7 items-center gap-1 rounded-md border border-rule bg-paper px-2 text-xs text-foreground transition hover:bg-muted"
+                      @click="openArtifact(file)"
+                    >
+                      {{ t("schedulesOpenFile") }}
+                    </button>
+                    <button
+                      type="button"
+                      class="inline-flex min-h-7 items-center gap-1 rounded-md border border-rule bg-paper px-2 text-xs text-foreground transition hover:bg-muted"
+                      :title="revealLabel"
+                      @click="revealArtifact(file)"
+                    >
+                      <FolderOpenIcon class="size-3.5" aria-hidden="true" />
+                      <span>{{ revealLabel }}</span>
+                    </button>
+                  </div>
+                </div>
+              </div>
             </div>
           </section>
 
@@ -498,6 +575,12 @@ function runStatusBadgeClass(status: ScheduleRunDto["status"]): string {
                         model: `${selectedRun.modelRef.templateId} / ${selectedRun.modelRef.modelId}`,
                       })
                     }}
+                  </span>
+                  <span
+                    v-else-if="schedule.executionMode === 'script'"
+                    class="rounded bg-muted px-2 py-0.5 text-[11px] font-medium text-foreground"
+                  >
+                    {{ t("schedulesModeScriptBadge") }}
                   </span>
                 </div>
 

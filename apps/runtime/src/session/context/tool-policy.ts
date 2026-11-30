@@ -31,7 +31,9 @@ export type PolicyToolName =
   | "deliver_artifacts"
   | "complete_group_task"
   | "present_artifacts"
-  | "present_preview";
+  | "present_preview"
+  | "list_schedules"
+  | "propose_schedule";
 
 const FILE_TOOLS = ["read", "grep", "find", "ls", "write", "edit", "shell"] as const satisfies readonly PolicyToolName[];
 
@@ -71,6 +73,8 @@ export const TOOL_POLICY: Record<ExecutionMode, readonly PolicyToolName[]> = {
     ...ROOM_DELEGATION_TOOLS,
     "present_artifacts",
     "present_preview",
+    "list_schedules",
+    "propose_schedule",
   ],
   "group-holder": [
     ...FILE_TOOLS,
@@ -80,6 +84,8 @@ export const TOOL_POLICY: Record<ExecutionMode, readonly PolicyToolName[]> = {
     ...ROOM_DELEGATION_TOOLS,
     "present_artifacts",
     "present_preview",
+    "list_schedules",
+    "propose_schedule",
   ],
   "single-delegation": [...FILE_TOOLS, ...COMMON_TOOLS, "shell_hang_decide", "tool_search", "deliver_artifacts"],
   "group-delegation": [...FILE_TOOLS, ...COMMON_TOOLS, "shell_hang_decide", "tool_search", "complete_group_task"],

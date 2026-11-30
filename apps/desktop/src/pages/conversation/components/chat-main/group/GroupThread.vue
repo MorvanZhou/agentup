@@ -69,7 +69,10 @@ import {
   type ComposerAttachApi,
 } from "../../../model/composer/composer-attach";
 import { threadActionsKey, type ThreadActions } from "../../../model/thread/thread-actions";
-import { threadAgentIdKey } from "../../../model/thread/thread-agent-id";
+import {
+  threadAgentIdKey,
+  threadGroupContextKey,
+} from "../../../model/thread/thread-agent-id";
 import { threadApprovalKey } from "../../../model/thread/thread-approval";
 import { threadAskUserKey } from "../../../model/thread/thread-ask-user";
 import {
@@ -521,6 +524,14 @@ provide(
 );
 provide(threadActionsKey, actions);
 provide(threadAgentIdKey, "");
+provide(
+  threadGroupContextKey,
+  computed(() => ({
+    groupId: props.room.id ?? "",
+    defaultExecutorId:
+      props.room.defaultHolderId || props.room.members?.[0]?.agentId || "",
+  })),
+);
 provide(
   threadRosterKey,
   computed(

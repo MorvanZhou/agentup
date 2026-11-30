@@ -3,8 +3,10 @@ import type { CreateAgentSessionResult } from "@earendil-works/pi-coding-agent";
 import type { ModelConfig } from "../config/load.js";
 import { getProviderTemplate } from "../config/provider-templates.js";
 import type { Visit } from "../package/sync.js";
+import { userDataRootFromVisit } from "./context/user-data-root.js";
 import { delegationTools } from "./external/mcp/delegation-tools.js";
 import { presentPreviewTools } from "./external/mcp/preview-tools.js";
+import { proposeScheduleTools } from "./external/mcp/schedule-tools.js";
 import type { McpTool } from "./external/mcp/server.js";
 import type { BackgroundJobs } from "./background/index.js";
 import { openProfiledSession } from "./core/session-factory.js";
@@ -39,8 +41,10 @@ export async function openSession(
   const conversation = scope.conversation;
   const kind = conversation?.kind === "group" ? "group-holder" : "interactive";
   let groupRosterPrompt: string | undefined;
+  let groupMemberIds: string[] | undefined;
   if (kind === "group-holder" && conversation?.kind === "group" && delegation) {
     const members = delegation.listGroupMembers(visit.userId, conversation.groupId) ?? [];
+    groupMemberIds = members.map((m) => m.agentId);
     let cards: Awaited<ReturnType<DelegationService["listRecruited"]>> = [];
     try {
       cards = await delegation.listRecruited(visit.userId);
@@ -67,16 +71,19 @@ export async function openSession(
     conversation,
     sessionDir: scope.sessionDir,
     services: { delegation: Boolean(delegation), background: Boolean(backgroundJobs) },
-    // 外部 agent：父会话 MCP 挂 present_preview + 委托协调；产物确认由 session-factory 按委托 profile 另挂。技能走方案 D。
-    externalMcp: ({ cwd, groupId, workspaceRoot }) =>
+    // 外部 agent：父会话 MCP 挂 present_preview + propose_schedule + 委托协调；产物确认由 session-factory 按委托 profile 另挂。技能走方案 D。
+    externalMcp: ({ cwd, groupId, workspaceRoot, getAllowedRoots }) =>
       externalMcpTools({
         visit,
         cwd,
         workspaceRoot: workspaceRoot ?? cwd,
+        getAllowedRoots,
         delegation,
         groupId,
+        groupMemberIds,
       }),
     ...(groupRosterPrompt ? { groupRosterPrompt } : {}),
+    ...(groupMemberIds ? { groupMemberIds } : {}),
     parentExtensions: ({ cwd, groupId }) => ({
       afterArtifacts: delegation
         ? [
@@ -127,11 +134,25 @@ function externalMcpTools(input: {
   cwd: string;
   /** Recipe 写入根：群共享 workspace，否则 visit cwd。 */
   workspaceRoot: string;
+  getAllowedRoots?: () => string[];
   delegation?: DelegationService;
   groupId?: string;
+  groupMemberIds?: readonly string[];
 }): McpTool[] {
   void input.cwd;
-  const tools: McpTool[] = [...presentPreviewTools({ workspaceRoot: input.workspaceRoot })];
+  const tools: McpTool[] = [
+    ...presentPreviewTools({ workspaceRoot: input.workspaceRoot }),
+    ...proposeScheduleTools({
+      workspaceRoot: input.workspaceRoot,
+      getAllowedRoots: input.getAllowedRoots,
+      groupMemberIds: input.groupMemberIds,
+      userDataRoot: userDataRootFromVisit(input.visit),
+      userId: input.visit.userId,
+      conversationScope: input.groupId
+        ? { type: "group", groupId: input.groupId }
+        : { type: "agent", agentId: input.visit.agentId },
+    }),
+  ];
   if (!input.delegation) return tools;
   tools.push(
     ...delegationTools({

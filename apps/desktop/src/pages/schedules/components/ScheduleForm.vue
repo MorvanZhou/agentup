@@ -1,28 +1,51 @@
 <script setup lang="ts">
-import { computed, reactive, watch } from "vue";
+import { FileCode2Icon, PlusIcon, XIcon } from "@lucide/vue";
+import { computed, reactive, ref, watch } from "vue";
 
 import type { GroupRoom } from "../../../shared/api/runtime/groups";
 import type {
   ScheduleCreateInput,
   ScheduleDto,
+  ScheduleFileDto,
   ScheduleModelSpecDto,
   ScheduleScopeDto,
+  ScheduleUploadFileInputDto,
 } from "../../../shared/api/runtime/schedules";
 import AppSelect, { type AppSelectOption } from "../../../shared/components/AppSelect.vue";
 import type { AgentCard, AvailableProviderModel } from "../../../shared/model/runtime/runtime";
+import { showToast } from "../../../shared/model/ui/toast";
 import { t } from "../../../shared/model/ui/ui-locale";
+import type {
+  PendingScheduleDraft,
+  PendingScheduleWorkspaceFile,
+} from "../model/schedule-draft";
 import {
   buildTriggerFromPreset,
+  formatFileSize,
   localTimezone,
   parseTriggerToPreset,
   type FrequencyPreset,
 } from "../model/schedule-view";
+
+export type ScheduleFormSubmitPayload = ScheduleCreateInput & {
+  removeFiles?: string[];
+};
+
+type PendingUploadItem = {
+  id: string;
+  name: string;
+  size: number;
+  upload: ScheduleUploadFileInputDto;
+};
+
+const MAX_SINGLE_FILE_BYTES = 10 * 1024 * 1024;
 
 const props = withDefaults(
   defineProps<{
     formId: string;
     mode?: "create" | "edit";
     initial?: ScheduleDto | null;
+    draft?: PendingScheduleDraft | null;
     prefillAgentId?: string;
     prefillGroupId?: string;
     agents: AgentCard[];
@@ -33,6 +56,7 @@ const props = withDefaults(
   {
     mode: "create",
     initial: null,
+    draft: null,
     prefillAgentId: "",
     prefillGroupId: "",
     busy: false,
@@ -41,23 +65,24 @@ const props = withDefaults(
 
 const emit = defineEmits<{
   "update:can-submit": [canSubmit: boolean];
-  submit: [payload: ScheduleCreateInput];
+  submit: [payload: ScheduleFormSubmitPayload];
 }>();
 
-// 解析初始归属：优先编辑初始值，其次路由预填 query，最后回落到第一个会话 Agent（私人助理）
+// 解析初始归属：优先编辑初始值，其次对话提议草稿，再次路由预填 query，最后回落第一个会话 Agent
 function initialScopeState() {
-  if (props.initial?.scope) {
-    if (props.initial.scope.type === "group") {
+  const sourceScope = props.initial?.scope ?? props.draft?.scope;
+  if (sourceScope) {
+    if (sourceScope.type === "group") {
       return {
         scopeType: "group" as const,
         agentId: props.agents[0]?.agentId ?? "personal-assistant",
-        groupId: props.initial.scope.groupId,
-        executorAgentId: props.initial.scope.executorAgentId,
+        groupId: sourceScope.groupId,
+        executorAgentId: sourceScope.executorAgentId,
       };
     }
     return {
       scopeType: "agent" as const,
-      agentId: props.initial.scope.agentId,
+      agentId: sourceScope.agentId,
       groupId: props.groups[0]?.id ?? "",
       executorAgentId: props.groups[0]?.defaultHolderId ?? props.groups[0]?.members[0]?.agentId ?? "",
     };
@@ -85,14 +110,18 @@ function serializeModelKey(ref: { templateId: string; connectionId?: string; mod
 }
 
 const initScope = initialScopeState();
-const initTrigger = parseTriggerToPreset(props.initial?.trigger);
+const initTrigger = parseTriggerToPreset(props.draft?.trigger ?? props.initial?.trigger);
 
 const form = reactive({
-  title: props.initial?.title ?? "",
+  title: props.draft?.title || props.initial?.title || "",
   scopeType: initScope.scopeType as "agent" | "group",
   agentId: initScope.agentId,
-  groupId: initScope.groupId,
+  groupId: props.groups[0]?.id ? initScope.groupId : initScope.groupId,
   executorAgentId: initScope.executorAgentId,
+  executionMode: (props.draft?.executionMode ??
+    props.initial?.executionMode ??
+    "agent") as "agent" | "script",
+  command: props.draft?.command ?? props.initial?.command ?? "",
   preset: initTrigger.preset as FrequencyPreset,
   time: initTrigger.time,
   weekday: initTrigger.weekday,
@@ -100,7 +129,7 @@ const form = reactive({
   intervalUnit: initTrigger.intervalUnit,
   cronExpr: initTrigger.cronExpr,
   timezone: initTrigger.timezone || localTimezone(),
-  prompt: props.initial?.prompt ?? "",
+  prompt: props.draft?.prompt || props.initial?.prompt || "",
   modelMode: (props.initial?.model?.mode ?? "inherit") as "inherit" | "fixed",
   fixedModelKey:
     props.initial?.model?.mode === "fixed"
@@ -111,6 +140,28 @@ const form = reactive({
   // 编辑已有任务时已具备 unattendedAckAt，默认视为已确认；新建必须手动勾选
   unattendedAck: props.mode === "edit" ? true : false,
 });
+
+// 已保存的任务依赖文件（编辑模式）与待移除记录（含对话 update 草稿预标移除）
+const draftRemoved = new Set(props.draft?.removeFiles ?? []);
+const existingFiles = ref<ScheduleFileDto[]>(
+  (props.initial?.files ?? []).filter((f) => !draftRemoved.has(f.path)),
+);
+const removedFilePaths = ref<string[]>([...draftRemoved]);
+// 对话提议草稿带入的会话工作区依赖文件
+const draftWorkspaceFiles = ref<PendingScheduleWorkspaceFile[]>([
+  ...(props.draft?.workspaceFiles ?? []),
+]);
+// 本机文件选择器新增的待上传依赖文件
+const pendingUploads = ref<PendingUploadItem[]>([]);
+const fileInputRef = ref<HTMLInputElement | null>(null);
+
+watch(
+  () => props.initial,
+  (next) => {
+    existingFiles.value = [...(next?.files ?? [])];
+    removedFilePaths.value = [];
+  },
+);
 
 // 异步加载完 groups 后自动补齐默认群与默认执掌者
 watch(
@@ -212,8 +263,20 @@ const intervalUnitOptions = computed<AppSelectOption[]>(() => [
   { value: "d", label: t("schedulesIntervalUnitD") },
 ]);
 
+const hasAnyFiles = computed(
+  () =>
+    existingFiles.value.length > 0 ||
+    draftWorkspaceFiles.value.length > 0 ||
+    pendingUploads.value.length > 0,
+);
+
 const canSubmit = computed(() => {
-  if (!form.title.trim() || !form.prompt.trim()) return false;
+  if (!form.title.trim()) return false;
+  if (form.executionMode === "script") {
+    if (!form.command.trim()) return false;
+  } else if (!form.prompt.trim()) {
+    return false;
+  }
   if (!form.unattendedAck) return false;
   if (form.scopeType === "agent" && !form.agentId) return false;
   if (form.scopeType === "group" && (!form.groupId || !form.executorAgentId)) return false;
@@ -221,7 +284,9 @@ const canSubmit = computed(() => {
   if (form.preset === "interval" && (!Number.isFinite(form.intervalAmount) || form.intervalAmount < 1)) {
     return false;
   }
-  if (form.modelMode === "fixed" && !form.fixedModelKey) return false;
+  if (form.executionMode !== "script" && form.modelMode === "fixed" && !form.fixedModelKey) {
+    return false;
+  }
   return true;
 });
 
@@ -232,6 +297,73 @@ watch(
   },
   { immediate: true },
 );
+
+function openFilePicker(): void {
+  if (props.busy) return;
+  fileInputRef.value?.click();
+}
+
+async function fileToBase64(file: File): Promise<string> {
+  const buffer = await file.arrayBuffer();
+  const bytes = new Uint8Array(buffer);
+  const chunks: string[] = [];
+  const step = 0x8000;
+  for (let i = 0; i < bytes.length; i += step) {
+    chunks.push(String.fromCharCode(...bytes.subarray(i, i + step)));
+  }
+  return btoa(chunks.join(""));
+}
+
+async function onFilesPicked(event: Event): Promise<void> {
+  const target = event.target as HTMLInputElement | null;
+  const list = target?.files ? Array.from(target.files) : [];
+  if (target) target.value = "";
+  if (list.length === 0) return;
+
+  for (const file of list) {
+    const cleanName = (file.name || "file").trim();
+    if (file.size > MAX_SINGLE_FILE_BYTES) {
+      showToast(`${cleanName}: > 10MB`, "error");
+      continue;
+    }
+    const nativePath =
+      typeof window !== "undefined" ? (window.agentUp?.filePathForStaging?.(file) ?? null) : null;
+    try {
+      const upload: ScheduleUploadFileInputDto = nativePath
+        ? { name: cleanName, sourcePath: nativePath }
+        : { name: cleanName, contentBase64: await fileToBase64(file) };
+      // 同名覆盖替换，保持包内路径清晰
+      pendingUploads.value = [
+        ...pendingUploads.value.filter((item) => item.name !== cleanName),
+        {
+          id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+          name: cleanName,
+          size: file.size,
+          upload,
+        },
+      ];
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "Failed to read file", "error");
+    }
+  }
+}
+
+function removeExistingFile(relPath: string): void {
+  existingFiles.value = existingFiles.value.filter((f) => f.path !== relPath);
+  if (!removedFilePaths.value.includes(relPath)) {
+    removedFilePaths.value.push(relPath);
+  }
+}
+
+function removeDraftWorkspaceFile(sourcePath: string): void {
+  draftWorkspaceFiles.value = draftWorkspaceFiles.value.filter(
+    (item) => item.sourcePath !== sourcePath,
+  );
+}
+
+function removePendingUpload(id: string): void {
+  pendingUploads.value = pendingUploads.value.filter((item) => item.id !== id);
+}
 
 function resolveModelPayload(): ScheduleModelSpecDto {
   if (form.modelMode !== "fixed") return { mode: "inherit" };
@@ -268,13 +400,34 @@ function handleSubmit(): void {
     cronExpr: form.cronExpr,
     timezone: form.timezone,
   });
+  const workspaceFiles =
+    draftWorkspaceFiles.value.length > 0
+      ? draftWorkspaceFiles.value.map((f) => ({
+          sourcePath: f.sourcePath,
+          targetPath: f.targetPath,
+        }))
+      : undefined;
+  const uploadFiles =
+    pendingUploads.value.length > 0
+      ? pendingUploads.value.map((item) => item.upload)
+      : undefined;
+  const removeFiles =
+    removedFilePaths.value.length > 0 ? [...removedFilePaths.value] : undefined;
+
   emit("submit", {
     title: form.title.trim(),
     scope,
+    executionMode: form.executionMode,
+    ...(form.executionMode === "script" || form.command.trim()
+      ? { command: form.command.trim() }
+      : {}),
     prompt: form.prompt.trim(),
     trigger,
     model: resolveModelPayload(),
     unattendedAck: form.unattendedAck,
+    ...(workspaceFiles ? { workspaceFiles } : {}),
+    ...(uploadFiles ? { uploadFiles } : {}),
+    ...(removeFiles ? { removeFiles } : {}),
   });
 }
 </script>
@@ -499,8 +652,86 @@ function handleSubmit(): void {
       </div>
     </div>
 
-    <!-- 任务指令 Prompt（必填） -->
-    <div class="flex flex-col gap-1.5">
+    <!-- 执行方式切换（AI 智能体执行 vs 纯脚本直跑，严格灰阶 bg-muted 激活） -->
+    <div class="flex flex-col gap-2.5 rounded-xl border border-rule bg-paper p-4">
+      <span class="text-sm font-medium text-foreground">{{ t("schedulesFieldMode") }}</span>
+      <div class="grid gap-2 sm:grid-cols-2">
+        <button
+          type="button"
+          data-testid="schedule-mode-agent"
+          :disabled="busy"
+          class="flex flex-col items-start gap-1 rounded-lg border px-3 py-2.5 text-left transition outline-none focus-visible:ring-2 focus-visible:ring-accent/40 disabled:opacity-50"
+          :class="
+            form.executionMode === 'agent'
+              ? 'border-foreground/25 bg-muted text-foreground'
+              : 'border-rule bg-background text-muted-foreground hover:text-foreground'
+          "
+          @click="form.executionMode = 'agent'"
+        >
+          <span class="text-xs font-semibold text-foreground">{{ t("schedulesModeAgent") }}</span>
+          <span class="text-[11px] leading-snug text-muted-foreground">
+            {{ t("schedulesModeAgentDesc") }}
+          </span>
+        </button>
+        <button
+          type="button"
+          data-testid="schedule-mode-script"
+          :disabled="busy"
+          class="flex flex-col items-start gap-1 rounded-lg border px-3 py-2.5 text-left transition outline-none focus-visible:ring-2 focus-visible:ring-accent/40 disabled:opacity-50"
+          :class="
+            form.executionMode === 'script'
+              ? 'border-foreground/25 bg-muted text-foreground'
+              : 'border-rule bg-background text-muted-foreground hover:text-foreground'
+          "
+          @click="form.executionMode = 'script'"
+        >
+          <span class="text-xs font-semibold text-foreground">{{ t("schedulesModeScript") }}</span>
+          <span class="text-[11px] leading-snug text-muted-foreground">
+            {{ t("schedulesModeScriptDesc") }}
+          </span>
+        </button>
+      </div>
+    </div>
+
+    <!-- 纯脚本直跑模式：执行命令（必填）+ 可选备注 -->
+    <template v-if="form.executionMode === 'script'">
+      <div class="flex flex-col gap-1.5">
+        <label for="schedule-command-input" class="text-sm font-medium text-foreground">
+          {{ t("schedulesFieldCommand") }}
+          <span class="text-destructive" aria-hidden="true">*</span>
+        </label>
+        <input
+          id="schedule-command-input"
+          v-model="form.command"
+          data-testid="schedule-command-input"
+          type="text"
+          required
+          :disabled="busy"
+          :placeholder="t('schedulesFieldCommandPlaceholder')"
+          class="box-border min-h-10 w-full rounded-xl border border-rule bg-paper px-3 font-mono text-sm text-foreground outline-none transition focus:border-foreground/30 focus:ring-2 focus:ring-accent/15 disabled:opacity-50"
+        />
+        <p class="m-0 text-xs leading-relaxed text-muted-foreground">
+          {{ t("schedulesFieldCommandHint") }}
+        </p>
+      </div>
+
+      <div class="flex flex-col gap-1.5">
+        <label for="schedule-script-note-input" class="text-sm font-medium text-foreground">
+          {{ t("schedulesFieldScriptNote") }}
+        </label>
+        <textarea
+          id="schedule-script-note-input"
+          v-model="form.prompt"
+          rows="2"
+          :disabled="busy"
+          :placeholder="t('schedulesFieldScriptNotePlaceholder')"
+          class="rounded-xl border border-rule bg-paper p-3 text-sm leading-relaxed text-foreground outline-none transition focus:border-foreground/30 focus:ring-2 focus:ring-accent/15 disabled:opacity-50"
+        />
+      </div>
+    </template>
+
+    <!-- AI 智能体模式：任务指令 Prompt（必填） -->
+    <div v-else class="flex flex-col gap-1.5">
       <label for="schedule-prompt-input" class="text-sm font-medium text-foreground">
         {{ t("schedulesFieldPrompt") }}
         <span class="text-destructive" aria-hidden="true">*</span>
@@ -516,8 +747,139 @@ function handleSubmit(): void {
       />
     </div>
 
-    <!-- 模型继承或固定选择 -->
-    <div class="flex flex-col gap-2.5 rounded-xl border border-rule bg-paper p-4">
+    <!-- 任务依赖文件（可选：代码脚本 / Markdown 说明，自动拷入运行期 ATTACHMENTS/） -->
+    <div
+      data-testid="schedule-files-section"
+      class="flex flex-col gap-2.5 rounded-xl border border-rule bg-paper p-4"
+    >
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <span class="text-sm font-medium text-foreground">
+          {{ t("schedulesFieldFiles") }}
+        </span>
+        <button
+          type="button"
+          data-testid="schedule-add-file-button"
+          class="inline-flex min-h-8 items-center gap-1.5 rounded-lg border border-rule bg-background px-2.5 text-xs font-medium text-foreground outline-none transition hover:bg-muted focus-visible:ring-2 focus-visible:ring-accent/40 disabled:opacity-50"
+          :disabled="busy"
+          @click="openFilePicker"
+        >
+          <PlusIcon class="size-3.5" aria-hidden="true" />
+          <span>{{ t("schedulesFilesAdd") }}</span>
+        </button>
+        <input
+          ref="fileInputRef"
+          type="file"
+          multiple
+          data-testid="schedule-file-input"
+          class="sr-only"
+          @change="onFilesPicked"
+        />
+      </div>
+
+      <p class="m-0 text-xs leading-relaxed text-muted-foreground">
+        {{ t("schedulesFieldFilesHint") }}
+      </p>
+
+      <div
+        v-if="!hasAnyFiles"
+        class="rounded-lg border border-dashed border-rule bg-background/60 px-3 py-2.5 text-xs text-muted-foreground"
+      >
+        {{ t("schedulesFilesEmpty") }}
+      </div>
+
+      <div v-else class="flex flex-col gap-1.5">
+        <!-- 已归档在任务目录中的依赖文件 -->
+        <div
+          v-for="item in existingFiles"
+          :key="`existing-${item.path}`"
+          :data-testid="`schedule-existing-file-${item.path}`"
+          class="flex items-center justify-between gap-2 rounded-lg border border-rule bg-background px-3 py-2"
+        >
+          <div class="flex min-w-0 items-center gap-2">
+            <FileCode2Icon class="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+            <span class="truncate font-mono text-xs font-medium text-foreground">
+              ATTACHMENTS/{{ item.path }}
+            </span>
+            <span class="shrink-0 text-[11px] text-muted-foreground">
+              {{ formatFileSize(item.size) }}
+            </span>
+          </div>
+          <button
+            type="button"
+            class="grid size-7 shrink-0 place-items-center rounded-md text-muted-foreground transition hover:bg-muted hover:text-foreground"
+            :aria-label="t('schedulesFilesRemove')"
+            :disabled="busy"
+            @click="removeExistingFile(item.path)"
+          >
+            <XIcon class="size-3.5" aria-hidden="true" />
+          </button>
+        </div>
+
+        <!-- 从对话工作区预填的依赖文件（保存时拷入任务目录） -->
+        <div
+          v-for="wf in draftWorkspaceFiles"
+          :key="`ws-${wf.sourcePath}`"
+          :data-testid="`schedule-workspace-file-${wf.targetPath}`"
+          class="flex items-center justify-between gap-2 rounded-lg border border-rule bg-background px-3 py-2"
+        >
+          <div class="flex min-w-0 items-center gap-2">
+            <FileCode2Icon class="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+            <span class="truncate font-mono text-xs font-medium text-foreground">
+              ATTACHMENTS/{{ wf.targetPath }}
+            </span>
+            <span class="shrink-0 rounded bg-muted px-1.5 py-0.5 text-[11px] text-muted-foreground">
+              {{ t("schedulesFilesWorkspaceTag") }} ({{ wf.sourcePath }})
+            </span>
+          </div>
+          <button
+            type="button"
+            class="grid size-7 shrink-0 place-items-center rounded-md text-muted-foreground transition hover:bg-muted hover:text-foreground"
+            :aria-label="t('schedulesFilesRemove')"
+            :disabled="busy"
+            @click="removeDraftWorkspaceFile(wf.sourcePath)"
+          >
+            <XIcon class="size-3.5" aria-hidden="true" />
+          </button>
+        </div>
+
+        <!-- 新选择的本地待上传文件 -->
+        <div
+          v-for="up in pendingUploads"
+          :key="up.id"
+          :data-testid="`schedule-pending-file-${up.name}`"
+          class="flex items-center justify-between gap-2 rounded-lg border border-rule bg-background px-3 py-2"
+        >
+          <div class="flex min-w-0 items-center gap-2">
+            <FileCode2Icon class="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+            <span class="truncate font-mono text-xs font-medium text-foreground">
+              ATTACHMENTS/{{ up.name }}
+            </span>
+            <span class="shrink-0 text-[11px] text-muted-foreground">
+              {{ formatFileSize(up.size) }}
+            </span>
+            <span class="shrink-0 rounded bg-muted px-1.5 py-0.5 text-[11px] text-muted-foreground">
+              {{ t("schedulesFilesPendingTag") }}
+            </span>
+          </div>
+          <button
+            type="button"
+            class="grid size-7 shrink-0 place-items-center rounded-md text-muted-foreground transition hover:bg-muted hover:text-foreground"
+            :aria-label="t('schedulesFilesRemove')"
+            :disabled="busy"
+            @click="removePendingUpload(up.id)"
+          >
+            <XIcon class="size-3.5" aria-hidden="true" />
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <!-- 模型继承或固定选择（仅 AI 智能体模式需要，纯脚本直跑不消耗任何模型） -->
+    <div
+      v-if="form.executionMode !== 'script'"
+      data-testid="schedule-model-section"
+      class="flex flex-col gap-2.5 rounded-xl border border-rule bg-paper p-4"
+    >
       <span class="text-sm font-medium text-foreground">{{ t("schedulesFieldModel") }}</span>
       <label class="flex cursor-pointer items-center gap-2 text-sm text-foreground">
         <input

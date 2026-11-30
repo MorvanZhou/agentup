@@ -21,6 +21,11 @@ import {
   type AgentUpPreviewData,
 } from "../tools/present-preview.js";
 import {
+  AGENTUP_SCHEDULE_PROPOSAL_CUSTOM_TYPE,
+  parseScheduleProposalEntryData,
+  type AgentUpScheduleProposalData,
+} from "../tools/propose-schedule.js";
+import {
   AGENTUP_REPLY_MODEL_CUSTOM_TYPE,
   parseReplyModelEntryData,
   type AgentUpReplyModel,
@@ -98,6 +103,7 @@ export class PiUIMessageProjector {
         ...this.artifactsFromEntry(event.entry),
         ...this.deliverablesFromEntry(event.entry),
         ...this.previewFromEntry(event.entry),
+        ...this.scheduleProposalFromEntry(event.entry),
         ...this.replyModelFromEntry(event.entry),
       ];
     }
@@ -300,6 +306,20 @@ export class PiUIMessageProjector {
     const parsed = parsePreviewEntryData(entry.data);
     if (!parsed || !this.started) return [];
     return this.emitPreview(parsed);
+  }
+
+  private scheduleProposalFromEntry(entry: SessionEntry): UIMessageChunk[] {
+    if (entry.type !== "custom" || entry.customType !== AGENTUP_SCHEDULE_PROPOSAL_CUSTOM_TYPE) {
+      return [];
+    }
+    const parsed = parseScheduleProposalEntryData(entry.data);
+    if (!parsed || !this.started) return [];
+    return [
+      {
+        type: "message-metadata",
+        messageMetadata: { custom: { agentUpScheduleProposal: parsed } },
+      },
+    ];
   }
 
   private replyModelFromEntry(entry: SessionEntry): UIMessageChunk[] {

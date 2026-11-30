@@ -105,6 +105,7 @@ export async function mockAgentUp(
       localStorage.setItem("agentup.locale", "zh");
       const existing = window.agentUp;
       window.agentUp = {
+        ...existing,
         platform: "darwin",
         readSession: async () => {
           const raw = localStorage.getItem("agentup.session");

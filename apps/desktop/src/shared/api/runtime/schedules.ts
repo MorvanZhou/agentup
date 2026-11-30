@@ -23,7 +23,28 @@ export type ScheduleModelSpecDto =
   | { mode: "inherit" }
   | { mode: "fixed"; ref: ProviderModelRef };
 
+export type ScheduleExecutionModeDto = "agent" | "script";
+
 export type ScheduleRunStatusDto = "running" | "completed" | "failed" | "skipped_busy";
+
+export type ScheduleFileDto = {
+  path: string;
+  fullPath: string;
+  size: number;
+};
+
+export type ScheduleUploadFileInputDto = {
+  name: string;
+  contentBase64?: string;
+  sourcePath?: string;
+};
+
+export type ScheduleWorkspaceFileSpecDto =
+  | string
+  | {
+      sourcePath: string;
+      targetPath?: string;
+    };
 
 export type ScheduleDto = {
   id: string;
@@ -33,11 +54,19 @@ export type ScheduleDto = {
   running: boolean;
   /** 历史运行次数（含进行中与已结束）。 */
   runCount: number;
+  /** 任务配置依赖文件（存放在 schedules/<id>/files/）。 */
+  files: ScheduleFileDto[];
   scope: ScheduleScopeDto;
+  /** 执行方式：`"agent"`（默认）或 `"script"`（纯脚本直跑，免模型）。 */
+  executionMode?: ScheduleExecutionModeDto;
+  /** 纯脚本直跑模式下执行的 Shell 命令。 */
+  command?: string;
   prompt: string;
   trigger: ScheduleTriggerDto;
   model: ScheduleModelSpecDto;
   unattendedAckAt: string;
+  /** 已落地的对话提议键（用于跨切页/重启恢复卡片已创建、已更新态）。 */
+  appliedProposalKeys?: string[];
   nextRunAt: string | null;
   lastRunAt: string | null;
   lastRunStatus: ScheduleRunStatusDto | null;
@@ -79,19 +108,29 @@ export type ScheduleCreateInput = {
   title: string;
   enabled?: boolean;
   scope: ScheduleScopeDto;
+  executionMode?: ScheduleExecutionModeDto;
+  command?: string;
   prompt: string;
   trigger: ScheduleTriggerDto;
   model?: ScheduleModelSpecDto;
   unattendedAck: boolean;
+  proposalKey?: string;
+  workspaceFiles?: ScheduleWorkspaceFileSpecDto[];
+  uploadFiles?: ScheduleUploadFileInputDto[];
 };
 
 export type ScheduleUpdateInput = {
   title?: string;
   enabled?: boolean;
   scope?: ScheduleScopeDto;
+  executionMode?: ScheduleExecutionModeDto;
+  command?: string;
   prompt?: string;
   trigger?: ScheduleTriggerDto;
   model?: ScheduleModelSpecDto;
+  proposalKey?: string;
+  workspaceFiles?: ScheduleWorkspaceFileSpecDto[];
+  removeFiles?: string[];
 };
 
 function parseScope(raw: unknown): ScheduleScopeDto {
@@ -155,6 +194,22 @@ function parseStatus(raw: unknown): ScheduleRunStatusDto | null {
   return null;
 }
 
+function parseFileEntries(raw: unknown): ScheduleFileDto[] {
+  if (!Array.isArray(raw)) return [];
+  return raw.flatMap((item) => {
+    if (!item || typeof item !== "object") return [];
+    const rec = item as Record<string, unknown>;
+    if (typeof rec.path !== "string") return [];
+    return [
+      {
+        path: rec.path,
+        fullPath: typeof rec.fullPath === "string" ? rec.fullPath : rec.path,
+        size: typeof rec.size === "number" && Number.isFinite(rec.size) ? rec.size : 0,
+      },
+    ];
+  });
+}
+
 export function parseSchedule(raw: unknown): ScheduleDto {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
     throw new DesktopApiError("无效的定时任务数据");
@@ -168,11 +223,17 @@ export function parseSchedule(raw: unknown): ScheduleDto {
     enabled: obj.enabled !== false,
     running: obj.running === true,
     runCount: Number.isFinite(runCountRaw) && runCountRaw > 0 ? Math.floor(runCountRaw) : 0,
+    files: parseFileEntries(obj.files),
     scope: parseScope(obj.scope),
+    executionMode: obj.executionMode === "script" ? "script" : "agent",
+    command: typeof obj.command === "string" ? obj.command : "",
     prompt: typeof obj.prompt === "string" ? obj.prompt : "",
     trigger: parseTrigger(obj.trigger),
     model: parseModelSpec(obj.model),
     unattendedAckAt: typeof obj.unattendedAckAt === "string" ? obj.unattendedAckAt : "",
+    appliedProposalKeys: Array.isArray(obj.appliedProposalKeys)
+      ? obj.appliedProposalKeys.filter((x): x is string => typeof x === "string" && Boolean(x.trim()))
+      : [],
     nextRunAt: typeof obj.nextRunAt === "string" ? obj.nextRunAt : null,
     lastRunAt: typeof obj.lastRunAt === "string" ? obj.lastRunAt : null,
     lastRunStatus: parseStatus(obj.lastRunStatus),
@@ -403,4 +464,47 @@ export async function runScheduleNow(
     "POST",
   );
   return parseScheduleRun(payload.run);
+}
+
+export async function addScheduleFiles(
+  http: RuntimeHttp,
+  token: string,
+  userId: string,
+  scheduleId: string,
+  input: {
+    workspaceFiles?: ScheduleWorkspaceFileSpecDto[];
+    uploadFiles?: ScheduleUploadFileInputDto[];
+  },
+  locale?: UiLocale,
+): Promise<ScheduleFileDto[]> {
+  const payload = await http.request(
+    withLang(`/schedules/${encodeURIComponent(scheduleId)}/files`, locale),
+    token,
+    {
+      user_id: userId,
+      ...input,
+    },
+    "POST",
+  );
+  return parseFileEntries(payload.files);
+}
+
+export async function deleteScheduleFile(
+  http: RuntimeHttp,
+  token: string,
+  userId: string,
+  scheduleId: string,
+  relPath: string,
+  locale?: UiLocale,
+): Promise<ScheduleFileDto[]> {
+  const params = new URLSearchParams({
+    user_id: userId,
+    path: relPath,
+  });
+  const url = withLang(
+    `/schedules/${encodeURIComponent(scheduleId)}/files?${params.toString()}`,
+    locale,
+  );
+  const payload = await http.request(url, token, undefined, "DELETE");
+  return parseFileEntries(payload.files);
 }

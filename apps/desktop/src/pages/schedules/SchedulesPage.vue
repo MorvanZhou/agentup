@@ -3,6 +3,7 @@ import {
   ClockIcon,
   EllipsisIcon,
   InfoIcon,
+  LoaderCircleIcon,
   PencilIcon,
   PlayIcon,
   PlusIcon,
@@ -13,6 +14,7 @@ import { computed, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
 
 import { useDesktop } from "../../app/desktop";
+import { unreadLabel } from "../conversation/model/sidebar/conversation-row";
 import { DesktopApi } from "../../shared/api/runtime";
 import type { GroupRoom } from "../../shared/api/runtime/groups";
 import type { ScheduleDto } from "../../shared/api/runtime/schedules";
@@ -27,6 +29,7 @@ import PageChromeHeader from "../../shared/components/PageChromeHeader.vue";
 import UiSkeleton from "../../shared/components/UiSkeleton.vue";
 import { showToast } from "../../shared/model/ui/toast";
 import { t, tf, uiLocale } from "../../shared/model/ui/ui-locale";
+import { readScheduleUnread } from "./model/schedule-unread";
 import {
   formatScheduleModelLabel,
   formatScheduleStatusLabel,
@@ -45,6 +48,7 @@ const {
   pulseGroups,
   runningScheduleIds,
   schedulePulseTick,
+  unread,
 } = desktop;
 
 const items = ref<ScheduleDto[]>([]);
@@ -130,6 +134,8 @@ async function loadSchedules(silent = false): Promise<void> {
     if (ticket !== fetchTicket) return;
     items.value = schedList;
     localGroups.value = grpList;
+    // 全量列表对账：回收已删除任务残留的孤儿未读红点
+    void desktop.pruneScheduleUnread?.(schedList.map((s) => s.id));
   } catch (err) {
     if (ticket !== fetchTicket) return;
     loadError.value = err instanceof Error ? err.message : "Failed to load";
@@ -217,6 +223,11 @@ function onRowMenu(item: ScheduleDto, id: string): void {
   }
 }
 
+function itemUnreadBadge(item: ScheduleDto): string {
+  if (isItemRunning(item)) return "";
+  return unreadLabel(readScheduleUnread(unread?.value, item.id));
+}
+
 // 列表行菜单「测试」：触发一次后进详情看结果
 async function handleTest(item: ScheduleDto): Promise<void> {
   const cur = session.value;
@@ -227,6 +238,7 @@ async function handleTest(item: ScheduleDto): Promise<void> {
   try {
     await api.runScheduleNow(cur.token, cur.userId, item.id, uiLocale.value);
     showToast(t("schedulesRunTriggered"), "success");
+    void desktop.pullPulse?.();
     openDetail(item.id);
   } catch (err) {
     showToast(err instanceof Error ? err.message : "执行失败", "error");
@@ -244,6 +256,7 @@ async function confirmDelete(): Promise<void> {
   deleting.value = true;
   try {
     await api.deleteSchedule(cur.token, cur.userId, target.id, uiLocale.value);
+    void desktop.clearScheduleUnread?.(target.id);
     items.value = items.value.filter((x) => x.id !== target.id);
     pendingDelete.value = null;
     showToast(t("schedulesDeletedToast"), "success");
@@ -384,8 +397,8 @@ function statusBadgeClass(item: ScheduleDto): string {
             @click="openDetail(item.id)"
           >
             <div class="flex min-w-0 flex-1 items-start gap-3">
-              <!-- 归属头像（单聊 Agent 或群拼图） -->
-              <div class="mt-0.5 shrink-0">
+              <!-- 归属头像（单聊 Agent 或群拼图）+ 运行动画 / 完成未读红点 -->
+              <div class="relative mt-0.5 shrink-0">
                 <template
                   v-if="resolveScheduleTargetDisplay(item, conversations, allGroups).kind === 'group'"
                 >
@@ -401,6 +414,21 @@ function statusBadgeClass(item: ScheduleDto): string {
                     :avatar-url="resolveScheduleTargetDisplay(item, conversations, allGroups).avatarUrl"
                   />
                 </template>
+                <span
+                  v-if="isItemRunning(item)"
+                  class="pointer-events-none absolute -top-1 -right-1 grid size-4.5 place-items-center rounded-full bg-paper text-accent shadow-sm ring-1 ring-rule"
+                  aria-hidden="true"
+                >
+                  <LoaderCircleIcon class="size-3 animate-spin motion-reduce:animate-none" />
+                </span>
+                <span
+                  v-else-if="itemUnreadBadge(item)"
+                  :data-testid="`schedule-row-unread-${item.id}`"
+                  class="pointer-events-none absolute -top-1.5 -right-1.5 grid min-h-4.5 min-w-4.5 place-items-center rounded-full bg-destructive px-1 text-[11px] leading-none font-semibold text-white"
+                  aria-hidden="true"
+                >
+                  {{ itemUnreadBadge(item) }}
+                </span>
               </div>
 
               <div class="flex min-w-0 flex-1 flex-col gap-1">
@@ -432,15 +460,21 @@ function statusBadgeClass(item: ScheduleDto): string {
                   </span>
                 </div>
 
-                <!-- 执行次数 + 模型摘要 -->
+                <!-- 执行次数 + 模型摘要 + 依赖文件数 -->
                 <div class="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
                   <span data-testid="schedule-row-run-count">
                     {{ tf("schedulesRunCount", { count: item.runCount ?? 0 }) }}
                   </span>
                   <span>·</span>
                   <span data-testid="schedule-row-model" class="truncate">
-                    {{ formatScheduleModelLabel(item.model) }}
+                    {{ formatScheduleModelLabel(item.model, item.executionMode) }}
                   </span>
+                  <template v-if="(item.files?.length ?? 0) > 0">
+                    <span>·</span>
+                    <span data-testid="schedule-row-files-count">
+                      {{ tf("schedulesFilesCountChip", { count: item.files.length }) }}
+                    </span>
+                  </template>
                 </div>
               </div>
             </div>

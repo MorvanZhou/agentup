@@ -69,6 +69,11 @@ import {
   readChatFontMirror,
   writeChatFontMirror,
 } from "./theme/chat-font";
+import {
+  pruneOrphanScheduleUnread,
+  scheduleUnreadKey,
+  totalScheduleUnread,
+} from "../pages/schedules/model/schedule-unread";
 import { applyTheme, clearThemeMirror, readThemeMirror, writeThemeMirror } from "./theme/theme";
 
 const emptyAttention = (): AttentionSnapshot => ({
@@ -200,6 +205,8 @@ export function useDesktopApp(api = new DesktopApi()) {
       ) + groupAttentionBlockedCount(groupAttentionFromSnapshot(attention.value));
     return visit;
   });
+  /** 定时任务未读完成数之和，供主导航「定时任务」红点角标使用。 */
+  const scheduleAttentionCount = computed(() => totalScheduleUnread(unread.value));
 
   onMounted(() => {
     if (session.value) void refresh();
@@ -222,17 +229,11 @@ export function useDesktopApp(api = new DesktopApi()) {
     }
   });
 
-  watch(
-    blockedCount,
-    (value) => {
-      syncAppBadge(value);
-    },
-    { immediate: true },
-  );
-
+  // Dock / 任务栏角标与菜单栏未读数字保持一致：汇总待审批 + 全部未读（会话 + 定时任务）
   watch(
     () => menuBarAttentionCount(blockedCount.value, totalUnread(unread.value)),
     (value) => {
+      syncAppBadge(value);
       syncMenuBarUnread(value);
     },
     { immediate: true },
@@ -279,8 +280,18 @@ export function useDesktopApp(api = new DesktopApi()) {
       schedulePulse();
     }
   }
+  function onWindowFocus(): void {
+    // 窗口重新聚焦且正停留在某个定时任务详情页时，自动消掉该任务未读红点
+    const viewing = bannerSurface.value;
+    if (viewing?.kind === "schedule" && viewing.id) {
+      void clearScheduleUnread(viewing.id);
+    }
+  }
   if (typeof document !== "undefined") {
     document.addEventListener("visibilitychange", onVisibilityChange);
+  }
+  if (typeof window !== "undefined") {
+    window.addEventListener("focus", onWindowFocus);
   }
 
   onScopeDispose(() => {
@@ -288,6 +299,9 @@ export function useDesktopApp(api = new DesktopApi()) {
     unsubscribeBanner?.();
     if (typeof document !== "undefined") {
       document.removeEventListener("visibilitychange", onVisibilityChange);
+    }
+    if (typeof window !== "undefined") {
+      window.removeEventListener("focus", onWindowFocus);
     }
   });
 
@@ -763,6 +777,21 @@ export function useDesktopApp(api = new DesktopApi()) {
     await persistState(next, previews.value, lastActiveAt.value);
   }
 
+  /** 进入定时任务详情或删除任务时清除该任务的完成未读红点。 */
+  async function clearScheduleUnread(scheduleId: string): Promise<void> {
+    const key = scheduleUnreadKey(scheduleId);
+    if (!key) return;
+    await clearUnread(key);
+  }
+
+  /** 根据最新全量任务 ID 列表回收孤儿 `schedule-*` 未读键。 */
+  async function pruneScheduleUnread(validScheduleIds: Iterable<string>): Promise<void> {
+    if (!session.value) return;
+    const pruned = pruneOrphanScheduleUnread(unread.value, validScheduleIds);
+    if (!pruned) return;
+    await persistState(pruned, previews.value, lastActiveAt.value);
+  }
+
   async function pullPulse(): Promise<void> {
     if (!session.value) {
       attention.value = emptyAttention();
@@ -794,13 +823,30 @@ export function useDesktopApp(api = new DesktopApi()) {
       // 过期脉冲（换了账号）不弹，避免把上一身份的待处理事项通知出来。
       if (epoch === hitlEpoch) {
         publishHitlBanners(snap.attention);
+        let nextUnread: Record<string, number> | null = null;
         for (const notice of snap.recentFinishedSchedules) {
-          const copy = scheduleBannerCopy(notice);
-          announceBanner({
-            ...copy,
-            target: { kind: "schedule", id: notice.scheduleId },
-            actionLabel: t("osBannerOpenSchedule"),
-          });
+          const target: BannerSurface = { kind: "schedule", id: notice.scheduleId };
+          const viewingCurrent = suppressBecauseViewing(
+            windowFocused(),
+            bannerSurface.value,
+            target,
+          );
+          if (!viewingCurrent) {
+            const copy = scheduleBannerCopy(notice);
+            announceBanner({
+              ...copy,
+              target,
+              actionLabel: t("osBannerOpenSchedule"),
+            });
+            const uKey = scheduleUnreadKey(notice.scheduleId);
+            if (uKey) {
+              if (!nextUnread) nextUnread = { ...unread.value };
+              nextUnread[uKey] = (nextUnread[uKey] ?? 0) + 1;
+            }
+          }
+        }
+        if (nextUnread) {
+          await persistState(nextUnread, previews.value, lastActiveAt.value);
         }
       }
       pulseActive = desktopPulseIsActive({
@@ -1047,6 +1093,7 @@ export function useDesktopApp(api = new DesktopApi()) {
     blockedAgentIds,
     blockedCount,
     conversationAttentionCount,
+    scheduleAttentionCount,
     themeMode,
     chatFontSize,
     setChatFontSize,
@@ -1077,6 +1124,8 @@ export function useDesktopApp(api = new DesktopApi()) {
     pendingNotice,
     bumpUnread,
     clearUnread,
+    clearScheduleUnread,
+    pruneScheduleUnread,
     setRemark,
     setSkipEditResendConfirm,
     updateNickname,

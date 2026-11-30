@@ -1,3 +1,5 @@
+import { spawn } from "node:child_process";
+import fs from "node:fs";
 import path from "node:path";
 
 import type { AgentSessionEvent, SessionManager } from "@earendil-works/pi-coding-agent";
@@ -16,17 +18,23 @@ import {
   personalAssistantVisit,
 } from "../../local/assistant/personal-assistant.js";
 import { Runtime, type Visit } from "../../package/sync.js";
-import { detectHostEnvironment } from "../environment.js";
+import { detectHostEnvironment, spawnArgsForCommand } from "../environment.js";
 import { openProfiledSession } from "../core/session-factory.js";
 import type { GroupStore } from "../group/store.js";
 import { ApprovalBroker } from "../hitl/approval/index.js";
+import { killProcessTree } from "../hitl/shell-hang/process-kill.js";
 import { compactTurnOptions, maybeCompactApiSession } from "../model/agent-sdk.js";
 import { peekVisitModelRef } from "../model/session-model.js";
 import { resolveEmptyAssistantError } from "../output-length.js";
 import { AskUserBroker } from "../tools/index.js";
 import { runExternalSessionTurn } from "../turn/external-turn.js";
 import type { PromptSession } from "../turn/types.js";
-import { ScheduleError, type ScheduleRecord } from "./types.js";
+import { shouldWindowsHideChild } from "../windows-hide.js";
+import {
+  ScheduleError,
+  type ScheduleFileEntry,
+  type ScheduleRecord,
+} from "./types.js";
 import {
   createUnattendedApprovalExtension,
   createUnattendedShellExtension,
@@ -40,6 +48,7 @@ export type ScheduleRunExecutionInput = {
   runId: string;
   workspaceDir: string;
   sessionDir: string;
+  bundledFiles?: ScheduleFileEntry[];
   signal?: AbortSignal;
   locale?: UiLocale;
 };
@@ -146,19 +155,31 @@ export function resolveScheduleModel(
   return { ref: resolvedRef, config };
 }
 
-export function formatScheduledPrompt(taskTitle: string, prompt: string, runWorkspaceRoot: string): string {
+export function formatScheduledPrompt(
+  taskTitle: string,
+  prompt: string,
+  runWorkspaceRoot: string,
+  bundledFiles?: readonly ScheduleFileEntry[],
+): string {
   const ws = runWorkspaceRoot.replace(/\\/g, "/");
-  return [
+  const lines = [
     `# Scheduled Task: ${taskTitle}`,
     "",
     `Unattended isolated workspace: ${ws}`,
     "- Put intermediate scratch files in `WORK/` and final deliverable files in `ARTIFACT/`.",
     "- Do NOT attempt to ask the user questions or modify directories outside this run workspace.",
     "- Conclude with a concise, structured summary of what was accomplished and any files saved under `ARTIFACT/`.",
-    "",
-    "## Instructions",
-    prompt.trim(),
-  ].join("\n");
+  ];
+  if (bundledFiles && bundledFiles.length > 0) {
+    lines.push(
+      "",
+      "## Bundled Task Files (staged in `ATTACHMENTS/`)",
+      "The following task dependency files are available in `ATTACHMENTS/` for this run (treat as read-only inputs; copy into `WORK/` if you need to edit them):",
+      ...bundledFiles.map((f) => `- \`ATTACHMENTS/${f.path}\` (${f.size} bytes)`),
+    );
+  }
+  lines.push("", "## Instructions", prompt.trim());
+  return lines.join("\n");
 }
 
 /**
@@ -229,6 +250,7 @@ export async function executeScheduledRun(
       input.schedule.title,
       input.schedule.prompt,
       input.workspaceDir,
+      input.bundledFiles,
     );
     const isExternal = Boolean((session as PromptSession).externalQuery);
     const compact = isExternal
@@ -309,4 +331,187 @@ function collectBranchText(manager: SessionManager): string {
     }
   }
   return chunks.join("\n\n").trim();
+}
+
+export const DEFAULT_SCRIPT_MAX_DURATION_MS = 10 * 60_000;
+export const DEFAULT_SCRIPT_MAX_OUTPUT_BYTES = 128 * 1024;
+
+export type ScheduleScriptExecutionInput = {
+  schedule: ScheduleRecord;
+  runId: string;
+  workspaceDir: string;
+  bundledFiles?: ScheduleFileEntry[];
+  signal?: AbortSignal;
+  locale?: UiLocale;
+  maxDurationMs?: number;
+  maxOutputBytes?: number;
+};
+
+/**
+ * 纯脚本直跑模式（`executionMode === "script"`）：
+ * - 零 LLM 调用、无需配置任何模型供应商
+ * - 在本次 run 独立隔离目录 `runs/<runId>/workspace`（含 `WORK/`、`ARTIFACT/`、`ATTACHMENTS/`）下直接执行 `schedule.command`
+ * - stdout 直接作为本次 run 的 `summary`，`ARTIFACT/` 产物同样自动收集归档，非 0 退出码或超时计入 `error`
+ */
+export async function executeScheduledScriptRun(
+  input: ScheduleScriptExecutionInput,
+): Promise<ScheduleRunExecutionResult> {
+  const locale = input.locale ?? "zh";
+  const command = (input.schedule.command ?? "").trim();
+  if (!command) {
+    return {
+      summary: "",
+      error: t("schedule.commandRequired", locale),
+      modelRef: null,
+    };
+  }
+  if (input.signal?.aborted) {
+    return {
+      summary: "",
+      error: t("chat.turnCancelled", locale),
+      modelRef: null,
+    };
+  }
+
+  for (const sub of ["WORK", "ARTIFACT", "ATTACHMENTS"]) {
+    fs.mkdirSync(path.join(input.workspaceDir, sub), { recursive: true });
+  }
+
+  const maxDurationMs = input.maxDurationMs ?? DEFAULT_SCRIPT_MAX_DURATION_MS;
+  const maxOutputBytes = input.maxOutputBytes ?? DEFAULT_SCRIPT_MAX_OUTPUT_BYTES;
+  const spawnSpec = spawnArgsForCommand(command);
+
+  const stdoutChunks: Buffer[] = [];
+  const stderrChunks: Buffer[] = [];
+  let stdoutBytes = 0;
+  let stderrBytes = 0;
+  let stdoutTruncated = false;
+  let stderrTruncated = false;
+
+  const appendCapped = (
+    chunk: Buffer,
+    target: Buffer[],
+    currentBytes: number,
+  ): { bytes: number; truncated: boolean } => {
+    if (currentBytes >= maxOutputBytes) {
+      return { bytes: currentBytes, truncated: true };
+    }
+    const remaining = maxOutputBytes - currentBytes;
+    if (chunk.length <= remaining) {
+      target.push(chunk);
+      return { bytes: currentBytes + chunk.length, truncated: false };
+    }
+    target.push(chunk.subarray(0, remaining));
+    return { bytes: maxOutputBytes, truncated: true };
+  };
+
+  return new Promise<ScheduleRunExecutionResult>((resolve) => {
+    let settled = false;
+    let timedOut = false;
+    let aborted = false;
+
+    const child = spawn(spawnSpec.file, spawnSpec.args, {
+      cwd: input.workspaceDir,
+      detached: process.platform !== "win32",
+      env: {
+        ...process.env,
+        AGENTUP_SCHEDULE_ID: input.schedule.id,
+        AGENTUP_RUN_ID: input.runId,
+        AGENTUP_WORKSPACE: input.workspaceDir,
+      },
+      stdio: [spawnSpec.stdinCommand != null ? "pipe" : "ignore", "pipe", "pipe"],
+      windowsHide: shouldWindowsHideChild(),
+    });
+
+    if (spawnSpec.stdinCommand != null) {
+      child.stdin?.on("error", () => {});
+      child.stdin?.end(spawnSpec.stdinCommand);
+    }
+
+    const formatStream = (chunks: Buffer[], truncated: boolean): string => {
+      const body = Buffer.concat(chunks).toString("utf8").trim();
+      if (!truncated) return body;
+      return body ? `${body}\n\n...[output truncated]` : "...[output truncated]";
+    };
+
+    const timer = setTimeout(() => {
+      if (settled) return;
+      timedOut = true;
+      if (child.pid) killProcessTree(child.pid);
+    }, maxDurationMs);
+
+    const onAbort = () => {
+      if (settled) return;
+      aborted = true;
+      if (child.pid) killProcessTree(child.pid);
+    };
+    input.signal?.addEventListener("abort", onAbort, { once: true });
+
+    child.stdout?.on("data", (chunk: Buffer) => {
+      const res = appendCapped(chunk, stdoutChunks, stdoutBytes);
+      stdoutBytes = res.bytes;
+      if (res.truncated) stdoutTruncated = true;
+    });
+    child.stderr?.on("data", (chunk: Buffer) => {
+      const res = appendCapped(chunk, stderrChunks, stderrBytes);
+      stderrBytes = res.bytes;
+      if (res.truncated) stderrTruncated = true;
+    });
+
+    const finish = (code: number | null, exitSignal: NodeJS.Signals | null, spawnErr?: Error) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      input.signal?.removeEventListener("abort", onAbort);
+
+      const stdoutText = formatStream(stdoutChunks, stdoutTruncated);
+      const stderrText = formatStream(stderrChunks, stderrTruncated);
+
+      if (aborted) {
+        resolve({
+          summary: stdoutText,
+          error: t("chat.turnCancelled", locale),
+          modelRef: null,
+        });
+        return;
+      }
+      if (timedOut) {
+        resolve({
+          summary: stdoutText,
+          error: t("schedule.scriptTimedOut", locale),
+          modelRef: null,
+        });
+        return;
+      }
+      if (spawnErr) {
+        resolve({
+          summary: stdoutText,
+          error: spawnErr.message || "Failed to execute script",
+          modelRef: null,
+        });
+        return;
+      }
+      if (exitSignal != null || code !== 0) {
+        const fallbackErr = exitSignal
+          ? `Script terminated by signal (${exitSignal})`
+          : locale === "en"
+            ? `Script exited with code ${code ?? 1}`
+            : `脚本退出码 ${code ?? 1}`;
+        resolve({
+          summary: stdoutText,
+          error: stderrText || fallbackErr,
+          modelRef: null,
+        });
+        return;
+      }
+
+      resolve({
+        summary: stdoutText,
+        modelRef: null,
+      });
+    };
+
+    child.once("error", (err) => finish(1, null, err));
+    child.once("close", (code, exitSignal) => finish(code, exitSignal));
+  });
 }

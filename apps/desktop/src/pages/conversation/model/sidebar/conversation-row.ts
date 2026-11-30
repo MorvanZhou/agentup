@@ -1,5 +1,6 @@
 import type { AgentCard } from "../../../../shared/model/runtime/runtime";
 import { t, tf } from "../../../../shared/model/ui/ui-locale";
+import { isScheduleUnreadKey } from "../../../schedules/model/schedule-unread";
 import type { DelegationPresence } from "./delegation-presence";
 
 /** 会话侧栏一行：展示与检索所需字段已在此收齐。 */
@@ -172,10 +173,22 @@ export function attentionBadgeCount(
   return unread + hitl;
 }
 
-/** 各 agent 未读条数之和。 */
+/** 全部未读条数之和（含单聊、群聊与定时任务，供系统菜单栏与 Dock 总角标使用）。 */
 export function totalUnread(unread: Record<string, number>): number {
   let sum = 0;
   for (const count of Object.values(unread)) {
+    if (typeof count === "number" && Number.isFinite(count) && count > 0) {
+      sum += Math.floor(count);
+    }
+  }
+  return sum;
+}
+
+/** 会话域未读条数之和（单聊 + 群聊，排除定时任务 `schedule-*`，供主导航「消息」角标使用）。 */
+export function totalConversationUnread(unread: Record<string, number>): number {
+  let sum = 0;
+  for (const [key, count] of Object.entries(unread)) {
+    if (isScheduleUnreadKey(key)) continue;
     if (typeof count === "number" && Number.isFinite(count) && count > 0) {
       sum += Math.floor(count);
     }
@@ -220,7 +233,7 @@ export function totalAttentionBadge(
   awaitingApproval: ReadonlySet<string> | readonly string[],
   awaitingAskUser: ReadonlySet<string> | readonly string[] = [],
 ): number {
-  return totalUnread(unread) + totalBlocked(awaitingApproval, awaitingAskUser);
+  return totalConversationUnread(unread) + totalBlocked(awaitingApproval, awaitingAskUser);
 }
 
 /** 侧栏副文案里的委托在场感。接活优先于派出；都没有则空串。 */

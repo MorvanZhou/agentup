@@ -133,6 +133,19 @@ export function freshHitlBanners(
   return { known: next, fresh };
 }
 
+/** 剥离常见 Markdown 格式噪音，让系统通知横幅正文呈现干净自然文本。 */
+function stripMarkdownNoise(raw: string): string {
+  return raw
+    .replace(/```[\s\S]*?```/g, " ")
+    .replace(/^\s*#{1,6}\s+/gm, "")
+    .replace(/^\s*[-*+]\s+/gm, "")
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
+    .replace(/(\*\*|__)(.*?)\1/g, "$2")
+    .replace(/`([^`]+)`/g, "$1")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
 export function scheduleBannerCopy(input: {
   scheduleTitle: string;
   status: "completed" | "failed";
@@ -141,10 +154,11 @@ export function scheduleBannerCopy(input: {
 }): { title: string; body: string } {
   const title = input.scheduleTitle.trim() || t("navSchedules");
   if (input.status === "failed") {
-    const reason = input.error?.trim() || t("schedulesStatusFailed");
+    const reason = stripMarkdownNoise(input.error ?? "") || t("schedulesStatusFailed");
     return { title, body: clipBannerBody(tf("scheduleBannerFailed", { reason })) };
   }
-  const body = input.summary?.trim() || t("scheduleBannerCompleted");
+  const cleanSummary = stripMarkdownNoise(input.summary ?? "");
+  const body = cleanSummary || t("scheduleBannerCompleted");
   return { title, body: clipBannerBody(body) };
 }
 

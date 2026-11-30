@@ -152,4 +152,9 @@ export const en: Record<string, string> = {
   "schedule.noModelConfigured": "No available model is configured. Configure a provider in Settings first.",
   "schedule.agentUnavailable": "Could not open the Agent assigned to this scheduled task.",
   "schedule.groupUnavailable": "The group no longer exists or the executor member was removed.",
+  "schedule.fileInvalidPath": "Invalid task dependency file path or symbolic link is not allowed.",
+  "schedule.fileTooLarge": "Task dependency file exceeds size limit (10MB per file, 20MB total).",
+  "schedule.fileLimitExceeded": "Too many task dependency files (maximum 50 files).",
+  "schedule.commandRequired": "Execution command is required in script mode.",
+  "schedule.scriptTimedOut": "Script execution timed out (exceeded 10m limit).",
 };
