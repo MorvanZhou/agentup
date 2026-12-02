@@ -129,6 +129,7 @@ it("injectComputerUseMcp 强制平台条目覆盖同名用户 server", () => {
     expect(args?.[0]).toMatch(/computer-theater[/\\]mcp-bridge\.mjs$/);
     expect(computerMcpEntry(root).name).toBe(COMPUTER_MCP_NAME);
   } finally {
+    // Vitest 下 inject 不再后台 npm；可安全删（否则 Win 锁目录 EPERM）
     fs.rmSync(root, { recursive: true, force: true });
   }
 });

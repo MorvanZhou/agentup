@@ -7,10 +7,11 @@ import AboutSettings from "./components/sections/app-settings/AboutSettings.vue"
 import AccountSettings from "./components/sections/app-settings/AccountSettings.vue";
 import GeneralSettings from "./components/sections/app-settings/GeneralSettings.vue";
 import ProviderSettings from "./components/sections/app-settings/ProviderSettings.vue";
+import RemoteSettings from "./components/sections/app-settings/RemoteSettings.vue";
 
-type SectionId = "account" | "general" | "provider" | "about";
+type SectionId = "account" | "general" | "provider" | "about" | "remote";
 
-const SECTIONS = new Set<SectionId>(["account", "general", "provider", "about"]);
+const SECTIONS = new Set<SectionId>(["account", "general", "provider", "about", "remote"]);
 const MOVED_TO_AGENTS = new Set(["assistant", "skills", "rules", "mcp"]);
 
 const route = useRoute();
@@ -54,6 +55,7 @@ const section = computed<SectionId>({
     <AccountSettings v-if="section === 'account'" />
     <ProviderSettings v-else-if="section === 'provider'" />
     <AboutSettings v-else-if="section === 'about'" />
+    <RemoteSettings v-else-if="section === 'remote'" />
     <GeneralSettings v-else />
   </div>
 </template>

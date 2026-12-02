@@ -219,7 +219,7 @@ function stepHint(index: number): string {
     :aria-label="t('askNeedAnswer')"
   >
     <div class="mx-auto w-full px-3 py-3">
-      <!-- 首行：face/问号图标 + 标签 + 标题；右侧切题/关闭 -->
+      <!-- 首行只放标签与切题/关闭；题干单独换行完整展示，避免长题 truncate -->
       <header class="flex min-w-0 items-center gap-2">
         <HitlAgentFace
           v-if="askUser.askedByName"
@@ -231,14 +231,9 @@ function stepHint(index: number): string {
           class="size-4 shrink-0 text-muted-foreground"
           aria-hidden="true"
         />
-        <p class="mb-0 shrink-0 text-sm text-muted-foreground">{{ headerLabel }}</p>
-        <h2
-          :id="`ask-user-title-${askUser.id}`"
-          class="mb-0 min-w-0 flex-1 truncate text-sm font-medium text-foreground"
-          :title="current.question"
-        >
-          {{ current.question }}
-        </h2>
+        <p class="mb-0 min-w-0 flex-1 truncate text-sm text-muted-foreground">
+          {{ headerLabel }}
+        </p>
         <p
           v-if="(askUser.queueBehind ?? 0) > 0"
           class="mb-0 shrink-0 text-xs text-muted-foreground"
@@ -295,7 +290,8 @@ function stepHint(index: number): string {
                       <CheckIcon v-if="stepState(index) === 'done'" class="size-2.5" />
                       <template v-else>{{ index + 1 }}</template>
                     </span>
-                    <span class="min-w-0 flex-1 truncate">
+                    <!-- 跳转菜单可两行，尽量看全题干 -->
+                    <span class="min-w-0 flex-1 line-clamp-2 break-words">
                       {{ question.question }}
                     </span>
                     <span class="shrink-0 text-xs text-muted-foreground">{{ stepHint(index) }}</span>
@@ -343,6 +339,13 @@ function stepHint(index: number): string {
           </button>
         </div>
       </header>
+      <!-- 题干整段展示；极长时区内滚动，不挡选项 -->
+      <h2
+        :id="`ask-user-title-${askUser.id}`"
+        class="mb-0 mt-1.5 max-h-28 overflow-y-auto break-words text-sm font-medium leading-snug text-foreground"
+      >
+        {{ current.question }}
+      </h2>
       <p
         v-if="askUser.taskLabel"
         class="mb-0 mt-1.5 line-clamp-2 text-xs text-muted-foreground"
@@ -351,7 +354,7 @@ function stepHint(index: number): string {
       </p>
       <p
         v-if="current.context"
-        class="mb-0 mt-1 text-xs leading-snug text-muted-foreground"
+        class="mb-0 mt-1 max-h-20 overflow-y-auto break-words text-xs leading-snug text-muted-foreground"
       >
         {{ current.context }}
       </p>

@@ -129,7 +129,7 @@ describe("sidebar groups", () => {
       ],
       "",
     );
-    // 群与私聊分区，不再按最近消息混排
+    // 群与助手分区，不再按最近消息混排
     expect(sections.groups.map((row) => row.room.id)).toEqual(["g1"]);
     expect(sections.agents.map((row) => row.agent.agentId)).toEqual(["pa", "dev"]);
     expect(groupSidebarPreview(sections.groups[0]!.room)).toBe("做登录");
@@ -179,7 +179,7 @@ describe("sidebar groups", () => {
       "",
       { attention },
     );
-    // 群区内 HITL 置顶；私聊区仍按区独立排序（dev 不插进群）
+    // 群区内 HITL 置顶；助手区仍按区独立排序（dev 不插进群）
     expect(sections.groups.map((row) => row.room.id)).toEqual(["g-hitl", "g-work"]);
     expect(sections.agents.map((row) => row.agent.agentId)).toEqual(["pa", "dev"]);
     const hitl = sections.groups.find((row) => row.room.id === "g-hitl");
@@ -226,12 +226,12 @@ describe("sidebar groups", () => {
       ],
     });
     expect(full.textContent).toMatch(/群组|Groups/);
-    expect(full.textContent).toMatch(/私聊|Direct/);
+    expect(full.textContent).toMatch(/助手|Direct/);
     expect(full.textContent).toContain("产品群");
     expect(full.textContent).toContain("开发");
     expect(full.querySelector("button[aria-label='新建群'], button[aria-label='New group']")).not.toBeNull();
     expect(full.textContent).not.toMatch(/还没有群|No groups yet/);
-    // 私聊分区头常驻「添加 Agent」下拉入口
+    // 助手分区头常驻「添加 Agent」下拉入口
     expect(full.querySelector("button[aria-label='添加 Agent'], button[aria-label='Add agent']")).not.toBeNull();
     expect(full.textContent).not.toMatch(/还没有招募其他 Agent|haven’t recruited other agents/i);
 
@@ -244,8 +244,8 @@ describe("sidebar groups", () => {
       /建群|New group/.test(btn.textContent ?? ""),
     );
     expect(emptyCta).toBeTruthy();
-    // 无私聊行时仍保留分区头与添加入口；不再叠底部招募空态
-    expect(empty.textContent).toMatch(/私聊|Direct/);
+    // 无助手行时仍保留分区头与添加入口；不再叠底部招募空态
+    expect(empty.textContent).toMatch(/助手|Direct/);
     expect(empty.querySelector("button[aria-label='添加 Agent'], button[aria-label='Add agent']")).not.toBeNull();
     expect(empty.textContent).not.toMatch(/还没有招募其他 Agent|haven’t recruited other agents/i);
   });
@@ -399,7 +399,7 @@ describe("sidebar groups", () => {
       "",
       { unread },
     );
-    // 未读群在群区内置顶，不挤进私聊序
+    // 未读群在群区内置顶，不挤进助手序
     expect(sections.groups.map((row) => row.room.id)).toEqual(["g-unread"]);
     expect(sections.agents.map((row) => row.agent.agentId)).toEqual(["pa", "dev"]);
     const row = buildGroupSidebarRow({

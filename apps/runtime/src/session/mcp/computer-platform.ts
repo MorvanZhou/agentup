@@ -286,7 +286,10 @@ export function injectComputerUseMcp<T extends { servers: McpServerEntry[] }>(
   const entry = computerMcpEntry(userDataRoot);
   const servers = config.servers.filter((server) => server.name !== COMPUTER_MCP_NAME);
   servers.push(entry);
-  // 预热安装（异步，不阻塞开会话；启动器仍会再 ensure 一次）
-  void ensureComputerUseInstalled(userDataRoot).catch(() => undefined);
+  // 预热安装（异步，不阻塞开会话；启动器仍会再 ensure 一次）。
+  // Vitest 跳过：inject 单测常立刻 rm 临时目录，Win 上 npm 锁文件会 EPERM。
+  if (process.env.VITEST !== "true") {
+    void ensureComputerUseInstalled(userDataRoot).catch(() => undefined);
+  }
   return { ...config, servers };
 }

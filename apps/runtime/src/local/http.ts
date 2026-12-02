@@ -12,6 +12,8 @@ import type { GroupRooms, GroupTurns } from "../session/group/index.js";
 import type { PreviewService } from "../session/preview/service.js";
 import type { ScheduleService } from "../session/schedule/index.js";
 import type { AskUserBroker } from "../session/tools/index.js";
+import type { DevicePresence } from "../control/remote/device-presence.js";
+import type { RemoteConsoleRelay } from "../control/remote/console-relay.js";
 import type { VisitChats } from "../session/turn/index.js";
 
 export const AGENT_ID = /^[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*$/;
@@ -31,6 +33,10 @@ export interface LocalAppDeps {
   preview: PreviewService;
   schedules: ScheduleService;
   readModel: () => ModelConfig;
+  /** 远程 presence；可被 /local/remote/presence/* 替换实例 */
+  devicePresence?: DevicePresence;
+  /** 与 presence 同生共灭的控制台中继 */
+  remoteConsoleRelay?: RemoteConsoleRelay;
 }
 
 export class LocalError extends Error {

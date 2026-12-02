@@ -32,7 +32,12 @@ import { groupAttentionFromSnapshot } from "./model/sidebar/group-sidebar";
 import type { ThreadExtras } from "./model/thread/thread-extras";
 import type { ThreadRoster } from "./model/thread/thread-roster";
 import { isAgentThreadSurfaceActive } from "./model/thread/thread-active";
+import {
+  staleVisitHitlAgentIds,
+  visitHitlLiveIds,
+} from "./model/thread/visit-hitl-sync";
 import { mountedThreads, pruneVisited, rememberVisited } from "./model/thread/visited-threads";
+import { shouldBumpEpochForTurnProgress } from "./model/thread/remote-history-sync";
 import { useProviderSettings } from "../settings/composables/useProviderSettings";
 
 defineOptions({ name: "ConversationPage" });
@@ -349,10 +354,41 @@ function queueBehind(
   return same.length - index - 1;
 }
 
+/** 上一帧 attention 见过的一对一 HITL id；只据此判断「远程已决应清 Dock」。 */
+let seenVisitApprovalIds = new Set<string>();
+let seenVisitAskUserIds = new Set<string>();
+let seenVisitShellHangIds = new Set<string>();
+
 /** 冷启动 / 未挂载线程：用 runtime attention 补齐一对一 HITL。群 HITL 走 roomGroups。 */
 watch(
   attention,
   (snap) => {
+    // Web 远程已决：上一帧 attention 有、这一帧没了 → 清本机 Dock。
+    // 流式本机刚挂上、尚未进 attention 的条目不能误杀（脉冲空窗 / e2e 空快照）。
+    for (const agentId of staleVisitHitlAgentIds(
+      chat.approvals.value,
+      snap.approvals,
+      seenVisitApprovalIds,
+    )) {
+      chat.setApproval(agentId, undefined);
+    }
+    for (const agentId of staleVisitHitlAgentIds(
+      chat.askUsers.value,
+      snap.askUsers,
+      seenVisitAskUserIds,
+    )) {
+      chat.setAskUser(agentId, undefined);
+    }
+    for (const agentId of staleVisitHitlAgentIds(
+      chat.shellHangs.value,
+      snap.shellHangs,
+      seenVisitShellHangIds,
+    )) {
+      chat.setShellHang(agentId, undefined);
+    }
+    seenVisitApprovalIds = visitHitlLiveIds(snap.approvals);
+    seenVisitAskUserIds = visitHitlLiveIds(snap.askUsers);
+    seenVisitShellHangIds = visitHitlLiveIds(snap.shellHangs);
     for (const item of snap.approvals) {
       if (item.groupId) continue;
       const behind = queueBehind(snap.approvals.filter((row) => !row.groupId), item);
@@ -460,11 +496,31 @@ function busyTurnFor(agentId: string) {
   return attention.value.busyTurns.find((item) => item.agentId === agentId) ?? null;
 }
 
-/** wake 流结束后：刷新 attention + 历史（bump epoch 并入 AISDKChat）。 */
-async function reloadHistory(agentId: string): Promise<void> {
+/**
+ * 旁路回合刷历史。flag 放在本页：AgentThread remount 不会丢掉「本回合已展示用户气泡」。
+ * - 无 kind（wake/steer）：一律 remount
+ * - dirty：每回合首次 remount（同步 Web 用户消息），其后只合盘
+ * - done：remount 并清 flag
+ */
+const remoteDirtyRemounted = new Set<string>();
+
+async function reloadHistory(
+  agentId: string,
+  options: { remount?: boolean; kind?: "dirty" | "done" } = {},
+): Promise<void> {
   if (!session.value || !agentId) return;
   await pullAttention();
-  await chat.load(agentId, session.value.token, session.value.userId, true);
+  let bumpEpoch = options.remount !== false;
+  if (options.kind === "dirty") {
+    bumpEpoch = shouldBumpEpochForTurnProgress("dirty", remoteDirtyRemounted.has(agentId));
+    if (bumpEpoch) remoteDirtyRemounted.add(agentId);
+  } else if (options.kind === "done") {
+    bumpEpoch = true;
+    remoteDirtyRemounted.delete(agentId);
+  }
+  await chat.load(agentId, session.value.token, session.value.userId, true, {
+    bumpEpoch,
+  });
 }
 
 async function clearContext(agentId: string): Promise<void> {
@@ -700,7 +756,7 @@ const threadRoster = computed((): ThreadRoster => ({
           :busy-turn="busyTurnFor(thread.agentId)"
           :incoming-delegations="delegationPresence.incoming[thread.agentId] ?? []"
           :abort-turn="() => abortTurn(thread.agentId)"
-          :reload-history="() => reloadHistory(thread.agentId)"
+          :reload-history="(opts) => reloadHistory(thread.agentId, opts)"
           :history-has-more="chat.historyHasMore.value[thread.agentId] === true"
           :load-older="() => chat.loadOlder(thread.agentId, session?.token ?? '', session?.userId ?? '')"
           :reveal-earlier="chat.revealEarlier.value[thread.agentId] ?? 0"

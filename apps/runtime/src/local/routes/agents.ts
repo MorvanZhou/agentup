@@ -36,7 +36,7 @@ import {
   readCachedAvatarDataUrl,
   writeCachedAvatarDataUrl,
 } from "../agents/cached-avatar.js";
-import { listDiskSyncedAgents } from "../agents/disk-synced.js";
+import { listDiskSyncedAgents, patchProjectedAgentCard } from "../agents/disk-synced.js";
 import { isLocalAgentId, localAgentVisit } from "../agents/local-agent.js";
 import { readLocalPackageVersions } from "../agents/versions.js";
 import {
@@ -176,6 +176,15 @@ export function registerAgentsRoutes(app: Hono<LocalAppEnv>, deps: LocalAppDeps)
             }
             // 已招募 / 本机已投影：把头像落到 visit；remote URL（含 ?v=）变了会重拉
             const shouldPersist = agent.recruited || Boolean(localVersions[agent.agentId]);
+            if (shouldPersist) {
+              // 名片正名/备注写回 instance，离线与远程 list_visits 不再靠 SYSTEM.md 猜
+              patchProjectedAgentCard(config.userDataRoot, userId, agent.agentId, {
+                name: agent.name,
+                role: agent.role,
+                background: agent.background,
+                remark: agent.remark,
+              });
+            }
             if (shouldPersist && agent.hasAvatar && agent.avatarUrl) {
               const cached = await ensureCachedAvatar(
                 config.userDataRoot,
@@ -563,6 +572,14 @@ export function registerAgentsRoutes(app: Hono<LocalAppEnv>, deps: LocalAppDeps)
     const body = await readJson(c);
     if (typeof body.remark !== "string") throw new LocalError("备注名无效", 400);
     const recruit = await setAgentRemark(config.backendUrl, bearer(c), agentId, body.remark);
+    const userId = recruit.userId;
+    if (userId) {
+      patchProjectedAgentCard(config.userDataRoot, userId, agentId, {
+        name: recruit.name,
+        role: recruit.role,
+        remark: recruit.remark,
+      });
+    }
     return json(c, 200, {
       user_id: recruit.userId,
       agent_id: recruit.agentId,

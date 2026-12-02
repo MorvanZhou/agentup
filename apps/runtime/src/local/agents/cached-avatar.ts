@@ -192,7 +192,8 @@ function writeAvatarFiles(
   }
 }
 
-function readCachedSourceUrl(
+/** 缓存写入时的远程头像 URL（多为 COS 预签名）；供远程 list_visits 回链用。 */
+export function readCachedSourceUrl(
   userDataRoot: string,
   userId: string,
   subject: AvatarSubject | string,

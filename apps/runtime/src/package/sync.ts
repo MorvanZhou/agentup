@@ -93,6 +93,8 @@ export class Runtime {
     const cwd = path.join(visitRoot, "cwd");
     const pi = path.join(cwd, ".pi");
     if (projectionIsCurrent(visitRoot, userId, release) && sameTree(readTree(pi), release.files)) {
+      // 包未变也要回填名片字段：旧 instance 曾丢掉 name，远程/离线侧栏会回落成 id
+      writeInstance(visitRoot, userId, release);
       const visit = visitFromInstance(visitRoot);
       projectReleaseAgentsMd(visitRoot, release.files);
       return visit;
@@ -176,9 +178,16 @@ function writeInstance(visitRoot: string, userId: string, release: PackageReleas
     activeSessionId = current;
   }
   const projectRoots = projectRootsFromPreviousInstance(previous);
+  const previousRemark =
+    typeof previous?.remark === "string" && previous.remark.trim()
+      ? previous.remark.trim()
+      : undefined;
   const payload = {
     user_id: userId,
     agent_id: release.agentId,
+    // 名片正名来自控制面 PackageRelease.name
+    name: release.name.trim(),
+    ...(release.background.trim() ? { background: release.background.trim() } : {}),
     package_version: release.manifest.version,
     package_digest: release.digest,
     active_session_id: activeSessionId,
@@ -186,6 +195,10 @@ function writeInstance(visitRoot: string, userId: string, release: PackageReleas
     model_capabilities: release.manifest.modelCapabilities,
     project_trust: "granted",
     ...(projectRoots ? { project_roots: projectRoots } : {}),
+    ...(previousRemark ? { remark: previousRemark } : {}),
+    ...(typeof previous?.role === "string" && previous.role.trim()
+      ? { role: previous.role.trim() }
+      : {}),
   };
   const temporary = path.join(visitRoot, `.instance-${randomUUID()}.json`);
   fs.writeFileSync(temporary, `${JSON.stringify(payload, null, 2)}\n`);

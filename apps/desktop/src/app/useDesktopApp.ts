@@ -275,9 +275,22 @@ export function useDesktopApp(api = new DesktopApi()) {
       }
       void pullPulse();
       schedulePulse();
+      // 账号会话：按本机 remote.json 恢复 presence（游客无远程）
+      void restoreRemotePresence();
     },
     { immediate: true },
   );
+
+  /** 冷启动 / 换票后：若本机曾允许远程则重新挂 Gateway。 */
+  async function restoreRemotePresence(): Promise<void> {
+    const current = session.value;
+    if (!current || isGuestSession(current)) return;
+    try {
+      await api.remotePresenceRestore(current.token, current.userId);
+    } catch {
+      /* Gateway / 网络失败不挡主界面；设置页可再开 */
+    }
+  }
 
   function onVisibilityChange(): void {
     if (typeof document === "undefined") return;

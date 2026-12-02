@@ -10,7 +10,10 @@ export {
 export { startLocalServer, type LocalServer } from "./local/server.js";
 export { readLocalPackageVersions } from "./local/agents/versions.js";
 export {
+  clipPreview,
   readState,
+  setAgentPreview,
+  touchLastActiveAt,
   writeState,
   writeUiState,
   type CommandAllowScope,

@@ -48,10 +48,21 @@ export function useAgentChat(
   /** 已 toast 过的终态任务，避免未 notified 前重复打扰。 */
   const toastedAsyncIds = new Set<string>();
 
-  async function load(agentId: string, token: string, userId: string, force = false): Promise<void> {
+  /**
+   * @param bumpEpoch 默认 true：父级 `:key` remount 并入 AISDKChat。
+   * 远程 turn-progress dirty 须传 false，避免工具环里整树拆 Composer / 模型选择器。
+   */
+  async function load(
+    agentId: string,
+    token: string,
+    userId: string,
+    force = false,
+    options: { bumpEpoch?: boolean } = {},
+  ): Promise<void> {
     const key = `${userId}/${agentId}`;
     if (!force && loaded.has(key)) return;
     loaded.add(key);
+    const bumpEpoch = options.bumpEpoch !== false;
     try {
       const page = await api.history(token, agentId, userId, { limit: THREAD_WINDOW_PAGE });
       const existing = histories.value[agentId] ?? [];
@@ -61,7 +72,9 @@ export function useAgentChat(
       if (overlap <= 0) {
         historyHasMore.value = { ...historyHasMore.value, [agentId]: page.hasMore };
       }
-      loadEpoch.value = { ...loadEpoch.value, [agentId]: (loadEpoch.value[agentId] ?? 0) + 1 };
+      if (bumpEpoch) {
+        loadEpoch.value = { ...loadEpoch.value, [agentId]: (loadEpoch.value[agentId] ?? 0) + 1 };
+      }
     } catch (error) {
       loaded.delete(key);
       showToast(error instanceof DesktopApiError ? error.message : "聊天记录读取失败", "error");

@@ -59,3 +59,7 @@ export {
   updateTeam,
 } from "./teams-api.js";
 export { HttpPackageSource } from "./package-source.js";
+export { registerRemoteDevice } from "./remote/api.js";
+export { DevicePresence, defaultGatewayWsUrl } from "./remote/device-presence.js";
+export type { DevicePresenceStatus } from "./remote/device-presence.js";
+export type { RemoteDeviceCredentials } from "./remote/api.js";

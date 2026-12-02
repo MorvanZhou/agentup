@@ -1,16 +1,17 @@
 <script setup lang="ts">
-import { CpuIcon, InfoIcon, SlidersHorizontalIcon, UserIcon } from "@lucide/vue";
+import { CpuIcon, InfoIcon, SmartphoneIcon, SlidersHorizontalIcon, UserIcon } from "@lucide/vue";
 import { computed } from "vue";
 
 import PageSidebar from "../../../shared/components/PageSidebar.vue";
 import { t } from "../../../shared/model/ui/ui-locale";
 
-type SectionId = "account" | "provider" | "general" | "about";
+type SectionId = "account" | "provider" | "general" | "about" | "remote";
 
 const items = computed(() => [
   { id: "provider", label: t("settingsProvider"), icon: CpuIcon },
   { id: "general", label: t("settingsGeneral"), icon: SlidersHorizontalIcon },
   { id: "account", label: t("settingsAccount"), icon: UserIcon },
+  { id: "remote", label: t("settingsRemote"), icon: SmartphoneIcon },
   { id: "about", label: t("settingsAbout"), icon: InfoIcon },
 ]);
 

@@ -66,6 +66,11 @@ describe("runtime sync", () => {
     for (const visit of [visitA, visitB]) {
       expect(fs.readFileSync(path.join(visit.root, "cwd", ".pi", "SYSTEM.md"), "utf8")).toBe("第一版");
       expect(fs.statSync(path.join(visit.root, "sessions")).isDirectory()).toBe(true);
+      const instance = JSON.parse(
+        fs.readFileSync(path.join(visit.root, "instance.json"), "utf8"),
+      ) as { name?: string; background?: string };
+      expect(instance.name).toBe("税务顾问");
+      expect(instance.background).toBe("第一版");
     }
   });
 

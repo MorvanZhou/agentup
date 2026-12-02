@@ -2,7 +2,7 @@ import { expect, it, vi } from "vitest";
 
 import type { ModelConfig } from "../src/config/load.js";
 import type { Visit } from "../src/package/sync.js";
-import { VisitChats } from "../src/session/turn/visit-chats.js";
+import { VisitChats } from "../src/session/turn/visit-chats/index.js";
 import type { PromptSession } from "../src/session/turn/types.js";
 
 /**

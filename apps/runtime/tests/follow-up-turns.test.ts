@@ -3,7 +3,7 @@ import { expect, it, vi } from "vitest";
 import type { ModelConfig } from "../src/config/load.js";
 import type { Visit } from "../src/package/sync.js";
 import { FollowUpQueueFull } from "../src/session/turn/follow-up-queue.js";
-import { VisitChats } from "../src/session/turn/visit-chats.js";
+import { VisitChats } from "../src/session/turn/visit-chats/index.js";
 import type { PromptSession } from "../src/session/turn/types.js";
 
 type Hook = (text: string, chats: VisitChats) => void;

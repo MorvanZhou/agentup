@@ -282,3 +282,44 @@ test("配置私人助理 Skills、工作规则与外部工具", async ({ page })
   });
   await expect(page.getByRole("status")).toHaveText("私人助理资料已保存");
 });
+
+test("设置远程 / 手机：开启 presence 并生成扫码链接", async ({ page }) => {
+  await installRuntime(page);
+  await signIn(page);
+  await page.getByRole("link", { name: "设置" }).click();
+  await page.getByRole("button", { name: "远程 / 手机" }).click();
+  await expect(page.getByRole("heading", { name: "远程 / 手机" })).toBeVisible();
+
+  const started = page.waitForRequest(
+    (request) =>
+      request.method() === "POST" &&
+      request.url().includes("/local/remote/presence/start"),
+  );
+  const claimed = page.waitForRequest(
+    (request) =>
+      request.method() === "POST" && request.url().includes("/local/remote/claim"),
+  );
+  await page.getByRole("switch", { name: "允许手机连接" }).click();
+  await started;
+  await claimed;
+  await expect(page.getByTestId("remote-status")).toContainText("在线");
+  await expect(page.getByTestId("remote-app-url")).toContainText(
+    "http://127.0.0.1:3000/zh/app?device=dev-e2e-1&claim=claim-e2e-token",
+  );
+  await expect(page.getByTestId("remote-qr").locator("svg")).toBeVisible();
+});
+
+test("设置远程 / 手机：本机已允许时登录后 restore 并保持开关开启", async ({ page }) => {
+  const restored = page.waitForRequest(
+    (request) =>
+      request.method() === "POST" &&
+      request.url().includes("/local/remote/presence/restore"),
+  );
+  await installRuntime(page, { remoteAllow: true });
+  await signIn(page);
+  await restored;
+  await page.getByRole("link", { name: "设置" }).click();
+  await page.getByRole("button", { name: "远程 / 手机" }).click();
+  await expect(page.getByRole("switch", { name: "允许手机连接" })).toBeChecked();
+  await expect(page.getByTestId("remote-status")).toContainText("在线");
+});

@@ -4,14 +4,14 @@ import { readUiLocale } from "../../../shared/model/ui/ui-locale";
 
 /**
  * 订阅 runtime `/turn-progress` SSE：
- * wake / 编排回合无主 prompt 流时，靠 dirty 刷新历史、done 收尾。
+ * 远程 /app、wake / 编排等无本机主 `/prompt` 流时，靠 dirty 刷历史、done 收尾。
  */
 export function useTurnProgress(options: {
   baseUrl: Ref<string>;
   token: Ref<string>;
   userId: Ref<string>;
   agentId: Ref<string>;
-  /** 为 true 时保持连接（通常：本会话 busyTurn.phase === wake）。 */
+  /** 为 true 时保持连接（激活会话，或本会话已有 busyTurn）。 */
   enabled: Ref<boolean>;
   onDirty: () => void;
   onDone?: () => void;

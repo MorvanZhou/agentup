@@ -1,7 +1,7 @@
 {
   "name": "@agentup/desktop",
   "productName": "AgentUp",
-  "version": "0.1.35",
+  "version": "0.1.36",
   "description": "AgentUp desktop — 本机 AI Agent 工作台",
   "author": "AgentUp",
   "private": true,
@@ -15,6 +15,9 @@
     "pack:win": "node ./electron/pack/pack-win.cjs",
     "test": "vitest run",
     "test:e2e": "playwright test"
+  },
+  "dependencies": {
+    "uqr": "^0.1.3"
   },
   "devDependencies": {
     "@assistant-ui/ai-sdk": "^0.0.14",

@@ -13,6 +13,8 @@ import {
   readState,
   setCommandAllow,
   setToolAllow,
+  setAgentPreview,
+  touchLastActiveAt,
   writeUiState,
 } from "../src/local/user/state.js";
 
@@ -50,6 +52,34 @@ it("persists unread, previews, lastActiveAt, openSurface and command allow under
   if (process.platform !== "win32") {
     expect(fs.statSync(path.join(root, "users", "patient-a", "state.json")).mode & 0o777).toBe(0o600);
   }
+});
+
+it("touchLastActiveAt bumps one agent without clearing other ui fields", () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "agentup-state-touch-"));
+  writeUiState(
+    root,
+    "patient-a",
+    { weather: 1 },
+    { weather: "晴" },
+    { weather: 10, ledger: 5 },
+    { kind: "agent", id: "weather" },
+  );
+  const before = Date.now();
+  touchLastActiveAt(root, "patient-a", "ledger", before + 1);
+  const state = readState(root, "patient-a");
+  expect(state.lastActiveAt).toEqual({ weather: 10, ledger: before + 1 });
+  expect(state.unread).toEqual({ weather: 1 });
+  expect(state.previews).toEqual({ weather: "晴" });
+  expect(state.openSurface).toEqual({ kind: "agent", id: "weather" });
+});
+
+it("setAgentPreview writes clipped text and deletes on empty", () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "agentup-state-preview-"));
+  writeUiState(root, "patient-a", {}, { weather: "旧" }, { weather: 1 });
+  setAgentPreview(root, "patient-a", "weather", "  今天  晴朗  ");
+  expect(readState(root, "patient-a").previews).toEqual({ weather: "今天 晴朗" });
+  setAgentPreview(root, "patient-a", "weather", "   ");
+  expect(readState(root, "patient-a").previews).toEqual({});
 });
 
 it("keeps openSurface when unread updates omit it, and accepts null to clear", () => {

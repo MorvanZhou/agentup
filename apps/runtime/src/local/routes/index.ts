@@ -18,12 +18,14 @@ import { registerSettingsRoutes } from "./settings.js";
 import { registerStateRoutes } from "./state.js";
 import { registerTeamsRoutes } from "./teams.js";
 import { registerPreviewRoutes } from "./preview.js";
+import { registerRemoteRoutes } from "./remote.js";
 import { registerWorkspaceRoutes } from "./workspace.js";
 
 export function registerLocalRoutes(app: Hono<LocalAppEnv>, deps: LocalAppDeps): void {
   registerHealthRoutes(app, deps);
   registerGroupRoutes(app, deps);
   registerAuthRoutes(app, deps);
+  registerRemoteRoutes(app, deps);
   registerSettingsRoutes(app, deps);
   registerCommunitySkillsRoutes(app, deps);
   registerPreferencesRoutes(app, deps);

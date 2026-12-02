@@ -89,6 +89,37 @@ export function writeUiState(
   });
 }
 
+/** 回合结束写侧栏排序用最近活跃；远程中继与 Desktop 共用。 */
+export function touchLastActiveAt(
+  userDataRoot: string,
+  userId: string,
+  agentId: string,
+  at: number = Date.now(),
+): UserState {
+  if (!AGENT_ID.test(agentId)) throw new StateError("本机状态无效");
+  const current = readState(userDataRoot, userId);
+  return writeState(userDataRoot, userId, {
+    ...current,
+    lastActiveAt: { ...current.lastActiveAt, [agentId]: at },
+  });
+}
+
+/** 侧栏 / 远程 list_visits 末条预览；空串则删键。与 Desktop turnEnded 同形。 */
+export function setAgentPreview(
+  userDataRoot: string,
+  userId: string,
+  agentId: string,
+  preview: string,
+): UserState {
+  if (!AGENT_ID.test(agentId)) throw new StateError("本机状态无效");
+  const current = readState(userDataRoot, userId);
+  const previews = { ...current.previews };
+  const clipped = clipPreview(preview);
+  if (clipped) previews[agentId] = clipped;
+  else delete previews[agentId];
+  return writeState(userDataRoot, userId, { ...current, previews });
+}
+
 export function getCommandAllow(
   userDataRoot: string,
   userId: string,
@@ -525,7 +556,8 @@ function validate(value: unknown): UserState {
   };
 }
 
-function clipPreview(text: string): string {
+/** 侧栏预览单行截断；Desktop / 远程 list_visits 共用。 */
+export function clipPreview(text: string): string {
   const normalized = text.trim().replace(/\s+/g, " ");
   if (!normalized) return "";
   if (normalized.length <= PREVIEW_MAX) return normalized;

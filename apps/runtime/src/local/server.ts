@@ -26,6 +26,7 @@ import {
   personalAssistantVisit,
 } from "./assistant/personal-assistant.js";
 import { createLocalApp, LocalError } from "./app.js";
+import type { LocalAppDeps } from "./http.js";
 
 export interface LocalServer {
   url: string;
@@ -145,7 +146,7 @@ export function startLocalServer(config: LocalConfig, options: LocalServerOption
   delegation.recoverInterrupted();
   backgroundJobs.recoverInterrupted();
   schedules.start();
-  const app = createLocalApp({
+  const localDeps: LocalAppDeps = {
     config,
     chats,
     approvals,
@@ -158,7 +159,8 @@ export function startLocalServer(config: LocalConfig, options: LocalServerOption
     preview,
     schedules,
     readModel,
-  });
+  };
+  const app = createLocalApp(localDeps);
   const server = createAdaptorServer({ fetch: app.fetch }) as Server;
   return new Promise((resolve, reject) => {
     server.once("error", reject);
@@ -169,6 +171,7 @@ export function startLocalServer(config: LocalConfig, options: LocalServerOption
         url: `http://127.0.0.1:${port}`,
         close: async () => {
           await schedules.stop().catch(() => undefined);
+          localDeps.devicePresence?.stop();
           // 退出前清掉保活 CLI/serve，避免孤儿进程占端口
           const { disposeAllAgentSdkRuntimes } = await import(
             "../session/external/sdk/host/runtime-pool.js"

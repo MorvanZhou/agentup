@@ -50,10 +50,16 @@ import {
 import { showToast } from "../../../../../shared/model/ui/toast";
 import { t } from "../../../../../shared/model/ui/ui-locale";
 import { useDelegationFleet } from "../../../composables/useDelegationFleet";
+import { useTurnProgress } from "../../../composables/useTurnProgress";
 import { useWakeTurnStream } from "../../../composables/useWakeTurnStream";
 import { useWorkspacePaneWidth } from "../../../composables/usePaneWidth";
 import { useSpaceFullView } from "../../../composables/useSpaceFullView";
 import { clearProcessFoldState } from "../../../model/message/process-fold-state";
+import {
+  shouldReloadHistoryFromTurnProgress,
+  TURN_PROGRESS_DIRTY_RELOAD_DEBOUNCE_MS,
+  type TurnProgressSyncKind,
+} from "../../../model/thread/remote-history-sync";
 import {
   composerAttachKey,
   type ComposerAttachApi,
@@ -112,8 +118,11 @@ const props = withDefaults(
     shellHang?: AgentUpShellHangData;
     runtimeBaseUrl?: string;
     abortTurn?: () => Promise<void>;
-    /** wake 流结束后重载历史，并入 AISDKChat（流式过程走 /turn-stream 直播）。 */
-    reloadHistory?: () => Promise<void>;
+    /**
+     * 旁路回合重载历史。
+     * kind=dirty/done 由父级决定是否 bump epoch；无 kind 时默认 remount（wake/steer）。
+     */
+    reloadHistory?: (options?: { kind?: "dirty" | "done"; remount?: boolean }) => Promise<void>;
     historyHasMore?: boolean;
     loadOlder?: () => Promise<number>;
     revealEarlier?: number;
@@ -241,6 +250,52 @@ const steeredDuringTurn = ref(false);
 const followUpRefreshTick = ref(0);
 /** followUp 队列被消费时先亮出来的用户那条（runtime 侧已拼成一条）。 */
 const wakeUserText = ref("");
+
+/**
+ * 远程 /app 走本机 promptStream 落盘，但不经 Desktop 自己的 /prompt SSE；
+ * 激活中或本会话 busy 时订 turn-progress。
+ * dirty 防抖后交给父级：首 dirty remount 同步用户气泡，其后 soft；done 再权威合并。
+ */
+const turnProgressEnabled = computed(
+  () => Boolean(props.active) || Boolean(props.busyTurn),
+);
+
+let turnProgressDirtyTimer: ReturnType<typeof setTimeout> | undefined;
+
+function reloadHistoryFromTurnProgress(kind: TurnProgressSyncKind): void {
+  if (!shouldReloadHistoryFromTurnProgress(streamRunning.value)) return;
+  if (kind === "done") {
+    if (turnProgressDirtyTimer !== undefined) {
+      clearTimeout(turnProgressDirtyTimer);
+      turnProgressDirtyTimer = undefined;
+    }
+    void props.reloadHistory?.({ kind: "done" });
+    return;
+  }
+  // dirty：防抖合并工具环连发；是否 remount 由父级按「本回合是否已展示」决定
+  if (turnProgressDirtyTimer !== undefined) clearTimeout(turnProgressDirtyTimer);
+  turnProgressDirtyTimer = setTimeout(() => {
+    turnProgressDirtyTimer = undefined;
+    void props.reloadHistory?.({ kind: "dirty" });
+  }, TURN_PROGRESS_DIRTY_RELOAD_DEBOUNCE_MS);
+}
+
+onBeforeUnmount(() => {
+  if (turnProgressDirtyTimer !== undefined) {
+    clearTimeout(turnProgressDirtyTimer);
+    turnProgressDirtyTimer = undefined;
+  }
+});
+
+useTurnProgress({
+  baseUrl: resolvedRuntimeBaseUrl,
+  token: toRef(props, "token"),
+  userId: toRef(props, "userId"),
+  agentId: toRef(props, "agentId"),
+  enabled: turnProgressEnabled,
+  onDirty: () => reloadHistoryFromTurnProgress("dirty"),
+  onDone: () => reloadHistoryFromTurnProgress("done"),
+});
 
 const { streaming: wakeStreaming, liveMessage: wakeLiveMessage } = useWakeTurnStream({
   baseUrl: resolvedRuntimeBaseUrl,
