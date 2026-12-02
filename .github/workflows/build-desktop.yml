@@ -120,7 +120,7 @@ jobs:
             exit 1
           fi
           node -e '
-            const { findEscapingSymlinks } = require("./apps/desktop/electron/materialize-modules.cjs");
+            const { findEscapingSymlinks } = require("./apps/desktop/electron/pack/materialize-modules.cjs");
             const root = process.argv[1];
             const bad = findEscapingSymlinks(root);
             if (bad.length) {
@@ -285,7 +285,7 @@ jobs:
           LATEST_ZIP_NAME="${PRODUCT_NAME}-${MAC_ARCH}-mac.zip"
           LATEST_EXE_NAME="${PRODUCT_NAME}-x64-setup.exe"
           MAX_BYTES=$((300 * 1024 * 1024))
-          WRITE_YML="${GITHUB_WORKSPACE}/apps/desktop/electron/write-update-yml.cjs"
+          WRITE_YML="${GITHUB_WORKSPACE}/apps/desktop/electron/update/write-update-yml.cjs"
 
           ls -lh .
           for f in "$DMG_NAME" "$EXE_NAME"; do
