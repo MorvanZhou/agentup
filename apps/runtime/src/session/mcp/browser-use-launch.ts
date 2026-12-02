@@ -1,12 +1,13 @@
 /**
- * 有窗 Browser Use：本机 Chrome → Edge → 钉版 Chromium。
- * 探测路径、不「起失败再试」；各引擎专用 profile，Chrome 沿用旧目录保登录态。
+ * Browser Use 启动参数。
+ * 默认：连 Desktop 内嵌 WebContentsView（`--cdp-endpoint`）。
+ * 遗留回落：`AGENTUP_BROWSER_LEGACY_SYSTEM=1` 时仍起本机 Chrome→Edge→钉版 Chromium。
  */
 import fs from "node:fs";
 import path from "node:path";
 
 /** Playwright MCP `--browser` 通道：系统 Chrome / Edge，或自带 chromium。 */
-export type BrowserUseEngine = "chrome" | "msedge" | "chromium";
+export type BrowserUseEngine = "chrome" | "msedge" | "chromium" | "guest-cdp";
 
 export type BrowserUseLaunch = {
   engine: BrowserUseEngine;
@@ -15,6 +16,8 @@ export type BrowserUseLaunch = {
   profileDir: string;
   /** 真时须带 PLAYWRIGHT_BROWSERS_PATH，并 ensurePlaywrightBrowsers。 */
   needsBundledChromium: boolean;
+  /** guest-cdp 时的 CDP HTTP 入口。 */
+  cdpEndpoint?: string;
 };
 
 export type BrowserUseLaunchHost = {
@@ -96,11 +99,22 @@ function firstExisting(
   return undefined;
 }
 
+/** 内嵌 Guest：Playwright MCP 只连 CDP，不再起系统浏览器进程。 */
+export function resolveGuestCdpLaunch(cdpEndpoint: string): BrowserUseLaunch {
+  return {
+    engine: "guest-cdp",
+    profileDir: "",
+    needsBundledChromium: false,
+    cdpEndpoint,
+    mcpArgs: ["--cdp-endpoint", cdpEndpoint],
+  };
+}
+
 /**
- * 解析有窗 Browser Use 实际引擎。
- * 顺序：本机 Chrome → 本机 Edge → 钉版 Chromium（由 playwright install 提供）。
+ * 遗留：系统有窗引擎。顺序 Chrome → Edge → 钉版 Chromium。
+ * 仅 `AGENTUP_BROWSER_LEGACY_SYSTEM=1` 或显式调用时使用。
  */
-export function resolveBrowserUseLaunch(
+export function resolveLegacySystemBrowserLaunch(
   userDataRoot: string,
   host: BrowserUseLaunchHost = DEFAULT_HOST,
 ): BrowserUseLaunch {
@@ -132,4 +146,23 @@ export function resolveBrowserUseLaunch(
     needsBundledChromium: true,
     mcpArgs: ["--browser", "chromium", "--user-data-dir", profileDir],
   };
+}
+
+/**
+ * 解析 Browser Use 启动：默认 guest-cdp（需已有 endpoint）；
+ * 遗留开关下回落系统浏览器。无 CDP 且非遗留时仍返回 chromium 形占位（theater 会先 ensure）。
+ */
+export function resolveBrowserUseLaunch(
+  userDataRoot: string,
+  host: BrowserUseLaunchHost = DEFAULT_HOST,
+  cdpEndpoint?: string | null,
+): BrowserUseLaunch {
+  if (host.env.AGENTUP_BROWSER_LEGACY_SYSTEM === "1") {
+    return resolveLegacySystemBrowserLaunch(userDataRoot, host);
+  }
+  if (typeof cdpEndpoint === "string" && cdpEndpoint.startsWith("http://127.0.0.1")) {
+    return resolveGuestCdpLaunch(cdpEndpoint);
+  }
+  // 占位：上游真正拉起前 theater / platform 会 ensure CDP；测例可注入 endpoint
+  return resolveGuestCdpLaunch("http://127.0.0.1:0");
 }

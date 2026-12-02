@@ -1,11 +1,9 @@
 <script setup lang="ts">
 import { computed, ref } from "vue";
-import { useRouter } from "vue-router";
 import {
-  ClockIcon,
   EllipsisVerticalIcon,
-  FolderIcon,
   MessageSquarePlusIcon,
+  PanelRightIcon,
   Settings2Icon,
 } from "@lucide/vue";
 
@@ -19,8 +17,8 @@ import {
   rememberSkipClearContextConfirm,
   shouldSkipClearContextConfirm,
 } from "../../../model/thread/clear-context-confirm";
-import PreviewHeaderEntry from "../shared/preview/PreviewHeaderEntry.vue";
-import ChatHeader from "../shared/ChatHeader.vue";
+import PreviewHeaderEntry from "../space/preview/PreviewHeaderEntry.vue";
+import ChatHeader from "../chat/ChatHeader.vue";
 
 const props = defineProps<{
   room: GroupRoomView;
@@ -36,7 +34,6 @@ const emit = defineEmits<{
   "clear-context": [];
 }>();
 
-const router = useRouter();
 const { session } = useDesktop();
 const confirmOpen = ref(false);
 const skipConfirm = ref(false);
@@ -47,25 +44,11 @@ const menuItems = computed<AppDropdownItem[]>(() => [
     label: t("groupSettingsItem"),
     icon: Settings2Icon,
   },
-  {
-    id: "schedules",
-    label: t("groupSchedulesItem"),
-    icon: ClockIcon,
-    disabled: !props.room.id,
-  },
 ]);
 
 function onSelectMenu(id: string): void {
   if (id === "chat-settings") {
     emit("open-chat-settings");
-    return;
-  }
-  // 群聊入口直接进创建表单（预填当前群与默认执掌成员），不经列表页
-  if (id === "schedules" && props.room.id) {
-    void router.push({
-      name: "schedules-new",
-      query: { groupId: props.room.id },
-    });
   }
 }
 
@@ -127,6 +110,7 @@ function confirmClear(): void {
     </template>
     <template #actions>
       <PreviewHeaderEntry />
+      <!-- 顺序：新对话 → ⋯菜单 → 互动列开关（侧栏图标） -->
       <button
         type="button"
         class="app-no-drag inline-flex min-h-8 shrink-0 items-center gap-1.5 rounded-lg border-0 bg-transparent px-3 text-sm font-medium text-foreground outline-none transition duration-200 hover:bg-paper disabled:cursor-not-allowed disabled:opacity-50 focus-visible:ring-2 focus-visible:ring-accent/40"
@@ -136,17 +120,7 @@ function confirmClear(): void {
         <MessageSquarePlusIcon class="size-3.5" aria-hidden="true" />
         {{ clearing ? t("threadCreating") : t("threadNew") }}
       </button>
-      <button
-        type="button"
-        class="app-no-drag grid size-8 shrink-0 place-items-center rounded-lg border-0 bg-transparent outline-none transition duration-200 hover:bg-paper hover:text-foreground focus-visible:ring-2 focus-visible:ring-accent/40"
-        :class="workspaceOpen ? 'bg-paper text-foreground' : 'text-muted-foreground'"
-        :aria-label="t('threadWorkspace')"
-        :aria-pressed="Boolean(workspaceOpen)"
-        @click="emit('toggle-workspace')"
-      >
-        <FolderIcon class="size-4" aria-hidden="true" />
-      </button>
-      <!-- 群顶栏更多菜单：群聊设置与定时任务 -->
+      <!-- 群顶栏更多菜单：群聊设置（日常任务改走互动列 Tab） -->
       <AppDropdownMenu :items="menuItems" @select="onSelectMenu">
         <template #trigger>
           <button
@@ -160,6 +134,16 @@ function confirmClear(): void {
           </button>
         </template>
       </AppDropdownMenu>
+      <!-- 互动列已开时由侧栏自身收起，顶栏不再重复放开关 -->
+      <button
+        v-if="!workspaceOpen"
+        type="button"
+        class="app-no-drag grid size-8 shrink-0 place-items-center rounded-lg border-0 bg-transparent text-muted-foreground outline-none transition duration-200 hover:bg-paper hover:text-foreground focus-visible:ring-2 focus-visible:ring-accent/40"
+        :aria-label="t('threadWorkspace')"
+        @click="emit('toggle-workspace')"
+      >
+        <PanelRightIcon class="size-4" aria-hidden="true" />
+      </button>
     </template>
   </ChatHeader>
   <AppDialog

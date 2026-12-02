@@ -7,10 +7,22 @@ import { computed, onBeforeUnmount, provide, ref, shallowRef, toRef, watch } fro
 
 import { useThreadPreview } from "../../../composables/useThreadPreview";
 import { provideThreadPreview } from "../../../model/thread/thread-preview";
-import PreviewPortConflictDialog from "../shared/preview/PreviewPortConflictDialog.vue";
-import EmbeddedPreviewPanel from "../shared/preview/EmbeddedPreviewPanel.vue";
-import RightPaneResizeHandle from "../shared/RightPaneResizeHandle.vue";
-import { RIGHT_PANE_SHELL_CLASS } from "../shared/right-pane-shell";
+import GuestBrowserPanel from "../space/browser/GuestBrowserPanel.vue";
+import PreviewPortConflictDialog from "../space/preview/PreviewPortConflictDialog.vue";
+import EmbeddedPreviewPanel from "../space/preview/EmbeddedPreviewPanel.vue";
+import InteractionSpaceShell from "../space/InteractionSpaceShell.vue";
+import RoutinesPanel from "../space/routines/RoutinesPanel.vue";
+import WorkspacePanel from "../space/workspace/WorkspacePanel.vue";
+import { useInteractionSpaces } from "../../../composables/useInteractionSpaces";
+import { interactionSpacesKey } from "../../../model/space/interaction-spaces";
+import {
+  AGENT_GUEST_BROWSER_ID,
+  guestCleanupForClosedSpaceTab,
+  guestIdForSpaceTab,
+  isAgentBrowserGuestId,
+  type SpaceKind,
+  type SpaceTab,
+} from "../../../model/space/space-kinds";
 import { DesktopApi, runtimeBaseUrl as defaultRuntimeBaseUrl } from "../../../../../shared/api/runtime";
 import type { GroupMember } from "../../../../../shared/api/runtime/groups";
 import {
@@ -29,7 +41,7 @@ import type {
 import type { AgentCard } from "../../../../../shared/model/runtime/runtime";
 import { t, tf } from "../../../../../shared/model/ui/ui-locale";
 import { useWorkspacePaneWidth } from "../../../composables/usePaneWidth";
-import { clampWorkspaceWidth } from "../../../model/layout/pane-width";
+import { useSpaceFullView } from "../../../composables/useSpaceFullView";
 import {
   groupDelegationCardsKey,
   groupDelegationRuntimeKey,
@@ -94,15 +106,14 @@ import {
   toolAutoExpandKey,
 } from "../../../model/thread/tool-auto-expand";
 import { AISDKMessageConverter } from "../../../model/thread/ui-to-thread-messages";
-import ChatPane from "../shared/ChatPane.vue";
-import WorkspacePanel from "../shared/workspace/WorkspacePanel.vue";
-import DelegationProcessDialog from "../shared/thread/assistant-ui/byproducts/DelegationProcessDialog.vue";
-import ApprovalDock from "../shared/thread/dock/ApprovalDock.vue";
-import AskUserDock from "../shared/thread/dock/AskUserDock.vue";
-import Composer from "../shared/thread/composer/Composer.vue";
-import PlanDock from "../shared/thread/dock/PlanDock.vue";
-import ShellHangDock from "../shared/thread/dock/ShellHangDock.vue";
-import Thread from "../shared/thread/Thread.vue";
+import ChatPane from "../chat/ChatPane.vue";
+import DelegationProcessDialog from "../chat/thread/assistant-ui/byproducts/DelegationProcessDialog.vue";
+import ApprovalDock from "../chat/thread/dock/ApprovalDock.vue";
+import AskUserDock from "../chat/thread/dock/AskUserDock.vue";
+import Composer from "../chat/thread/composer/Composer.vue";
+import PlanDock from "../chat/thread/dock/PlanDock.vue";
+import ShellHangDock from "../chat/thread/dock/ShellHangDock.vue";
+import Thread from "../chat/thread/Thread.vue";
 import GroupDelegationMessage from "./GroupDelegationMessage.vue";
 import GroupDelegationTrail from "./GroupDelegationTrail.vue";
 import GroupHeader from "./GroupHeader.vue";
@@ -143,7 +154,7 @@ const emit = defineEmits<{
   cancelQueue: [queueId: string];
   stop: [];
   answer: [answer: AskUserAnswer];
-  decide: [allow: boolean, scope?: ApprovalScope];
+  decide: [allow: boolean, scope?: ApprovalScope, browserEngine?: "guest" | "system"];
   "shell-hang-decide": [action: ShellHangAction];
 }>();
 
@@ -151,38 +162,135 @@ const holder = computed(() => roomHolder(props.room));
 const clearing = ref(false);
 const deleting = ref(false);
 const clearingWorkspace = ref(false);
-/** 右侧抽屉：工作空间 / 群设置 / 浏览器预览 互斥（同槽同宽）。 */
-type RightPane = "closed" | "workspace" | "chat-settings" | "preview";
-const rightPane = ref<RightPane>("closed");
-const rightPaneOpen = computed(() => rightPane.value !== "closed");
-const workspaceOpen = computed(() => rightPane.value === "workspace");
-const chatSettingsOpen = computed(() => rightPane.value === "chat-settings");
-const previewPaneOpen = computed(() => rightPane.value === "preview");
+/** 互动列多 Tab；群设置盖在对话列内。 */
+const spaces = useInteractionSpaces();
+provide(interactionSpacesKey, spaces);
+const chatSettingsOpen = ref(false);
 const workspaceGeneration = ref(0);
 const bodyEl = ref<HTMLElement | null>(null);
-const { width: rightPaneWidth, startResize: startRightPaneResize } = useWorkspacePaneWidth();
+const {
+  width: rightPaneWidth,
+  startResize: startRightPaneResize,
+  fitToContainer: fitWorkspaceWidth,
+} = useWorkspacePaneWidth();
+const {
+  fullView: spaceFullView,
+  toggleFullView: toggleSpaceFullView,
+  clearFullView: clearSpaceFullView,
+  prepareResizeFromFull,
+} = useSpaceFullView({ width: rightPaneWidth, bodyEl });
 let bodyResizeObserver: ResizeObserver | null = null;
+
+const activeSpaceKind = computed(() => spaces.activeTab.value?.kind ?? null);
+const spaceOpen = computed(() => spaces.spaceOpen.value);
+const spaceTabs = computed(() => spaces.tabs.value);
+const spaceActiveTabId = computed(() => spaces.activeTabId.value);
+const spacePickerOpen = computed(() => spaces.pickerOpen.value);
+/** 顶栏侧栏钮按下态：互动列开着（含仅新建选择页） */
+const workspaceOpen = spaceOpen;
 
 function setBodyRow(el: HTMLElement | null): void {
   bodyEl.value = el;
 }
 
+/** 打开互动列 / 对话行变宽：按记住的占比还原，而不是死守上次像素。full 时跳过以免改掉进前宽。 */
 function fitWorkspaceToBody(): void {
-  if (!rightPaneOpen.value || !bodyEl.value) return;
-  rightPaneWidth.value = clampWorkspaceWidth(rightPaneWidth.value, bodyEl.value.clientWidth);
+  if (spaceFullView.value) return;
+  if (!spaces.spaceOpen.value || !bodyEl.value) return;
+  fitWorkspaceWidth(bodyEl.value.clientWidth);
 }
 
+/** 顶栏开互动列：已开→折叠（保留 tabs）；有 tabs 已折叠→展开；无 Tab→选择页。 */
 function toggleWorkspace(): void {
-  rightPane.value = rightPane.value === "workspace" ? "closed" : "workspace";
+  if (spaces.spaceOpen.value) {
+    onCollapseSpace();
+    return;
+  }
+  if (spaces.tabs.value.length > 0) {
+    spaces.expand();
+    return;
+  }
+  spaces.openPicker();
 }
 
-/** 群设置抽屉：已开则再点顶栏按钮收起，与工作区互斥。 */
+/** 群设置抽屉：已开则再点顶栏收起；不占互动列。 */
 function openChatSettings(): void {
-  rightPane.value = rightPane.value === "chat-settings" ? "closed" : "chat-settings";
+  chatSettingsOpen.value = !chatSettingsOpen.value;
 }
 
-function closeRightPane(): void {
-  rightPane.value = "closed";
+function closeChatSettings(): void {
+  chatSettingsOpen.value = false;
+}
+
+/** 关掉互动列 Tab 时同步 Guest：browser 藏起，preview 销毁。 */
+function disposeGuestForClosedSpaceTab(closed: SpaceTab | null): void {
+  if (!closed) return;
+  const cleanup = guestCleanupForClosedSpaceTab(closed);
+  if (cleanup.hideId) void window.agentUp?.guestBrowserSetVisible?.(cleanup.hideId, false);
+  if (cleanup.destroyId) void window.agentUp?.guestBrowserDestroy?.(cleanup.destroyId);
+  if (closed.kind !== "preview") return;
+  if (!threadPreview.open.value) return;
+  const recipe = threadPreview.active.value;
+  if (!recipe) return;
+  if (closed.recipeId && closed.recipeId !== recipe.id) return;
+  void threadPreview.stop(recipe);
+}
+
+function onCloseSpaceTab(id: string): void {
+  // 关 browser Tab 必须立刻藏起 WCV，否则会留在左侧露馅
+  disposeGuestForClosedSpaceTab(spaces.closeTab(id));
+}
+
+/** 关互动列 = 折叠：保留 tabs，Guest 只藏不毁。 */
+function onCollapseSpace(): void {
+  clearSpaceFullView();
+  spaces.collapse();
+  void window.agentUp?.guestBrowserHideAll?.();
+}
+
+/** Runtime 真 Browser Use 工具才 focus：打开/聚焦对应 guest（预热 /ensure 不发） */
+const unsubAgentFocus = window.agentUp?.onGuestBrowserAgentFocus?.((payload) => {
+  const id = payload && typeof payload.id === "string" ? payload.id : "";
+  if (id) spaces.openOrFocusAgentGuest(id);
+  else spaces.openOrFocus("browser");
+});
+const unsubTabOpened = window.agentUp?.onGuestBrowserTabOpened?.((payload) => {
+  const id = payload && typeof payload.id === "string" ? payload.id : "";
+  if (id) spaces.openOrFocusAgentGuest(id);
+});
+const unsubTabClosed = window.agentUp?.onGuestBrowserTabClosed?.((payload) => {
+  const id = payload && typeof payload.id === "string" ? payload.id : "";
+  if (!id) return;
+  const match = spaces.tabs.value.find(
+    (tab) => tab.kind === "browser" && guestIdForSpaceTab(tab) === id,
+  );
+  if (match) spaces.closeTab(match.id);
+});
+onBeforeUnmount(() => {
+  unsubAgentFocus?.();
+  unsubTabOpened?.();
+  unsubTabClosed?.();
+  void window.agentUp?.guestBrowserHideAll?.();
+});
+
+const activeGuestId = computed(() => {
+  const tab = spaces.activeTab.value;
+  if (!tab || spaces.pickerOpen.value) return null;
+  return guestIdForSpaceTab(tab);
+});
+watch(activeGuestId, (id) => {
+  if (!id || !isAgentBrowserGuestId(id)) return;
+  void window.agentUp?.guestBrowserSelectAgent?.(id);
+});
+const previewGuestId = computed(() => {
+  const tab = spaces.activeTab.value;
+  if (tab?.kind === "preview") return guestIdForSpaceTab(tab) ?? `preview-${tab.id}`;
+  return `preview-${tab?.recipeId ?? "idle"}`;
+});
+
+function onPickSpaceKind(kind: SpaceKind): void {
+  // Picker 不含 preview；预览 Tab 只由 threadPreview.open 自动 openOrFocus
+  spaces.addTab(kind, { forceNew: true });
 }
 
 async function renameRoomTitle(title: string): Promise<void> {
@@ -222,17 +330,29 @@ async function deleteRoom(): Promise<void> {
 }
 
 function onThreadResize(event: PointerEvent): void {
-  if (bodyEl.value) startRightPaneResize(event, bodyEl.value, "from-right");
+  if (!bodyEl.value) return;
+  // full 时拖分隔条：先退出 full，从对话行全宽起缩
+  prepareResizeFromFull();
+  startRightPaneResize(event, bodyEl.value, "from-right");
 }
 
-watch([bodyEl, rightPaneOpen], ([el, open]) => {
+watch([bodyEl, spaces.spaceOpen], ([el, open]) => {
   bodyResizeObserver?.disconnect();
   bodyResizeObserver = null;
+  if (!open) clearSpaceFullView();
   if (!el || !open) return;
   fitWorkspaceToBody();
   bodyResizeObserver = new ResizeObserver(fitWorkspaceToBody);
   bodyResizeObserver.observe(el);
 }, { flush: "post" });
+
+// 换群：full 仅当次有效（组件可能复用）
+watch(
+  () => props.room.id,
+  () => {
+    clearSpaceFullView();
+  },
+);
 
 watch(
   () => props.room.updatedAt,
@@ -496,23 +616,18 @@ watch(
     void threadPreview.refresh();
   },
 );
+// 启动预览 → 打开/聚焦 preview Tab；停预览时收起对应 Tab（切到其它 Tab 不杀进程）
 watch(
   () => threadPreview.open.value,
   (isOpen) => {
     if (isOpen) {
-      rightPane.value = "preview";
+      spaces.openOrFocus("preview", { recipeId: threadPreview.active.value?.id });
       return;
     }
-    if (rightPane.value === "preview") rightPane.value = "closed";
-  },
-);
-watch(
-  () => rightPane.value,
-  (pane, prev) => {
-    if (prev === "preview" && pane !== "preview" && threadPreview.open.value) {
-      const recipe = threadPreview.active.value;
-      if (recipe) void threadPreview.stop(recipe);
-    }
+    const previewIds = spaces.tabs.value
+      .filter((tab) => tab.kind === "preview")
+      .map((tab) => tab.id);
+    for (const id of previewIds) spaces.closeTab(id);
   },
 );
 provide(
@@ -640,7 +755,7 @@ provide(chatQueueBusyKey, computed(() => Boolean(props.busy)));
       :runtime-base-url="resolvedRuntimeBaseUrl"
       @update:open="processOpen = $event"
     />
-    <ChatPane :side-open="rightPaneOpen" @row="setBodyRow">
+    <ChatPane :space-open="spaceOpen" :space-full-view="spaceFullView" @row="setBodyRow">
       <template #header>
         <GroupHeader
           :room="room"
@@ -660,31 +775,69 @@ provide(chatQueueBusyKey, computed(() => Boolean(props.busy)));
       <template #dock>
         <PlanDock :suppressed="Boolean(approval || askUser || shellHang)" />
         <ShellHangDock :hang="shellHang" @decide="(action) => emit('shell-hang-decide', action)" />
-        <ApprovalDock :approval="approval" @decide="(allow, scope) => emit('decide', allow, scope)" />
+        <ApprovalDock
+          :approval="approval"
+          @decide="(allow, scope, browserEngine) => emit('decide', allow, scope, browserEngine)"
+        />
         <AskUserDock :ask-user="askUser" @answer="(answer) => emit('answer', answer)" />
       </template>
       <template #composer>
         <Composer />
       </template>
-      <template #resize />
-      <template #side>
-        <button
-          v-if="rightPaneOpen"
-          type="button"
-          class="absolute inset-0 z-10 bg-black/40 min-[730px]:hidden"
-          :aria-label="chatSettingsOpen ? t('chatSettingsClose') : t('wsClose')"
-          @click="closeRightPane"
-        />
-        <!-- 壳 class 见 RIGHT_PANE_SHELL_CLASS：relative 锚定拖条，z-40 压过对话列 -->
+      <!-- 群设置：盖在对话列内，不挤掉互动 Tab -->
+      <template #settings>
         <div
-          v-if="rightPaneOpen && token && userId && room.id"
-          :class="RIGHT_PANE_SHELL_CLASS"
-          :style="{ width: `${rightPaneWidth}px` }"
+          v-if="chatSettingsOpen && token && userId && room.id"
+          class="absolute inset-0 z-40 flex justify-end bg-black/40 min-[730px]:bg-transparent"
         >
-          <!-- 工作区 / 设置 / 预览共用左缘拖宽 -->
-          <RightPaneResizeHandle :start-resize="onThreadResize" />
+          <button
+            type="button"
+            class="absolute inset-0 min-[730px]:hidden"
+            :aria-label="t('chatSettingsClose')"
+            @click="closeChatSettings"
+          />
+          <div
+            class="relative z-10 h-full w-full max-w-md border-l border-rule bg-paper shadow-lg min-[730px]:max-w-sm"
+          >
+            <GroupSettingsPanel
+              :title="room.title ?? ''"
+              :members="roomMembers(room)"
+              :default-holder-id="room.defaultHolderId ?? roomMembers(room)[0]?.agentId ?? ''"
+              :agents="agents ?? []"
+              :avatars="avatarByAgent"
+              :busy="room.holderSpeaking === true || (room.taskIds?.length ?? 0) > 0"
+              :deleting="deleting"
+              :clearing-workspace="clearingWorkspace"
+              :rename-title="renameRoomTitle"
+              :set-members="setRoomMembers"
+              :clear-workspace="clearRoomWorkspace"
+              :delete-group="deleteRoom"
+              class="h-full w-full"
+              @close="closeChatSettings"
+            />
+          </div>
+        </div>
+      </template>
+      <template #resize />
+      <template #space>
+        <InteractionSpaceShell
+          v-if="spaceOpen && token && userId && room.id"
+          :tabs="spaceTabs"
+          :active-tab-id="spaceActiveTabId"
+          :picker-open="spacePickerOpen"
+          :width="rightPaneWidth"
+          :full-view="spaceFullView"
+          :start-resize="onThreadResize"
+          @select="spaces.setActive"
+          @close="onCloseSpaceTab"
+          @add="spaces.openPicker"
+          @toggle-full-view="toggleSpaceFullView"
+          @close-space="onCollapseSpace"
+          @pick="onPickSpaceKind"
+          @overlay-click="onCollapseSpace"
+        >
           <WorkspacePanel
-            v-if="workspaceOpen"
+            v-if="activeSpaceKind === 'workspace'"
             :token="token"
             :user-id="userId"
             :agent-id="`group:${room.id}`"
@@ -692,35 +845,31 @@ provide(chatQueueBusyKey, computed(() => Boolean(props.busy)));
             :generation="workspaceGeneration"
             :group="true"
             class="h-full w-full"
-            @close="closeRightPane"
           />
-          <GroupSettingsPanel
-            v-else-if="chatSettingsOpen"
-            :title="room.title ?? ''"
-            :members="roomMembers(room)"
-            :default-holder-id="room.defaultHolderId ?? roomMembers(room)[0]?.agentId ?? ''"
-            :agents="agents ?? []"
-            :avatars="avatarByAgent"
-            :busy="room.holderSpeaking === true || (room.taskIds?.length ?? 0) > 0"
-            :deleting="deleting"
-            :clearing-workspace="clearingWorkspace"
-            :rename-title="renameRoomTitle"
-            :set-members="setRoomMembers"
-            :clear-workspace="clearRoomWorkspace"
-            :delete-group="deleteRoom"
-            class="h-full w-full"
-            @close="closeRightPane"
-          />
-          <!-- 浏览器预览：复用工作区侧栏槽位与宽度 -->
           <EmbeddedPreviewPanel
-            v-else-if="previewPaneOpen"
+            v-else-if="activeSpaceKind === 'preview'"
             class="h-full w-full"
             :recipe="previewActive"
             :open="previewOpen"
             :busy="previewBusy"
+            :guest-id="previewGuestId"
+            :active="activeSpaceKind === 'preview' && !spacePickerOpen"
             @close="previewActive ? void threadPreview.stop(previewActive) : undefined"
           />
-        </div>
+          <GuestBrowserPanel
+            v-else-if="activeSpaceKind === 'browser'"
+            class="h-full w-full"
+            :guest-id="activeGuestId || AGENT_GUEST_BROWSER_ID"
+            :active="activeSpaceKind === 'browser' && !spacePickerOpen"
+          />
+          <RoutinesPanel
+            v-else-if="activeSpaceKind === 'routines'"
+            class="h-full w-full"
+            :token="token"
+            :user-id="userId"
+            :group-id="room.id"
+          />
+        </InteractionSpaceShell>
       </template>
     </ChatPane>
   </AuiProvider>

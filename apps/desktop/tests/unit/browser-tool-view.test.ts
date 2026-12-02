@@ -9,7 +9,7 @@ import {
   browserToolTitle,
   resolveBrowserToolName,
   shortBrowserUrl,
-} from "../../src/pages/conversation/components/chat-main/shared/thread/assistant-ui/tools/browser/browser-tool-view.js";
+} from "../../src/pages/conversation/components/chat-main/chat/thread/assistant-ui/tools/browser/browser-tool-view.js";
 
 it("认 mcp__playwright__* / mcp__browser__* 与大小写裸名", () => {
   expect(resolveBrowserToolName("mcp__playwright__browser_navigate")).toBe("browser_navigate");

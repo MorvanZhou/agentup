@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
 
-import { shellHangDecideView } from "../../src/pages/conversation/components/chat-main/shared/thread/assistant-ui/tools/shell/shell-hang-decide-view.js";
+import { shellHangDecideView } from "../../src/pages/conversation/components/chat-main/chat/thread/assistant-ui/tools/shell/shell-hang-decide-view.js";
 
 it("reads hang_id and action from args while result is pending", () => {
   const view = shellHangDecideView(

@@ -2,6 +2,7 @@ import { expect, test } from "./page-faults";
 
 import {
   conversationItem,
+  conversationItemWithStatus,
   expectComposerText,
   messagesNav,
   openAgents,
@@ -545,12 +546,14 @@ test("消息列表显示未读角标，选中后清除", async ({ page }) => {
     unread: { weather: 2 },
   });
   await signIn(page);
-  await expect(page.getByRole("button", { name: "Weaty，2 条未读" })).toBeVisible();
+  // 侧栏 aria 现夹岗位：Weaty，气象员，2 条未读
+  await expect(conversationItemWithStatus(page, "Weaty", "2 条未读")).toBeVisible();
   // 主导航角标与侧栏会话行汇总数一致（此处仅未读 2）。
   await expect(messagesNav(page)).toHaveAttribute("aria-label", /2 条未读/);
   await expect(messagesNav(page).locator("span").filter({ hasText: "2" })).toBeVisible();
-  await page.getByRole("button", { name: "Weaty，2 条未读" }).click();
-  await expect(page.getByRole("button", { name: "Weaty", exact: true })).toBeVisible();
+  await conversationItemWithStatus(page, "Weaty", "2 条未读").click();
+  await expect(conversationItem(page, "Weaty")).toBeVisible();
+  await expect(conversationItemWithStatus(page, "Weaty", "2 条未读")).toHaveCount(0);
 });
 
 test("插话没接住时退回老路子：停下当前回复，并以新的用户消息另起一条", async ({ page }) => {
@@ -651,7 +654,8 @@ test("stream 中切换会话或页面再回来，仍接回同一轮回复", asyn
   await expect(page.getByText("咳嗽三天")).toBeVisible();
 
   await conversationItem(page, "Weaty").click();
-  await expect(page.getByRole("button", { name: "呼吸科医生，正在回复" })).toBeVisible();
+  // 侧栏 aria 现夹岗位：呼吸科医生，医生，正在回复
+  await expect(conversationItemWithStatus(page, "呼吸科医生", "正在回复")).toBeVisible();
   await openMarket(page);
   await messagesNav(page).click();
   await conversationItem(page, "呼吸科医生").click();

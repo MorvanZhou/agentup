@@ -209,6 +209,7 @@ describe("summarizeApproval", () => {
       expect(summary.title).toBe("要使用 控制浏览器");
       expect(summary.target).toBe("https://example.com");
       expect(summary.description).toContain("不再按单个工具");
+      expect(summary.browserEngineChoice).toBe(true);
       expect(summary.scopes.map((item) => item.scope)).toEqual([
         "once",
         "session",

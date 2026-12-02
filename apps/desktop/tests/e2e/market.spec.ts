@@ -63,7 +63,8 @@ test("市场列出 Agent，并能招募Weaty", async ({ page }) => {
   await expect.poll(() => page.evaluate(() => window.openedVisit)).toBe("/tmp/agentup/users/patient-a/agents/weather");
 
   await messagesNav(page).click();
-  const conversation = page.getByRole("button", { name: "Weaty", exact: true });
+  // 侧栏 aria 含岗位，勿 exact 锁「Weaty」
+  const conversation = page.getByRole("button", { name: /^Weaty/ });
   await expect(conversation).toBeVisible();
   await expect(conversation).toContainText("暂无消息");
 });

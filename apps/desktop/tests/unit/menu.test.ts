@@ -1,7 +1,7 @@
 import { createRequire } from "node:module";
 import { expect, it, vi } from "vitest";
 
-const { applicationMenuTemplate } = createRequire(import.meta.url)("../../electron/menu.cjs") as {
+const { applicationMenuTemplate } = createRequire(import.meta.url)("../../electron/ui/menu.cjs") as {
   applicationMenuTemplate(options?: {
     platform?: string;
     onEraseLocalData?: () => void | Promise<void>;

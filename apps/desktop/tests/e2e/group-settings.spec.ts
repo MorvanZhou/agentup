@@ -6,12 +6,12 @@ import { installRuntime } from "./runtime";
 async function openGroupSettings(page: import("@playwright/test").Page, title: string): Promise<void> {
   await page.getByText(title, { exact: true }).first().click();
   await page.getByRole("button", { name: "群设置" }).click();
-  await expect(page.getByRole("menuitem", { name: "定时任务" })).toBeVisible();
+  // 日常任务已迁到互动列 Tab；顶栏更多菜单只剩群聊设置
   await page.getByRole("menuitem", { name: "群聊设置" }).click();
   await expect(page.getByRole("list", { name: "成员" })).toBeVisible();
 }
 
-test("有群时冷启动默认打开侧栏首位群，无需再点侧栏", async ({ page }) => {
+test("无记忆时有群冷启动默认打开侧栏首位群，无需再点侧栏", async ({ page }) => {
   await installRuntime(page, {
     recruited: ["weather", "respiratory-doctor"],
     localVersions: { weather: 1, "respiratory-doctor": 1 },
@@ -31,6 +31,59 @@ test("有群时冷启动默认打开侧栏首位群，无需再点侧栏", async
   // 主区已是群表面（标题 + 群设置），不是默认一对一私人助理
   await expect(page.getByRole("heading", { name: "启动小队", level: 1 })).toBeVisible();
   await expect(page.getByRole("button", { name: "群设置" })).toBeVisible();
+});
+
+test("冷启动恢复上次打开的群，而不是侧栏首位群", async ({ page }) => {
+  await installRuntime(page, {
+    recruited: ["weather", "respiratory-doctor"],
+    localVersions: { weather: 1, "respiratory-doctor": 1 },
+    openSurface: { kind: "group", id: "g-remember" },
+    groups: [
+      {
+        id: "g-first",
+        title: "首位小队",
+        updatedAt: 200,
+        members: [
+          { agentId: "weather", name: "Weaty" },
+          { agentId: "respiratory-doctor", name: "呼吸科医生" },
+        ],
+      },
+      {
+        id: "g-remember",
+        title: "记忆小队",
+        updatedAt: 100,
+        members: [
+          { agentId: "weather", name: "Weaty" },
+          { agentId: "respiratory-doctor", name: "呼吸科医生" },
+        ],
+      },
+    ],
+  });
+  await signIn(page);
+  await expect(page.getByRole("heading", { name: "记忆小队", level: 1 })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "首位小队", level: 1 })).toHaveCount(0);
+});
+
+test("冷启动恢复上次打开的单聊 Agent，即使侧栏有群", async ({ page }) => {
+  await installRuntime(page, {
+    recruited: ["weather", "respiratory-doctor"],
+    localVersions: { weather: 1, "respiratory-doctor": 1 },
+    openSurface: { kind: "agent", id: "weather" },
+    groups: [
+      {
+        id: "g-boot",
+        title: "启动小队",
+        updatedAt: 100,
+        members: [
+          { agentId: "weather", name: "Weaty" },
+          { agentId: "respiratory-doctor", name: "呼吸科医生" },
+        ],
+      },
+    ],
+  });
+  await signIn(page);
+  await expect(page.getByRole("heading", { name: "Weaty", exact: true })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "启动小队", level: 1 })).toHaveCount(0);
 });
 
 test("群设置可改名、加人，并展示姓名与岗位", async ({ page }) => {

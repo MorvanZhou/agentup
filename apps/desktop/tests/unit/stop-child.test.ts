@@ -3,7 +3,7 @@ import { createRequire } from "node:module";
 import { expect, it, vi } from "vitest";
 
 const { childAlive, stopChildProcess } = createRequire(import.meta.url)(
-  "../../electron/stop-child.cjs",
+  "../../electron/runtime/stop-child.cjs",
 ) as {
   childAlive: (child: { exitCode: number | null; signalCode: NodeJS.Signals | null }) => boolean;
   stopChildProcess: (

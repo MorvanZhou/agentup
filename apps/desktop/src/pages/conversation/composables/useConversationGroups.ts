@@ -32,6 +32,7 @@ import {
   groupSidebarPreview,
   groupUnreadKey,
 } from "../model/sidebar/group-sidebar";
+import { resolveStartupSurface } from "../model/sidebar/open-surface";
 import { THREAD_WINDOW_PAGE } from "../model/thread/thread-window";
 import { useGroupHolderStream } from "./useGroupHolderStream";
 
@@ -52,11 +53,16 @@ export function useConversationGroups() {
     conversations,
     attention,
     unread,
+    openSurface,
+    uiStateReady,
+    selectedId,
     pulseGroups,
     pullAttention,
     bumpUnread,
     clearUnread,
     announceReply,
+    rememberOpenSurface,
+    select,
   } = useDesktop();
   const api = new DesktopApi();
   const groups = ref<GroupRoom[]>([]);
@@ -152,8 +158,13 @@ export function useConversationGroups() {
     maybeOpenDefaultGroup();
   }
 
-  /** 重启 / 进会话页：群在侧栏最上，主区跟首位群；无群才回落单聊。 */
+  /**
+   * 冷启动主区：优先 state.json 记忆的 openSurface；
+   * 失效则回落侧栏首位群；再无则停在单聊 underlay。
+   * 须等 uiStateReady（/state 已拉），否则群列表会先到并误开默认群。
+   */
   function maybeOpenDefaultGroup(): void {
+    if (!uiStateReady.value) return;
     const userId = session.value?.userId ?? "";
     if (userId !== defaultSurfaceUserId) {
       defaultSurfaceUserId = userId;
@@ -164,13 +175,26 @@ export function useConversationGroups() {
       defaultSurfaceApplied = true;
       return;
     }
-    if (groups.value.length === 0) return;
-    const groupId = defaultSidebarGroupId(groups.value, {
-      attention: groupAttentionFromSnapshot(attention.value),
-      unread: unread.value,
+    const decision = resolveStartupSurface({
+      remembered: openSurface.value,
+      agentIds: conversations.value.map((agent) => agent.agentId),
+      groupIds: groups.value.map((room) => room.id),
+      defaultGroupId: defaultSidebarGroupId(groups.value, {
+        attention: groupAttentionFromSnapshot(attention.value),
+        unread: unread.value,
+      }),
     });
+    // 无群且无可用记忆时先不钉死，等群列表稍后到达再决定（与旧冷启动一致）。
+    if (decision.kind === "none" && groups.value.length === 0) return;
     defaultSurfaceApplied = true;
-    if (groupId) selectGroup(groupId);
+    if (decision.kind === "group" || decision.kind === "default-group") {
+      selectGroup(decision.id);
+      return;
+    }
+    if (decision.kind === "agent") {
+      const agent = conversations.value.find((item) => item.agentId === decision.id);
+      if (agent) select(agent);
+    }
   }
 
   function clearHitl(): void {
@@ -327,6 +351,7 @@ export function useConversationGroups() {
     }
     selectedGroupId.value = groupId;
     void clearUnread(groupUnreadKey(groupId));
+    void rememberOpenSurface({ kind: "group", id: groupId });
     syncHitlFromAttention(attention.value);
     // 切进开房立刻对齐 liveTurnId：轮询已降到 pulse 同拍，不能再等下一拍才连流。
     void reloadOpen();
@@ -403,14 +428,12 @@ export function useConversationGroups() {
         preferredDefault,
       );
       groups.value = [applyRoom(undefined, room), ...groups.value.filter((item) => item.id !== room.id)];
-      creating.value = false;
-      selectedGroupId.value = room.id;
       notePhases([room], "merge");
-      void clearUnread(groupUnreadKey(room.id));
+      // 走 selectGroup：清建群态、记 openSurface、对齐 live
+      selectGroup(room.id);
       picked.value = [];
       defaultHolderId.value = null;
       title.value = "";
-      clearHitl();
     } catch (error) {
       showToast(error instanceof Error ? error.message : needMembersMessage(), "error");
     } finally {
@@ -545,6 +568,11 @@ export function useConversationGroups() {
       knownPhases.value = nextPhases;
       void clearUnread(groupUnreadKey(groupId));
       if (selectedGroupId.value === groupId) closeSurface();
+      // 删掉记忆中的群：回落到当前单聊 underlay，避免冷启动对着幽灵 id
+      if (openSurface.value?.kind === "group" && openSurface.value.id === groupId) {
+        const agentId = selectedId.value;
+        if (agentId) void rememberOpenSurface({ kind: "agent", id: agentId });
+      }
     } catch (error) {
       showToast(
         error instanceof Error && error.message ? error.message : t("groupDeleteFailed"),
@@ -565,11 +593,15 @@ export function useConversationGroups() {
     void pullAttention();
   }
 
-  async function decideApproval(allow: boolean, scope: ApprovalScope = "once"): Promise<void> {
+  async function decideApproval(
+    allow: boolean,
+    scope: ApprovalScope = "once",
+    options?: { browserEngine?: "guest" | "system" },
+  ): Promise<void> {
     const current = session.value;
     const pending = approval.value;
     if (!current || !pending) return;
-    await api.decideApproval(current.token, pending.id, allow, scope);
+    await api.decideApproval(current.token, pending.id, allow, scope, options);
     approval.value = undefined;
     void pullAttention();
   }
@@ -725,6 +757,11 @@ export function useConversationGroups() {
     },
     { deep: true },
   );
+
+  // /state 晚于群列表到达时补一次冷启动选主区
+  watch(uiStateReady, (ready) => {
+    if (ready) maybeOpenDefaultGroup();
+  });
 
   onScopeDispose(() => {
     clearInterval(pollTimer);

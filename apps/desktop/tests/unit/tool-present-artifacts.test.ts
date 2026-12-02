@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
 
-import { presentArtifactsView } from "../../src/pages/conversation/components/chat-main/shared/thread/assistant-ui/tools/session/tool-present-artifacts.js";
+import { presentArtifactsView } from "../../src/pages/conversation/components/chat-main/chat/thread/assistant-ui/tools/session/tool-present-artifacts.js";
 
 it("present_artifacts 抽出 action、结果路径与清空态", () => {
   expect(

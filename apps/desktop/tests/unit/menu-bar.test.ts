@@ -6,7 +6,7 @@ const {
   createMenuBarController,
   menuBarImage,
   templateBitmapFromRgba,
-} = createRequire(import.meta.url)("../../electron/menu-bar.cjs") as {
+} = createRequire(import.meta.url)("../../electron/ui/menu-bar.cjs") as {
   applyMenuBarUnread: (
     count: unknown,
     tray: { setTitle: (title: string, options?: { fontType?: string }) => void } | null,

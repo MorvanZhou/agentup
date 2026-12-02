@@ -6,16 +6,27 @@ import type { UIMessage } from "ai";
 import { computed, onBeforeUnmount, provide, ref, shallowRef, toRef, watch } from "vue";
 import { useThreadPreview } from "../../../composables/useThreadPreview";
 import { provideThreadPreview } from "../../../model/thread/thread-preview";
-import EmbeddedPreviewPanel from "../shared/preview/EmbeddedPreviewPanel.vue";
-import PreviewPortConflictDialog from "../shared/preview/PreviewPortConflictDialog.vue";
-import RightPaneResizeHandle from "../shared/RightPaneResizeHandle.vue";
-import { RIGHT_PANE_SHELL_CLASS } from "../shared/right-pane-shell";
+import GuestBrowserPanel from "../space/browser/GuestBrowserPanel.vue";
+import EmbeddedPreviewPanel from "../space/preview/EmbeddedPreviewPanel.vue";
+import PreviewPortConflictDialog from "../space/preview/PreviewPortConflictDialog.vue";
+import InteractionSpaceShell from "../space/InteractionSpaceShell.vue";
+import RoutinesPanel from "../space/routines/RoutinesPanel.vue";
+import WorkspacePanel from "../space/workspace/WorkspacePanel.vue";
 
 import { DesktopApi } from "../../../../../shared/api/runtime";
 import ChatSettingsPanel from "./ChatSettingsPanel.vue";
-import WorkspacePanel from "../shared/workspace/WorkspacePanel.vue";
-import FollowUpQueueStrip from "../shared/FollowUpQueueStrip.vue";
-import FollowUpResumeDialog from "../shared/FollowUpResumeDialog.vue";
+import FollowUpQueueStrip from "../chat/FollowUpQueueStrip.vue";
+import FollowUpResumeDialog from "../chat/FollowUpResumeDialog.vue";
+import { useInteractionSpaces } from "../../../composables/useInteractionSpaces";
+import { interactionSpacesKey } from "../../../model/space/interaction-spaces";
+import {
+  AGENT_GUEST_BROWSER_ID,
+  guestCleanupForClosedSpaceTab,
+  guestIdForSpaceTab,
+  isAgentBrowserGuestId,
+  type SpaceKind,
+  type SpaceTab,
+} from "../../../model/space/space-kinds";
 
 import { useDesktop } from "../../../../../app/desktop";
 import { createAgentUpTransport } from "../../../../../shared/api/agent-transport";
@@ -41,7 +52,7 @@ import { t } from "../../../../../shared/model/ui/ui-locale";
 import { useDelegationFleet } from "../../../composables/useDelegationFleet";
 import { useWakeTurnStream } from "../../../composables/useWakeTurnStream";
 import { useWorkspacePaneWidth } from "../../../composables/usePaneWidth";
-import { clampWorkspaceWidth } from "../../../model/layout/pane-width";
+import { useSpaceFullView } from "../../../composables/useSpaceFullView";
 import { clearProcessFoldState } from "../../../model/message/process-fold-state";
 import {
   composerAttachKey,
@@ -68,18 +79,18 @@ import {
 } from "../../../model/thread/thread-earlier";
 import { threadRosterKey, type ThreadRoster } from "../../../model/thread/thread-roster";
 import type { IncomingDelegation } from "../../../model/sidebar/delegation-presence";
-import OrchestrationBar from "../shared/thread/assistant-ui/byproducts/OrchestrationBar.vue";
-import DelegationProcessDialog from "../shared/thread/assistant-ui/byproducts/DelegationProcessDialog.vue";
-import Thread from "../shared/thread/Thread.vue";
-import Composer from "../shared/thread/composer/Composer.vue";
-import ApprovalDock from "../shared/thread/dock/ApprovalDock.vue";
-import AskUserDock from "../shared/thread/dock/AskUserDock.vue";
-import PlanDock from "../shared/thread/dock/PlanDock.vue";
-import ShellHangDock from "../shared/thread/dock/ShellHangDock.vue";
+import OrchestrationBar from "../chat/thread/assistant-ui/byproducts/OrchestrationBar.vue";
+import DelegationProcessDialog from "../chat/thread/assistant-ui/byproducts/DelegationProcessDialog.vue";
+import Thread from "../chat/thread/Thread.vue";
+import Composer from "../chat/thread/composer/Composer.vue";
+import ApprovalDock from "../chat/thread/dock/ApprovalDock.vue";
+import AskUserDock from "../chat/thread/dock/AskUserDock.vue";
+import PlanDock from "../chat/thread/dock/PlanDock.vue";
+import ShellHangDock from "../chat/thread/dock/ShellHangDock.vue";
 import ConversationHeader from "./ConversationHeader.vue";
 import DelegationOccupancyBanner from "./DelegationOccupancyBanner.vue";
 import ThreadRunningBridge from "./ThreadRunningBridge.vue";
-import ChatPane from "../shared/ChatPane.vue";
+import ChatPane from "../chat/ChatPane.vue";
 
 const props = withDefaults(
   defineProps<{
@@ -115,7 +126,7 @@ const props = withDefaults(
   { active: true, busyTurn: null, incomingDelegations: () => [] },
 );
 const emit = defineEmits<{
-  decide: [allow: boolean, scope?: ApprovalScope];
+  decide: [allow: boolean, scope?: ApprovalScope, browserEngine?: "guest" | "system"];
   approval: [value: AgentUpApprovalData | undefined];
   askUser: [value: AgentUpAskUserData | undefined];
   shellHang: [value: AgentUpShellHangData | undefined];
@@ -285,6 +296,10 @@ watch(
   () => props.active,
   (active, prev) => {
     if (active && prev === false) clearProcessFoldState(props.agentId);
+    // 切走其它 Agent 时立刻藏 Guest：面板仍 v-show 挂着，不能靠 unmount
+    if (!active && prev === true) {
+      void window.agentUp?.guestBrowserHideAll?.();
+    }
   },
 );
 const clearing = ref(false);
@@ -401,77 +416,185 @@ async function clearPendingFollowUps(): Promise<void> {
 }
 provide(threadActionsKey, threadActions);
 
-/** 右侧抽屉：工作空间 / 对话配置 / 浏览器预览 互斥（同槽同宽）。 */
-type RightPane = "closed" | "workspace" | "chat-settings" | "preview";
-const rightPane = ref<RightPane>("closed");
-const rightPaneOpen = computed(() => rightPane.value !== "closed");
-const workspaceOpen = computed(() => rightPane.value === "workspace");
-const chatSettingsOpen = computed(() => rightPane.value === "chat-settings");
-const previewPaneOpen = computed(() => rightPane.value === "preview");
+/** 互动列多 Tab；对话设置单独盖在对话列内，不占业务槽。 */
+const spaces = useInteractionSpaces();
+provide(interactionSpacesKey, spaces);
+const chatSettingsOpen = ref(false);
 const workspaceGeneration = ref(0);
 const bodyEl = ref<HTMLElement | null>(null);
-const { width: rightPaneWidth, startResize: startRightPaneResize } = useWorkspacePaneWidth();
+const {
+  width: rightPaneWidth,
+  startResize: startRightPaneResize,
+  fitToContainer: fitWorkspaceWidth,
+} = useWorkspacePaneWidth();
+const {
+  fullView: spaceFullView,
+  toggleFullView: toggleSpaceFullView,
+  clearFullView: clearSpaceFullView,
+  prepareResizeFromFull,
+} = useSpaceFullView({ width: rightPaneWidth, bodyEl });
 let bodyResizeObserver: ResizeObserver | null = null;
+
+const activeSpaceKind = computed(() => spaces.activeTab.value?.kind ?? null);
+/** 模板用：spaces 内嵌套 ref 不会自动解包 */
+const spaceOpen = computed(() => spaces.spaceOpen.value);
+const spaceTabs = computed(() => spaces.tabs.value);
+const spaceActiveTabId = computed(() => spaces.activeTabId.value);
+const spacePickerOpen = computed(() => spaces.pickerOpen.value);
+/** 顶栏侧栏钮按下态：互动列开着（含仅新建选择页） */
+const workspaceOpen = spaceOpen;
 
 function setBodyRow(el: HTMLElement | null): void {
   bodyEl.value = el;
 }
 
+/** 打开互动列 / 对话行变宽：按记住的占比还原，而不是死守上次像素。full 时跳过以免改掉进前宽。 */
 function fitWorkspaceToBody(): void {
-  if (!rightPaneOpen.value || !bodyEl.value) return;
-  rightPaneWidth.value = clampWorkspaceWidth(rightPaneWidth.value, bodyEl.value.clientWidth);
+  if (spaceFullView.value) return;
+  if (!spaces.spaceOpen.value || !bodyEl.value) return;
+  fitWorkspaceWidth(bodyEl.value.clientWidth);
 }
 
+/** 顶栏开互动列：已开→折叠（保留 tabs）；有 tabs 已折叠→展开；无 Tab→选择页。 */
 function toggleWorkspace(): void {
-  rightPane.value = rightPane.value === "workspace" ? "closed" : "workspace";
+  if (spaces.spaceOpen.value) {
+    onCollapseSpace();
+    return;
+  }
+  if (spaces.tabs.value.length > 0) {
+    spaces.expand();
+    return;
+  }
+  spaces.openPicker();
 }
 
 function openChatSettings(): void {
-  rightPane.value = "chat-settings";
+  chatSettingsOpen.value = true;
 }
 
-function closeRightPane(): void {
-  rightPane.value = "closed";
+function closeChatSettings(): void {
+  chatSettingsOpen.value = false;
 }
 
-// 启动预览 → 右侧栏切到 preview（与 Workspace 同槽）；停预览 / 离开 preview 槽 → 互相同步
+/** 关掉互动列 Tab 时同步 Guest：browser 藏起，preview 销毁。 */
+function disposeGuestForClosedSpaceTab(closed: SpaceTab | null): void {
+  if (!closed) return;
+  const cleanup = guestCleanupForClosedSpaceTab(closed);
+  if (cleanup.hideId) void window.agentUp?.guestBrowserSetVisible?.(cleanup.hideId, false);
+  if (cleanup.destroyId) void window.agentUp?.guestBrowserDestroy?.(cleanup.destroyId);
+  if (closed.kind !== "preview") return;
+  if (!threadPreview.open.value) return;
+  const recipe = threadPreview.active.value;
+  if (!recipe) return;
+  if (closed.recipeId && closed.recipeId !== recipe.id) return;
+  void threadPreview.stop(recipe);
+}
+
+function onCloseSpaceTab(id: string): void {
+  // 关 browser Tab 必须立刻藏起 WCV，否则会留在 (0,0) 左侧露馅
+  disposeGuestForClosedSpaceTab(spaces.closeTab(id));
+}
+
+/** 关互动列 = 折叠：保留 tabs，Guest 只藏不毁（popup 可再展开）。 */
+function onCollapseSpace(): void {
+  clearSpaceFullView();
+  spaces.collapse();
+  void window.agentUp?.guestBrowserHideAll?.();
+}
+
+/** Runtime 真 Browser Use 工具才 focus：打开/聚焦对应 guest 的 browser 空间（预热 /ensure 不发） */
+const unsubAgentFocus = window.agentUp?.onGuestBrowserAgentFocus?.((payload) => {
+  if (!props.active) return;
+  const id = payload && typeof payload.id === "string" ? payload.id : "";
+  if (id) spaces.openOrFocusAgentGuest(id);
+  else spaces.openOrFocus("browser");
+});
+/** window.open / browser_tabs new → 侧栏多开一页（复用 Space browser Tab） */
+const unsubTabOpened = window.agentUp?.onGuestBrowserTabOpened?.((payload) => {
+  if (!props.active) return;
+  const id = payload && typeof payload.id === "string" ? payload.id : "";
+  if (id) spaces.openOrFocusAgentGuest(id);
+});
+const unsubTabClosed = window.agentUp?.onGuestBrowserTabClosed?.((payload) => {
+  if (!props.active) return;
+  const id = payload && typeof payload.id === "string" ? payload.id : "";
+  if (!id) return;
+  const match = spaces.tabs.value.find(
+    (tab) => tab.kind === "browser" && guestIdForSpaceTab(tab) === id,
+  );
+  if (match) spaces.closeTab(match.id);
+});
+onBeforeUnmount(() => {
+  unsubAgentFocus?.();
+  unsubTabOpened?.();
+  unsubTabClosed?.();
+  void window.agentUp?.guestBrowserHideAll?.();
+});
+
+const activeGuestId = computed(() => {
+  const tab = spaces.activeTab.value;
+  if (!tab || spaces.pickerOpen.value) return null;
+  return guestIdForSpaceTab(tab);
+});
+// 用户点侧栏 Agent Tab → 与 browser_tabs select 同步当前操作页
+watch(activeGuestId, (id) => {
+  if (!props.active || !id || !isAgentBrowserGuestId(id)) return;
+  void window.agentUp?.guestBrowserSelectAgent?.(id);
+});
+const previewGuestId = computed(() => {
+  const tab = spaces.activeTab.value;
+  if (!tab || tab.kind !== "preview") return `preview-${previewActive.value?.id ?? "idle"}`;
+  return guestIdForSpaceTab(tab) ?? `preview-${tab.id}`;
+});
+
+function onPickSpaceKind(kind: SpaceKind): void {
+  // Picker 不含 preview；预览 Tab 只由 threadPreview.open 自动 openOrFocus
+  spaces.addTab(kind, { forceNew: true });
+}
+
+// 启动预览 → 打开/聚焦 preview Tab；停预览时若当前是该 recipe 的 Tab 则关掉
 watch(
   () => threadPreview.open.value,
   (isOpen) => {
     if (isOpen) {
-      rightPane.value = "preview";
+      spaces.openOrFocus("preview", { recipeId: threadPreview.active.value?.id });
       return;
     }
-    if (rightPane.value === "preview") rightPane.value = "closed";
-  },
-);
-watch(
-  () => rightPane.value,
-  (pane, prev) => {
-    if (prev === "preview" && pane !== "preview" && threadPreview.open.value) {
-      const recipe = threadPreview.active.value;
-      if (recipe) void threadPreview.stop(recipe);
-    }
+    const previewIds = spaces.tabs.value
+      .filter((tab) => tab.kind === "preview")
+      .map((tab) => tab.id);
+    for (const id of previewIds) spaces.closeTab(id);
   },
 );
 
 function onThreadResize(event: PointerEvent): void {
   if (!bodyEl.value) return;
-  // 拖 thread 右缘：右移缩小右侧栏，左移放大右侧栏
+  // full 时拖分隔条：先退出 full，从对话行全宽起缩
+  prepareResizeFromFull();
+  // 拖 thread 右缘：右移缩小互动列，左移放大互动列
   startRightPaneResize(event, bodyEl.value, "from-right");
 }
 
 watch(
-  [bodyEl, rightPaneOpen],
+  [bodyEl, spaces.spaceOpen],
   ([el, open]) => {
     bodyResizeObserver?.disconnect();
     bodyResizeObserver = null;
+    if (!open) clearSpaceFullView();
     if (!el || !open) return;
     fitWorkspaceToBody();
     bodyResizeObserver = new ResizeObserver(() => fitWorkspaceToBody());
     bodyResizeObserver.observe(el);
   },
   { flush: "post" },
+);
+
+// 切走本会话：full 仅当次有效
+watch(
+  () => props.active,
+  (active) => {
+    if (!active) clearSpaceFullView();
+  },
 );
 
 onBeforeUnmount(() => {
@@ -550,7 +673,7 @@ const config = AuiConfig({
       @update:open="processOpen = $event"
       @cancelled="noteFleetCancelled"
     />
-    <ChatPane :side-open="rightPaneOpen" @row="setBodyRow">
+    <ChatPane :space-open="spaceOpen" :space-full-view="spaceFullView" @row="setBodyRow">
       <template #header>
         <ConversationHeader
           :workspace-open="workspaceOpen"
@@ -581,7 +704,10 @@ const config = AuiConfig({
       <template #dock>
         <PlanDock :suppressed="Boolean(approval || askUser || shellHang)" />
         <ShellHangDock :hang="shellHang" @decide="(action) => emit('shell-hang-decide', action)" />
-        <ApprovalDock :approval="approval" @decide="(allow, scope) => emit('decide', allow, scope)" />
+        <ApprovalDock
+          :approval="approval"
+          @decide="(allow, scope, browserEngine) => emit('decide', allow, scope, browserEngine)"
+        />
         <AskUserDock :ask-user="askUser" @answer="(answer) => emit('answer', answer)" />
         <!-- 已排队消息：本地 Agent App 接入下回合中的新消息 -->
         <FollowUpQueueStrip
@@ -604,51 +730,82 @@ const config = AuiConfig({
       <template #composer>
         <Composer />
       </template>
-      <template #resize />
-      <template #side>
-        <button
-          v-if="rightPaneOpen"
-          type="button"
-          class="absolute inset-0 z-10 bg-black/40 min-[730px]:hidden"
-          :aria-label="chatSettingsOpen ? t('chatSettingsClose') : t('wsClose')"
-          @click="closeRightPane"
-        />
-        <!-- 壳 class 见 RIGHT_PANE_SHELL_CLASS：relative 锚定拖条，z-40 压过对话列 -->
+      <!-- 对话设置：盖在对话列内，不挤掉互动 Tab -->
+      <template #settings>
         <div
-          v-if="rightPaneOpen && agentId && token && userId"
-          :class="RIGHT_PANE_SHELL_CLASS"
-          :style="{ width: `${rightPaneWidth}px` }"
+          v-if="chatSettingsOpen && agentId && token && userId"
+          class="absolute inset-0 z-40 flex justify-end bg-black/40 min-[730px]:bg-transparent"
         >
-          <!-- 工作区 / 设置 / 预览共用左缘拖宽（避免预览 iframe 抢指针） -->
-          <RightPaneResizeHandle :start-resize="onThreadResize" />
+          <button
+            type="button"
+            class="absolute inset-0 min-[730px]:hidden"
+            :aria-label="t('chatSettingsClose')"
+            @click="closeChatSettings"
+          />
+          <div
+            class="relative z-10 h-full w-full max-w-md border-l border-rule bg-paper shadow-lg min-[730px]:max-w-sm"
+          >
+            <ChatSettingsPanel
+              :token="token"
+              :user-id="userId"
+              :agent-id="agentId"
+              class="h-full w-full"
+              @close="closeChatSettings"
+            />
+          </div>
+        </div>
+      </template>
+      <template #resize />
+      <template #space>
+        <InteractionSpaceShell
+          v-if="spaceOpen && agentId && token && userId"
+          :tabs="spaceTabs"
+          :active-tab-id="spaceActiveTabId"
+          :picker-open="spacePickerOpen"
+          :width="rightPaneWidth"
+          :full-view="spaceFullView"
+          :start-resize="onThreadResize"
+          @select="spaces.setActive"
+          @close="onCloseSpaceTab"
+          @add="spaces.openPicker"
+          @toggle-full-view="toggleSpaceFullView"
+          @close-space="onCollapseSpace"
+          @pick="onPickSpaceKind"
+          @overlay-click="onCollapseSpace"
+        >
           <WorkspacePanel
-            v-if="workspaceOpen"
+            v-if="activeSpaceKind === 'workspace'"
             :token="token"
             :user-id="userId"
             :agent-id="agentId"
             :personal="extras.personal"
             :generation="workspaceGeneration"
             class="h-full w-full"
-            @close="closeRightPane"
           />
-          <ChatSettingsPanel
-            v-else-if="chatSettingsOpen"
-            :token="token"
-            :user-id="userId"
-            :agent-id="agentId"
-            class="h-full w-full"
-            @close="closeRightPane"
-          />
-          <!-- 浏览器预览：复用工作区侧栏槽位与宽度 -->
           <EmbeddedPreviewPanel
-            v-else-if="previewPaneOpen"
+            v-else-if="activeSpaceKind === 'preview'"
             class="h-full w-full"
             :recipe="previewActive"
             :open="previewOpen"
             :busy="previewBusy"
+            :guest-id="previewGuestId"
+            :active="Boolean(active) && activeSpaceKind === 'preview' && !spacePickerOpen"
             @close="previewActive ? void threadPreview.stop(previewActive) : undefined"
           />
-        </div>
+          <GuestBrowserPanel
+            v-else-if="activeSpaceKind === 'browser'"
+            class="h-full w-full"
+            :guest-id="activeGuestId || AGENT_GUEST_BROWSER_ID"
+            :active="Boolean(active) && activeSpaceKind === 'browser' && !spacePickerOpen"
+          />
+          <RoutinesPanel
+            v-else-if="activeSpaceKind === 'routines'"
+            class="h-full w-full"
+            :token="token"
+            :user-id="userId"
+            :agent-id="agentId"
+          />
+        </InteractionSpaceShell>
       </template>
     </ChatPane>
   </AuiProvider>

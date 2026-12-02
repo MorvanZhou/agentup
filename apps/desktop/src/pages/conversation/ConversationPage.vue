@@ -23,14 +23,15 @@ import { useAgentChat } from "./composables/useAgentChat";
 import { useConversationGroups } from "./composables/useConversationGroups";
 import { useAsyncFleetWorking } from "./composables/useAsyncFleetWorking";
 import { useSidebarPaneWidth } from "./composables/usePaneWidth";
+import { SIDEBAR_RAIL_WIDTH } from "./model/layout/pane-width";
 import {
   buildConversationRows,
   childHitlHintsFromAttention,
-  hasRecruitedMarketAgent,
 } from "./model/sidebar/conversation-row";
 import { groupAttentionFromSnapshot } from "./model/sidebar/group-sidebar";
 import type { ThreadExtras } from "./model/thread/thread-extras";
 import type { ThreadRoster } from "./model/thread/thread-roster";
+import { isAgentThreadSurfaceActive } from "./model/thread/thread-active";
 import { mountedThreads, pruneVisited, rememberVisited } from "./model/thread/visited-threads";
 import { useProviderSettings } from "../settings/composables/useProviderSettings";
 
@@ -40,10 +41,20 @@ const router = useRouter();
 const route = useRoute();
 const emptyMessages: UIMessage[] = [];
 const layoutEl = ref<HTMLElement | null>(null);
-const { width: sidebarWidth, startResize: startSidebarResize } = useSidebarPaneWidth();
+const {
+  width: sidebarWidth,
+  collapsed: sidebarCollapsed,
+  toggleCollapsed: toggleSidebarCollapsed,
+  startResize: startSidebarResize,
+} = useSidebarPaneWidth();
+
+/** 折叠时用轨宽，展开时用可拖宽度。 */
+const conversationSidebarCss = computed(() =>
+  sidebarCollapsed.value ? `${SIDEBAR_RAIL_WIDTH}px` : `${sidebarWidth.value}px`,
+);
 
 function onSidebarResize(event: PointerEvent): void {
-  if (!layoutEl.value) return;
+  if (!layoutEl.value || sidebarCollapsed.value) return;
   startSidebarResize(event, layoutEl.value, "from-left");
 }
 
@@ -204,8 +215,6 @@ const rows = computed(() => {
     },
   });
 });
-/** 尚无第三方招募时，侧栏展示去市场引导。 */
-const showRecruitNudge = computed(() => !hasRecruitedMarketAgent(conversations.value));
 /** 群 HITL 不点亮单聊角标，单独喂给群侧栏行。 */
 const groupAttention = computed(() => groupAttentionFromSnapshot(attention.value));
 const threads = computed(() => mountedThreads(visitedAgentIds.value, chat.loadEpoch.value));
@@ -310,9 +319,14 @@ const emptyExtras = computed<ThreadExtras>(() => ({
   modelLoaded: providerSettings.loaded.value,
 }));
 
-function decide(agentId: string, allow: boolean, scope: ApprovalScope = "once"): void {
+function decide(
+  agentId: string,
+  allow: boolean,
+  scope: ApprovalScope = "once",
+  options?: { browserEngine?: "guest" | "system" },
+): void {
   if (!session.value) return;
-  void chat.decide(agentId, session.value.token, allow, scope).then(() => pullAttention());
+  void chat.decide(agentId, session.value.token, allow, scope, options).then(() => pullAttention());
 }
 
 function answerAsk(agentId: string, answer: AskUserAnswer): void {
@@ -471,6 +485,11 @@ function onTurnEnd(agentId: string, preview: string, messages: UIMessage[]): voi
 
 const groupSurface = computed(() => Boolean(roomGroups.openRoom.value) || roomGroups.creating.value);
 
+// 切进群聊层：底下 AgentThread 的 selected 常仍保留，active 必须变假并立刻藏 Guest WCV
+watch(groupSurface, (on) => {
+  if (on) void window.agentUp?.guestBrowserHideAll?.();
+});
+
 /** 只有会话页在前台时才算「正在看」，切到市场 / 设置后横幅照常弹。 */
 const bannerPageActive = ref(false);
 
@@ -582,9 +601,9 @@ const threadRoster = computed((): ThreadRoster => ({
   <div
     ref="layoutEl"
     class="grid h-full min-h-0 grid-rows-[auto_minmax(0,1fr)] overflow-hidden bg-paper min-[730px]:grid-cols-[var(--conversation-sidebar)_minmax(0,1fr)] min-[730px]:grid-rows-1"
-    :style="{ '--conversation-sidebar': `${sidebarWidth}px` }"
+    :style="{ '--conversation-sidebar': conversationSidebarCss }"
   >
-    <!-- 会话侧栏（微信列表面） -->
+    <!-- 会话侧栏（微信列表面；可折成头像轨） -->
     <aside class="relative flex min-h-0 min-w-0 flex-col border-r border-rule bg-paper text-foreground">
       <AgentSidebar
         :rows="rows"
@@ -592,12 +611,14 @@ const threadRoster = computed((): ThreadRoster => ({
         :selected-group-id="roomGroups.selectedGroupId.value"
         :group-attention="groupAttention"
         :creating-group="roomGroups.creating.value"
-        :show-recruit-nudge="showRecruitNudge"
+        :collapsed="sidebarCollapsed"
         @select="selectAgent"
         @select-group="roomGroups.selectGroup"
         @create-group="roomGroups.beginCreate"
+        @toggle-collapsed="toggleSidebarCollapsed"
       />
       <button
+        v-if="!sidebarCollapsed"
         type="button"
         class="app-no-drag absolute inset-y-0 right-0 z-10 hidden w-1.5 translate-x-1/2 cursor-col-resize border-0 bg-transparent p-0 outline-none transition duration-200 hover:bg-muted focus-visible:bg-muted/80 min-[730px]:block"
         aria-label="调整会话列表宽度"
@@ -651,7 +672,7 @@ const threadRoster = computed((): ThreadRoster => ({
           @cancel-queue="roomGroups.cancelQueue"
           @stop="roomGroups.stop"
           @answer="roomGroups.answerAsk"
-          @decide="(allow, scope) => roomGroups.decideApproval(allow, scope)"
+          @decide="(allow, scope, browserEngine) => roomGroups.decideApproval(allow, scope, { browserEngine })"
           @shell-hang-decide="roomGroups.decideShellHang"
         />
       </div>
@@ -668,7 +689,11 @@ const threadRoster = computed((): ThreadRoster => ({
           :messages="chat.histories.value[thread.agentId] ?? emptyMessages"
           :extras="extrasFor(thread.agentId)"
           :roster="threadRoster"
-          :active="selected?.agentId === thread.agentId"
+          :active="isAgentThreadSurfaceActive({
+            groupSurface,
+            selectedAgentId: selected?.agentId,
+            threadAgentId: thread.agentId,
+          })"
           :approval="chat.approvals.value[thread.agentId]"
           :ask-user="chat.askUsers.value[thread.agentId]"
           :shell-hang="chat.shellHangs.value[thread.agentId]"
@@ -684,7 +709,7 @@ const threadRoster = computed((): ThreadRoster => ({
           :clear-history="() => clearHistory(thread.agentId)"
           :set-remark="(remark) => setRemark(thread.agentId, remark)"
           :dismiss="() => dismiss(thread.agentId)"
-          @decide="(allow, scope) => decide(thread.agentId, allow, scope)"
+          @decide="(allow, scope, browserEngine) => decide(thread.agentId, allow, scope, { browserEngine })"
           @approval="chat.setApproval(thread.agentId, $event)"
           @ask-user="chat.setAskUser(thread.agentId, $event)"
           @shell-hang="chat.setShellHang(thread.agentId, $event)"

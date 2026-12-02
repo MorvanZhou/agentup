@@ -39,6 +39,21 @@ function seedProviders(root: string) {
   setModelEnabled(root, { templateId: "ollama", modelId: "deepseek-r1:8b" }, true);
 }
 
+/**
+ * script 直跑经宿主 command tool：Win 默认 PowerShell，引号路径必须用 call operator；
+ * Unix 走 bash，用 JSON 引号即可。勿写跨 shell 不兼容的 `"exe" args`。
+ */
+function nodeViaHostCommandTool(args: string[]): string {
+  if (process.platform === "win32") {
+    const exe = process.execPath.replace(/'/g, "''");
+    const rest = args
+      .map((a) => (/[\s"']/.test(a) ? `'${a.replace(/'/g, "''")}'` : a))
+      .join(" ");
+    return `& '${exe}' ${rest}`;
+  }
+  return [process.execPath, ...args].map((a) => JSON.stringify(a)).join(" ");
+}
+
 it("parses interval and 5-field cron triggers and rejects invalid expressions", () => {
   expect(() => validateScheduleTrigger({ kind: "interval", expr: "0m", timezone: "UTC" })).toThrow();
   expect(() => validateScheduleTrigger({ kind: "cron", expr: "99 * * * *", timezone: "UTC" })).toThrow();
@@ -581,7 +596,7 @@ it("script executionMode runs command directly without any LLM model, captures s
         user_id: "guest",
         title: "纯脚本日报拉取",
         executionMode: "script",
-        command: `"${process.execPath}" ATTACHMENTS/job.mjs`,
+        command: nodeViaHostCommandTool(["ATTACHMENTS/job.mjs"]),
         prompt: "",
         scope: { type: "agent", agentId: "personal-assistant" },
         trigger: { kind: "interval", expr: "1h", timezone: "UTC" },
@@ -612,7 +627,8 @@ it("script executionMode runs command directly without any LLM model, captures s
       modelRef: unknown;
       artifacts: Array<{ path: string }>;
     } | null = null;
-    for (let i = 0; i < 60; i += 1) {
+    // Win 冷启 powershell+node 可能更慢，多轮轮询
+    for (let i = 0; i < 120; i += 1) {
       const r = await fetch(
         `${server.url}/schedules/${created.schedule.id}/runs/${run.id}?user_id=guest`,
         { headers },
@@ -622,10 +638,10 @@ it("script executionMode runs command directly without any LLM model, captures s
         finishedRun = data.run;
         break;
       }
-      await new Promise((res) => setTimeout(res, 25));
+      await new Promise((res) => setTimeout(res, 50));
     }
     expect(llmInvocations).toBe(0);
-    expect(finishedRun?.status).toBe("completed");
+    expect(finishedRun?.status, `error=${finishedRun?.error ?? "null"}`).toBe("completed");
     expect(finishedRun?.modelRef).toBeNull();
     expect(finishedRun?.summary).toContain("## Daily Metrics");
     expect(finishedRun?.summary).toContain("Status: GREEN");
@@ -637,7 +653,10 @@ it("script executionMode runs command directly without any LLM model, captures s
       headers,
       body: JSON.stringify({
         user_id: "guest",
-        command: `"${process.execPath}" -e "console.log('partial-out'); console.error('boom-err'); process.exit(2);"`,
+        command: nodeViaHostCommandTool([
+          "-e",
+          "console.log('partial-out'); console.error('boom-err'); process.exit(2);",
+        ]),
       }),
     });
     expect(patchRes.status).toBe(200);
@@ -649,7 +668,7 @@ it("script executionMode runs command directly without any LLM model, captures s
     });
     const failStart = (await failTrigger.json()) as { run: { id: string } };
     let failedRun: NonNullable<typeof finishedRun> | null = null;
-    for (let i = 0; i < 60; i += 1) {
+    for (let i = 0; i < 120; i += 1) {
       const r = await fetch(
         `${server.url}/schedules/${created.schedule.id}/runs/${failStart.run.id}?user_id=guest`,
         { headers },
@@ -659,10 +678,10 @@ it("script executionMode runs command directly without any LLM model, captures s
         failedRun = data.run;
         break;
       }
-      await new Promise((res) => setTimeout(res, 25));
+      await new Promise((res) => setTimeout(res, 50));
     }
     expect(llmInvocations).toBe(0);
-    expect(failedRun?.status).toBe("failed");
+    expect(failedRun?.status, `error=${failedRun?.error ?? "null"}`).toBe("failed");
     expect(failedRun?.summary).toContain("partial-out");
     expect(failedRun?.error).toContain("boom-err");
   } finally {

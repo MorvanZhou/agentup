@@ -8,7 +8,7 @@ import {
   isToolFailureOutput,
   unwrapAgentUpMcpShell,
   unwrapSdkToolResultText,
-} from "../../components/chat-main/shared/thread/assistant-ui/tools/shared/tool-args";
+} from "../../components/chat-main/chat/thread/assistant-ui/tools/shared/tool-args";
 import {
   buildTriggerFromPreset,
   localTimezone,

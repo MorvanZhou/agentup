@@ -19,6 +19,11 @@ import {
   consumePendingScheduleDraft,
   type PendingScheduleDraft,
 } from "./model/schedule-draft";
+import {
+  conversationReturnRoute,
+  isScheduleFromConversation,
+  withScheduleFromConversation,
+} from "./model/schedule-nav";
 
 const FORM_ID = "schedule-editor-form";
 
@@ -146,7 +151,7 @@ async function onSubmit(input: ScheduleFormSubmitPayload): Promise<void> {
       await router.replace({
         name: "schedules-detail",
         params: { scheduleId: saved.id },
-        ...(shouldTest ? { query: { test: "1" } } : {}),
+        query: detailQuery(shouldTest),
       });
     } else {
       const { removeFiles: _unusedRemove, ...createPayload } = input;
@@ -163,7 +168,7 @@ async function onSubmit(input: ScheduleFormSubmitPayload): Promise<void> {
       await router.replace({
         name: "schedules-detail",
         params: { scheduleId: created.id },
-        ...(shouldTest ? { query: { test: "1" } } : {}),
+        query: detailQuery(shouldTest),
       });
     }
   } catch (err) {
@@ -187,6 +192,7 @@ async function handleTestAction(): Promise<void> {
       await router.replace({
         name: "schedules-detail",
         params: { scheduleId: editingId.value },
+        query: detailQuery(false),
       });
     } catch (err) {
       showToast(err instanceof Error ? err.message : "执行失败", "error");
@@ -202,7 +208,22 @@ async function handleTestAction(): Promise<void> {
   }
 }
 
+/** 保留 from=conversation，便于详情页返回对话区。 */
+function detailQuery(test: boolean): Record<string, string> {
+  const query: Record<string, string> = {};
+  if (test) query.test = "1";
+  if (isScheduleFromConversation(route.query)) {
+    return withScheduleFromConversation(query);
+  }
+  return query;
+}
+
 function goBack(): void {
+  // 从会话互动列进来：返回对话区
+  if (isScheduleFromConversation(route.query)) {
+    void router.replace(conversationReturnRoute());
+    return;
+  }
   if (isEdit.value && editingId.value) {
     void router.replace({
       name: "schedules-detail",

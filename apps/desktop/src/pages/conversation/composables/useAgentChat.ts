@@ -183,10 +183,11 @@ export function useAgentChat(
     token: string,
     allow: boolean,
     scope: ApprovalScope = "once",
+    options?: { browserEngine?: "guest" | "system" },
   ): Promise<void> {
     const approval = approvals.value[agentId];
     if (!approval) return;
-    await api.decideApproval(token, approval.id, allow, scope);
+    await api.decideApproval(token, approval.id, allow, scope, options);
     clearApprovalById(approval.id);
   }
 

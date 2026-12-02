@@ -3,7 +3,7 @@
  */
 import { describe, expect, it } from "vitest";
 
-import MentionPicker from "../../src/pages/conversation/components/chat-main/shared/thread/composer/chips/MentionPicker.vue";
+import MentionPicker from "../../src/pages/conversation/components/chat-main/chat/thread/composer/chips/MentionPicker.vue";
 import { mountView } from "./mount-view";
 
 describe("mention picker", () => {

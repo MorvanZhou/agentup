@@ -355,7 +355,9 @@ export function runHost(opts) {
     fs.writeFileSync(tmp, `${port}\n`, "utf8");
     fs.renameSync(tmp, paths.port);
     fs.writeFileSync(paths.lock, String(process.pid));
-    hub.spawnUpstream();
+    void hub.spawnUpstream().catch((error) => {
+      console.error("browser mcp host initial upstream failed", error);
+    });
   });
 
   const shutdown = () => {
@@ -402,5 +404,7 @@ export function runStandalone(opts) {
     hub.killUpstream("SIGTERM");
   });
 
-  hub.spawnUpstream();
+  void hub.spawnUpstream().catch((error) => {
+    console.error("browser mcp standalone upstream failed", error);
+  });
 }

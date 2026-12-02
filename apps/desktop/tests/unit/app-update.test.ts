@@ -9,7 +9,7 @@ const {
   pickManualInstallFile,
   resolveDownloadUrl,
   checkForAppUpdate,
-} = createRequire(import.meta.url)("../../electron/app-update.cjs") as {
+} = createRequire(import.meta.url)("../../electron/update/app-update.cjs") as {
   parseUpdateYml(text: string): {
     version: string;
     files: Array<{ url: string; sha512: string; size?: number }>;

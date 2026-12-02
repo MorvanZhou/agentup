@@ -8,7 +8,7 @@ import {
   computerToolDetail,
   computerToolTitle,
   resolveComputerToolName,
-} from "../../src/pages/conversation/components/chat-main/shared/thread/assistant-ui/tools/computer/computer-tool-view.js";
+} from "../../src/pages/conversation/components/chat-main/chat/thread/assistant-ui/tools/computer/computer-tool-view.js";
 
 it("只认 mcp__computer__*，不认裸名 click / browser", () => {
   expect(resolveComputerToolName("mcp__computer__click")).toBe("click");

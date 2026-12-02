@@ -285,10 +285,12 @@ export async function decideApproval(
   approvalId: string,
   allow: boolean,
   scope: "once" | "session" | "agent" = "once",
+  options?: { browserEngine?: "guest" | "system" },
 ): Promise<void> {
   await http.request(`/approvals/${encodeURIComponent(approvalId)}`, token, {
     allow,
     ...(allow && scope !== "once" ? { scope } : {}),
+    ...(allow && options?.browserEngine ? { browserEngine: options.browserEngine } : {}),
   });
 }
 

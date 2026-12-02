@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, inject } from "vue";
+import { computed, inject, ref } from "vue";
 import {
   CircleDotIcon,
   HourglassIcon,
@@ -22,6 +22,8 @@ import {
 
 const props = defineProps<{
   row: ConversationRow;
+  /** 折叠轨：只显示头像与红点。 */
+  compact?: boolean;
 }>();
 
 const emit = defineEmits<{ select: [] }>();
@@ -49,17 +51,40 @@ const timeLabel = computed(() =>
   formatSidebarTimeLabel(props.row.lastActiveAt, uiLocale.value),
 );
 const awaitingLabel = computed(() => previewLabel.value);
+const roleLabel = computed(() => props.row.agent.role?.trim() || "");
 const ariaLabel = computed(() => {
   const parts = [displayName.value];
+  if (roleLabel.value) parts.push(roleLabel.value);
   if (awaitingUser.value) parts.push(previewLabel.value);
   else {
     if (showWorking.value) parts.push(t("sideWorking"));
     if (delegationLine.value) parts.push(delegationLine.value);
     else if (badge.value) parts.push(tf("sideUnread", { n: badge.value }));
+    else if (previewLabel.value) parts.push(previewLabel.value);
   }
   if (timeLabel.value) parts.push(timeLabel.value);
   return parts.join("，");
 });
+
+const tipOpen = ref(false);
+const tipStyle = ref<Record<string, string>>({});
+const tipEl = ref<HTMLElement | null>(null);
+
+function showTip(): void {
+  const el = tipEl.value;
+  if (!el) return;
+  const box = el.getBoundingClientRect();
+  tipStyle.value = {
+    top: `${Math.round(box.top + box.height / 2)}px`,
+    left: `${Math.round(box.right + 8)}px`,
+    transform: "translateY(-50%)",
+  };
+  tipOpen.value = true;
+}
+
+function hideTip(): void {
+  tipOpen.value = false;
+}
 
 /** 点头像开资料，不切换当前会话 */
 function openAgentProfile(): void {
@@ -81,8 +106,60 @@ function openAgentProfile(): void {
 </script>
 
 <template>
+  <!-- 折叠轨：略小头像 + 悬停浮层（名称 / 岗位 / 最近对话） -->
+  <div
+    v-if="compact"
+    ref="tipEl"
+    class="relative flex w-full justify-center py-1.5"
+    @mouseenter="showTip"
+    @mouseleave="hideTip"
+    @focusin="showTip"
+    @focusout="hideTip"
+  >
+    <button
+      type="button"
+      class="relative flex size-10 items-center justify-center rounded-lg border-0 bg-transparent outline-none transition duration-200 hover:bg-muted focus-visible:ring-2 focus-visible:ring-accent/40"
+      :class="{ 'bg-muted': row.selected }"
+      :aria-label="ariaLabel"
+      :aria-current="row.selected ? 'true' : undefined"
+      @click="emit('select')"
+    >
+      <AgentAvatar :name="displayName" :avatar-url="row.agent.avatarUrl" size="md" />
+      <span
+        v-if="showWorking"
+        class="pointer-events-none absolute -top-0.5 -right-0.5 grid size-4 place-items-center rounded-full bg-paper text-accent shadow-sm ring-1 ring-rule"
+        aria-hidden="true"
+      >
+        <LoaderCircleIcon class="size-3 animate-spin motion-reduce:animate-none" />
+      </span>
+      <span
+        v-else-if="badge"
+        class="pointer-events-none absolute -top-0.5 -right-0.5 grid min-h-4 min-w-4 place-items-center rounded-full bg-destructive px-0.5 text-[10px] leading-none font-semibold text-white"
+        aria-hidden="true"
+      >
+        {{ badge }}
+      </span>
+    </button>
+    <Teleport to="body">
+      <div
+        v-if="tipOpen"
+        class="pointer-events-none fixed z-[200] w-56 rounded-xl border border-rule bg-bubble p-2.5 shadow-md"
+        :style="tipStyle"
+        role="tooltip"
+      >
+        <p class="m-0 truncate text-sm font-semibold text-foreground">{{ displayName }}</p>
+        <p v-if="roleLabel" class="m-0 mt-0.5 truncate text-xs text-muted-foreground">
+          {{ roleLabel }}
+        </p>
+        <p class="m-0 mt-1.5 line-clamp-2 text-xs leading-snug text-muted-foreground">
+          {{ previewLabel || t("sideWorking") }}
+        </p>
+      </div>
+    </Teleport>
+  </div>
   <!-- 会话列表项：头像单独可点开资料；更新 / 助理设置已迁到会话顶栏 -->
   <div
+    v-else
     class="group grid grid-cols-[auto_minmax(0,1fr)] items-stretch transition duration-200 hover:bg-muted"
     :class="{ 'bg-muted!': row.selected }"
   >

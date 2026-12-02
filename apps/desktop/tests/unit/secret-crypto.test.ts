@@ -2,7 +2,7 @@ import { createRequire } from "node:module";
 
 import { expect, it } from "vitest";
 
-const { createSecretCrypto } = createRequire(import.meta.url)("../../electron/secret-crypto.cjs") as {
+const { createSecretCrypto } = createRequire(import.meta.url)("../../electron/auth/secret-crypto.cjs") as {
   createSecretCrypto: (deps: {
     safeStorage: {
       isEncryptionAvailable(): boolean;

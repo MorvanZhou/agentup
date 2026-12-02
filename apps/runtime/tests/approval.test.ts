@@ -141,6 +141,77 @@ it("lets host agentup MCP run like builtins, still asks for platform capabilitie
   );
 });
 
+it("Browser Use allow with browserEngine writes runtime choice file", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "agentup-browser-engine-appr-"));
+  const broker = new ApprovalBroker(root);
+  const handler = await bindToolHandler(broker);
+  broker.subscribe((request) => {
+    broker.decide(request.id, true, "once", { browserEngine: "system" });
+  });
+  await expect(
+    handler(
+      {
+        type: "tool_call",
+        toolCallId: "br-engine-1",
+        toolName: "mcp__browser__browser_navigate",
+        input: { url: "https://example.com" },
+      },
+      { signal: undefined },
+    ),
+  ).resolves.toBeUndefined();
+  const { readBrowserEngineChoice } = await import("../src/session/mcp/browser-engine-choice.js");
+  expect(readBrowserEngineChoice(root)).toBe("system");
+});
+
+it("once-scoped Browser Use allow still covers later browser/playwright tools in this session", async () => {
+  // 主按钮 historically 发 once；大功能键须晋升为 session，否则每步再弹审
+  const broker = new ApprovalBroker();
+  const handler = await bindToolHandler(broker);
+  const seen = vi.fn();
+  broker.subscribe((request) => {
+    seen(request);
+    broker.decide(request.id, true, "once");
+  });
+
+  await expect(
+    handler(
+      {
+        type: "tool_call",
+        toolCallId: "br-once-1",
+        toolName: "mcp__browser__browser_navigate",
+        input: { url: "https://example.com" },
+      },
+      { signal: undefined },
+    ),
+  ).resolves.toBeUndefined();
+  expect(seen).toHaveBeenCalledTimes(1);
+
+  seen.mockClear();
+  await expect(
+    handler(
+      {
+        type: "tool_call",
+        toolCallId: "br-once-2",
+        toolName: "mcp__browser__browser_click",
+        input: { element: "Submit" },
+      },
+      { signal: undefined },
+    ),
+  ).resolves.toBeUndefined();
+  await expect(
+    handler(
+      {
+        type: "tool_call",
+        toolCallId: "pw-once-1",
+        toolName: "mcp__playwright__browser_navigate",
+        input: { url: "http://127.0.0.1:4173" },
+      },
+      { signal: undefined },
+    ),
+  ).resolves.toBeUndefined();
+  expect(seen).not.toHaveBeenCalled();
+});
+
 it("session-scoped Browser Use allow covers playwright and browser tools together", async () => {
   const broker = new ApprovalBroker();
   const handler = await bindToolHandler(broker);

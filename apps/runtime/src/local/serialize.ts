@@ -66,6 +66,7 @@ export function serializeState(state: UserState) {
     unread: state.unread,
     previews: state.previews,
     last_active_at: state.lastActiveAt,
+    open_surface: state.openSurface,
     command_allow: state.commandAllow,
   };
 }

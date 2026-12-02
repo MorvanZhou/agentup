@@ -15,7 +15,7 @@ const {
   normalizeBannerTarget,
   parseNoticeDeepLink,
   showSystemBanner,
-} = createRequire(import.meta.url)("../../electron/system-banner.cjs") as {
+} = createRequire(import.meta.url)("../../electron/ui/system-banner.cjs") as {
   buildWindowsToastXml: (input: unknown) => string;
   flashTaskbarAttention: (deps: {
     platform?: string;

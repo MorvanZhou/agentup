@@ -1,7 +1,7 @@
 {
   "name": "@agentup/desktop",
   "productName": "AgentUp",
-  "version": "0.1.34",
+  "version": "0.1.35",
   "description": "AgentUp desktop — 本机 AI Agent 工作台",
   "author": "AgentUp",
   "private": true,
@@ -11,8 +11,8 @@
     "dev": "vite",
     "build": "vite build",
     "start": "electron electron/main.cjs",
-    "pack:mac": "node ./electron/pack-mac.cjs",
-    "pack:win": "node ./electron/pack-win.cjs",
+    "pack:mac": "node ./electron/pack/pack-mac.cjs",
+    "pack:win": "node ./electron/pack/pack-win.cjs",
     "test": "vitest run",
     "test:e2e": "playwright test"
   },
@@ -47,7 +47,7 @@
   "build": {
     "appId": "com.agentup.app",
     "productName": "AgentUp",
-    "afterPack": "./electron/after-pack.cjs",
+    "afterPack": "./electron/pack/after-pack.cjs",
     "directories": {
       "output": "../../dist/${os}"
     },
@@ -109,7 +109,7 @@
       "allowToChangeInstallationDirectory": true,
       "createDesktopShortcut": "always",
       "artifactName": "${productName}-${version}-setup.${ext}",
-      "include": "electron/installer.nsh",
+      "include": "electron/pack/installer.nsh",
       "preCompressedFileExtensions": [
         ".avi",
         ".mov",

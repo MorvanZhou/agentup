@@ -1,9 +1,11 @@
 import { expect, test } from "./page-faults";
 
-import { signIn } from "./helpers";
+import { openInteractionSpace, signIn } from "./helpers";
 import { installRuntime } from "./runtime";
 
-test("主导航进入定时任务空态、从单聊与群聊下拉直达创建表单并测试运行查看产物", async ({ page }) => {
+test("主导航进入定时任务空态、从单聊与群聊互动列日常任务直达创建表单并测试运行查看产物", async ({
+  page,
+}) => {
   await installRuntime(page, {
     recruited: ["weather", "respiratory-doctor"],
     localVersions: { weather: 1, "respiratory-doctor": 1 },
@@ -31,10 +33,15 @@ test("主导航进入定时任务空态、从单聊与群聊下拉直达创建�
 
   await signIn(page);
 
-  // 1. 从群聊顶栏菜单进入「定时任务」：直接进创建表单（预填当前群），并附带可选依赖文件
+  // 1. 群聊：互动列 → 日常任务 → 新建任务（预填当前群）；顶栏⋯不再有「定时任务」
   await expect(page.getByRole("heading", { name: "运维值班群", level: 1 })).toBeVisible();
   await page.getByRole("button", { name: "群设置" }).click();
-  await page.getByRole("menuitem", { name: "定时任务" }).click();
+  await expect(page.getByRole("menuitem", { name: "群聊设置" })).toBeVisible();
+  await expect(page.getByRole("menuitem", { name: "定时任务" })).toHaveCount(0);
+  await page.keyboard.press("Escape");
+
+  await openInteractionSpace(page, "routines");
+  await page.getByRole("button", { name: "新建任务" }).click();
 
   const submitBtn = page.getByTestId("schedule-submit-button");
   await expect(submitBtn).toBeDisabled();
@@ -81,12 +88,15 @@ test("主导航进入定时任务空态、从单聊与群聊下拉直达创建�
   await expect(page.getByRole("menuitem", { name: "删除" })).toBeVisible();
   await page.keyboard.press("Escape");
 
-  // 3. 单聊顶栏下拉「定时任务」同样直达创建表单（预填当前 Agent）；旧入口「对话设置」仍在
+  // 3. 单聊：⋯仍有「对话设置」；日常任务改走互动列
   await page.getByRole("link", { name: "消息" }).click();
   await page.getByText("Weaty", { exact: true }).first().click();
   await page.getByRole("button", { name: "会话菜单" }).click();
   await expect(page.getByRole("menuitem", { name: "对话设置" })).toBeVisible();
-  await page.getByRole("menuitem", { name: "定时任务" }).click();
+  await expect(page.getByRole("menuitem", { name: "定时任务" })).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  await openInteractionSpace(page, "routines");
+  await page.getByRole("button", { name: "新建任务" }).click();
   await expect(page.getByTestId("schedule-submit-button")).toBeVisible();
   await expect(page.locator("#schedule-title-input")).toBeVisible();
 });

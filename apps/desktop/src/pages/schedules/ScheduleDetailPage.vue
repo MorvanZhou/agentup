@@ -32,6 +32,11 @@ import {
 import { showToast } from "../../shared/model/ui/toast";
 import { t, tf, uiLocale } from "../../shared/model/ui/ui-locale";
 import {
+  conversationReturnRoute,
+  isScheduleFromConversation,
+  withScheduleFromConversation,
+} from "./model/schedule-nav";
+import {
   formatFileSize,
   formatRunDuration,
   formatScheduleStatusLabel,
@@ -207,14 +212,23 @@ onBeforeUnmount(() => {
 });
 
 function goBack(): void {
+  // 从会话互动列进来：返回对话区，而不是全页任务列表
+  if (isScheduleFromConversation(route.query)) {
+    void router.push(conversationReturnRoute());
+    return;
+  }
   void router.push({ name: "schedules" });
 }
 
 function goEdit(): void {
   if (!schedule.value) return;
+  const query = isScheduleFromConversation(route.query)
+    ? withScheduleFromConversation()
+    : {};
   void router.push({
     name: "schedules-edit",
     params: { scheduleId: schedule.value.id },
+    query,
   });
 }
 

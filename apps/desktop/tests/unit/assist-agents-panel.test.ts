@@ -2,7 +2,7 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { ref } from "vue";
 
-import AssistAgentsPanel from "../../src/pages/conversation/components/chat-main/shared/thread/assistant-ui/byproducts/AssistAgentsPanel.vue";
+import AssistAgentsPanel from "../../src/pages/conversation/components/chat-main/chat/thread/assistant-ui/byproducts/AssistAgentsPanel.vue";
 import { resetAssistStartMsCacheForTests } from "../../src/pages/conversation/model/message/assist-elapsed.js";
 import type { AssistAgentRef } from "../../src/pages/conversation/model/message/message-assistants.js";
 import {

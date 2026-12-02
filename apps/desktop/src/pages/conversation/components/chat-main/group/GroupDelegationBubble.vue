@@ -24,9 +24,9 @@ import {
 } from "../../../model/group/group-delegation";
 import { t, tf } from "../../../../../shared/model/ui/ui-locale";
 import { selectionToPlainText } from "../../../model/composer/copy-text";
-import DelegationProcessProducts from "../shared/thread/assistant-ui/byproducts/DelegationProcessProducts.vue";
-import ReplyModelMark from "../shared/thread/assistant-ui/ReplyModelMark.vue";
-import ChatBubble from "../shared/ChatBubble.vue";
+import DelegationProcessProducts from "../chat/thread/assistant-ui/byproducts/DelegationProcessProducts.vue";
+import ReplyModelMark from "../chat/thread/assistant-ui/ReplyModelMark.vue";
+import ChatBubble from "../chat/ChatBubble.vue";
 
 const props = defineProps<{ card: GroupDelegationCard }>();
 const profileHost = inject(agentProfileHostKey, null);

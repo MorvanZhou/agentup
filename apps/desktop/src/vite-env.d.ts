@@ -15,6 +15,17 @@ interface AgentUpSession {
   token: string;
 }
 
+interface GuestBrowserState {
+  id: string;
+  url: string;
+  title: string;
+  loading: boolean;
+  canGoBack: boolean;
+  canGoForward: boolean;
+  visible: boolean;
+  role: string;
+}
+
 interface Window {
   agentUp?: {
     /** Electron `process.platform`，如 darwin / win32 / linux */
@@ -44,6 +55,49 @@ interface Window {
     openHostPath?(target: string): Promise<void>;
     /** 用系统浏览器打开 http(s) 链接（OAuth 等）。 */
     openExternal?(url: string): Promise<void>;
+    /** 互动列 Guest WebContentsView */
+    guestBrowserCreate?(input?: {
+      id?: string;
+      url?: string;
+      role?: string;
+    }): Promise<GuestBrowserState | null>;
+    guestBrowserDestroy?(id: string): Promise<void>;
+    guestBrowserNavigate?(id: string, url: string): Promise<GuestBrowserState | null>;
+    guestBrowserSetBounds?(
+      id: string,
+      bounds: { x: number; y: number; width: number; height: number },
+    ): Promise<GuestBrowserState | null>;
+    guestBrowserSetVisible?(id: string, visible: boolean): Promise<GuestBrowserState | null>;
+    guestBrowserFocusVisible?(
+      id: string,
+      bounds: { x: number; y: number; width: number; height: number },
+    ): Promise<GuestBrowserState | null>;
+    guestBrowserHideAll?(): Promise<void>;
+    guestBrowserGoBack?(id: string): Promise<GuestBrowserState | null>;
+    guestBrowserGoForward?(id: string): Promise<GuestBrowserState | null>;
+    guestBrowserReload?(id: string): Promise<GuestBrowserState | null>;
+    guestBrowserGetState?(id: string): Promise<GuestBrowserState | null>;
+    guestBrowserEnsureAgent?(): Promise<{
+      id: string;
+      cdpEndpoint: string;
+      controlPort: number;
+    }>;
+    guestBrowserSelectAgent?(id: string): Promise<GuestBrowserState | null>;
+    onGuestBrowserState?(listener: (state: GuestBrowserState) => void): () => void;
+    onGuestBrowserAgentFocus?(
+      listener: (payload: { id: string; cdpEndpoint: string }) => void,
+    ): () => void;
+    onGuestBrowserTabOpened?(
+      listener: (payload: {
+        id: string;
+        url?: string;
+        openerId?: string;
+        currentId?: string;
+      }) => void,
+    ): () => void;
+    onGuestBrowserTabClosed?(
+      listener: (payload: { id: string; currentId?: string }) => void,
+    ): () => void;
     oauthLoopbackStart?(locale?: "zh" | "en"): Promise<{ loopbackUri: string; port: number }>;
     oauthLoopbackWait?(timeoutMs?: number): Promise<{ code: string }>;
     oauthLoopbackTakePending?(): Promise<{ code: string } | null>;

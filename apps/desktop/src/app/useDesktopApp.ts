@@ -10,6 +10,7 @@ import {
   groupAttentionBlockedCount,
   groupAttentionFromSnapshot,
 } from "../pages/conversation/model/sidebar/group-sidebar";
+import { resolveStartupAgentId } from "../pages/conversation/model/sidebar/open-surface";
 import { DesktopApi, DesktopApiError } from "../shared/api/runtime";
 import type { AttentionSnapshot, BackgroundJobDto, DelegationTaskDto } from "../shared/api/runtime/chat";
 import type { GroupRoom } from "../shared/api/runtime/groups";
@@ -19,6 +20,7 @@ import {
   PERSONAL_ASSISTANT_ID,
   type AgentCard,
   type ChatFontSize,
+  type OpenSurface,
   type PersonalAssistantProfile,
   type Session,
   type ThemeMode,
@@ -101,6 +103,10 @@ export function useDesktopApp(api = new DesktopApi()) {
   const unread = ref<Record<string, number>>({});
   const previews = ref<Record<string, string>>({});
   const lastActiveAt = ref<Record<string, number>>({});
+  /** 与 state.json openSurface 对齐；冷启动恢复主区。 */
+  const openSurface = ref<OpenSurface | null>(null);
+  /** refresh 已拉过 /state 后才允许冷启动选主区，避免群列表先到抢默认群。 */
+  const uiStateReady = ref(false);
   const themeMode = ref<ThemeMode>("system");
   const chatFontSize = ref<ChatFontSize>("md");
   const skipEditResendConfirm = ref(false);
@@ -492,6 +498,8 @@ export function useDesktopApp(api = new DesktopApi()) {
     const accountForAvatar = !guest && isAccountSession(session.value) ? session.value : null;
     const stale = () => epoch !== refreshEpoch || !session.value;
     const alignLocaleOnLogin = options.alignLocaleOnLogin === true;
+    // 换账号 / 重拉期间先挡住冷启动选主区，等本轮 /state 写入 openSurface。
+    uiStateReady.value = false;
 
     // 本机优先：先提交本机+磁盘投影到侧栏；账号头像续签与远端对齐并行、不挡首屏
     await loadAgentsLocalFirst({
@@ -527,19 +535,25 @@ export function useDesktopApp(api = new DesktopApi()) {
       unread.value = state.unread;
       previews.value = state.previews;
       lastActiveAt.value = state.lastActiveAt;
+      openSurface.value = state.openSurface;
     } catch {
       if (stale()) return;
       unread.value = {};
       previews.value = {};
       lastActiveAt.value = {};
+      openSurface.value = null;
     }
+    // 无论 /state 成功与否，本轮已对齐过 UI 状态，允许冷启动选主区。
+    uiStateReady.value = true;
     await pullAttention();
     if (stale() || !session.value) return;
     await syncPreferences(token, userId, guest, alignLocaleOnLogin);
     if (stale()) return;
-    if (!conversations.value.some((agent) => agent.agentId === selectedId.value)) {
-      selectedId.value = conversations.value[0]?.agentId ?? "";
-    }
+    selectedId.value = resolveStartupAgentId({
+      currentSelectedId: selectedId.value,
+      agentIds: conversations.value.map((agent) => agent.agentId),
+      remembered: openSurface.value,
+    });
     if (selectedId.value) void clearUnread(selectedId.value);
   }
 
@@ -677,6 +691,7 @@ export function useDesktopApp(api = new DesktopApi()) {
   function select(agent: AgentCard): void {
     selectedId.value = agent.agentId;
     void clearUnread(agent.agentId);
+    void rememberOpenSurface({ kind: "agent", id: agent.agentId });
   }
 
   /**
@@ -721,11 +736,13 @@ export function useDesktopApp(api = new DesktopApi()) {
     nextUnread: Record<string, number>,
     nextPreviews: Record<string, string>,
     nextLastActiveAt: Record<string, number>,
+    nextOpenSurface: OpenSurface | null = openSurface.value,
   ): Promise<void> {
     if (!session.value) return;
     unread.value = nextUnread;
     previews.value = nextPreviews;
     lastActiveAt.value = nextLastActiveAt;
+    openSurface.value = nextOpenSurface;
     try {
       const saved = await api.saveState(
         session.value.token,
@@ -733,13 +750,26 @@ export function useDesktopApp(api = new DesktopApi()) {
         nextUnread,
         nextPreviews,
         nextLastActiveAt,
+        nextOpenSurface,
       );
       unread.value = saved.unread;
       previews.value = saved.previews;
       lastActiveAt.value = saved.lastActiveAt;
+      openSurface.value = saved.openSurface;
     } catch {
       /* 保持内存状态；下次 refresh 再对齐 */
     }
+  }
+
+  /** 写入主区表面到 state.json（与 unread 等同仓）；同值跳过。 */
+  async function rememberOpenSurface(surface: OpenSurface): Promise<void> {
+    if (
+      openSurface.value?.kind === surface.kind &&
+      openSurface.value.id === surface.id
+    ) {
+      return;
+    }
+    await persistState(unread.value, previews.value, lastActiveAt.value, surface);
   }
 
   /** 回合结束：写入侧栏预览与最近活跃；非当前会话时累加未读。 */
@@ -1042,6 +1072,8 @@ export function useDesktopApp(api = new DesktopApi()) {
     unread.value = {};
     previews.value = {};
     lastActiveAt.value = {};
+    openSurface.value = null;
+    uiStateReady.value = false;
     attention.value = emptyAttention();
     pulseFleets.value = emptyPulseFleets();
     pulseGroups.value = [];
@@ -1085,6 +1117,9 @@ export function useDesktopApp(api = new DesktopApi()) {
     unread,
     previews,
     lastActiveAt,
+    openSurface,
+    uiStateReady,
+    rememberOpenSurface,
     attention,
     pulseFleets,
     pulseGroups,

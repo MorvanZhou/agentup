@@ -16,8 +16,8 @@ import { showToast } from "../../../../../shared/model/ui/toast";
 import { t } from "../../../../../shared/model/ui/ui-locale";
 import { injectThreadActions } from "../../../model/thread/thread-actions";
 import { injectThreadExtras } from "../../../model/thread/thread-extras";
-import ApprovalScopePicker from "../shared/settings/ApprovalScopePicker.vue";
-import SettingsDrawerFrame from "../shared/settings/SettingsDrawerFrame.vue";
+import ApprovalScopePicker from "../chat/settings/ApprovalScopePicker.vue";
+import SettingsDrawerFrame from "../chat/settings/SettingsDrawerFrame.vue";
 
 const props = defineProps<{
   token: string;

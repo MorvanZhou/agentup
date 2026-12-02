@@ -74,12 +74,19 @@ export interface AgentCard {
 
 export type CommandAllowScope = "session" | "agent";
 
+/** 与 runtime state.json 同形：上次打开的主区表面。 */
+export type OpenSurface =
+  | { kind: "agent"; id: string }
+  | { kind: "group"; id: string };
+
 export interface UserState {
   unread: Record<string, number>;
   /** 侧栏最新消息预览；正文真相仍在 sessions/。 */
   previews: Record<string, string>;
   /** 侧栏排序用：各 Agent 最近一轮对话结束时间（毫秒）。 */
   lastActiveAt: Record<string, number>;
+  /** 冷启动恢复主区；无记忆为 null。 */
+  openSurface: OpenSurface | null;
   commandAllow: Record<string, CommandAllowScope>;
 }
 

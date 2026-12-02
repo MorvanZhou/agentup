@@ -16,12 +16,13 @@ import {
   writeUiState,
 } from "../src/local/user/state.js";
 
-it("persists unread, previews, lastActiveAt and command allow under state.json", () => {
+it("persists unread, previews, lastActiveAt, openSurface and command allow under state.json", () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "agentup-state-"));
   expect(readState(root, "patient-a")).toEqual({
     unread: {},
     previews: {},
     lastActiveAt: {},
+    openSurface: null,
     commandAllow: {},
     delegationAllow: {},
     toolAllow: {},
@@ -33,12 +34,14 @@ it("persists unread, previews, lastActiveAt and command allow under state.json",
     { weather: 2, "respiratory-doctor": 0 },
     { weather: "明天晴吗" },
     { weather: 1_700_000_000_000 },
+    { kind: "agent", id: "weather" },
   );
   setCommandAllow(root, "patient-a", "weather", "session");
   expect(readState(root, "patient-a")).toEqual({
     unread: { weather: 2 },
     previews: { weather: "明天晴吗" },
     lastActiveAt: { weather: 1_700_000_000_000 },
+    openSurface: { kind: "agent", id: "weather" },
     commandAllow: { weather: "session" },
     delegationAllow: {},
     toolAllow: {},
@@ -49,23 +52,33 @@ it("persists unread, previews, lastActiveAt and command allow under state.json",
   }
 });
 
-it("keeps previews when unread and command allow change", () => {
+it("keeps openSurface when unread updates omit it, and accepts null to clear", () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "agentup-state-keep-"));
-  writeUiState(root, "patient-a", { weather: 1 }, { weather: "晴" }, { weather: 10 });
+  writeUiState(
+    root,
+    "patient-a",
+    { weather: 1 },
+    { weather: "晴" },
+    { weather: 10 },
+    { kind: "group", id: "g-boot" },
+  );
   setCommandAllow(root, "patient-a", "weather", "agent");
   writeUiState(root, "patient-a", { weather: 3 }, { weather: "晴" }, { weather: 20 });
   expect(readState(root, "patient-a")).toEqual({
     unread: { weather: 3 },
     previews: { weather: "晴" },
     lastActiveAt: { weather: 20 },
+    openSurface: { kind: "group", id: "g-boot" },
     commandAllow: { weather: "agent" },
     delegationAllow: {},
     toolAllow: {},
     pathMountAllow: {},
   });
+  writeUiState(root, "patient-a", { weather: 3 }, { weather: "晴" }, { weather: 20 }, null);
+  expect(readState(root, "patient-a").openSurface).toBeNull();
 });
 
-it("defaults missing previews and lastActiveAt in legacy state.json", () => {
+it("defaults missing previews, lastActiveAt and openSurface in legacy state.json", () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "agentup-state-req-"));
   const dir = path.join(root, "users", "patient-a");
   fs.mkdirSync(dir, { recursive: true });
@@ -77,6 +90,7 @@ it("defaults missing previews and lastActiveAt in legacy state.json", () => {
     unread: {},
     previews: {},
     lastActiveAt: {},
+    openSurface: null,
     commandAllow: { weather: "session" },
     delegationAllow: {},
     toolAllow: {},
@@ -84,14 +98,22 @@ it("defaults missing previews and lastActiveAt in legacy state.json", () => {
   });
 });
 
-it("clears chat UI fields without dropping command allow", () => {
+it("clears chat UI fields without dropping command allow or openSurface", () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "agentup-state-chat-ui-"));
-  writeUiState(root, "patient-a", { weather: 2 }, { weather: "明天晴吗" }, { weather: 1_700_000_000_000 });
+  writeUiState(
+    root,
+    "patient-a",
+    { weather: 2 },
+    { weather: "明天晴吗" },
+    { weather: 1_700_000_000_000 },
+    { kind: "agent", id: "weather" },
+  );
   setCommandAllow(root, "patient-a", "weather", "agent");
   expect(clearAgentChatUi(root, "patient-a", "weather")).toEqual({
     unread: {},
     previews: {},
     lastActiveAt: {},
+    openSurface: { kind: "agent", id: "weather" },
     commandAllow: { weather: "agent" },
     delegationAllow: {},
     toolAllow: {},
@@ -180,6 +202,7 @@ it("exposes state through the loopback API", async () => {
       unread: {},
       previews: {},
       last_active_at: {},
+      open_surface: null,
       command_allow: {},
     });
 
@@ -191,6 +214,7 @@ it("exposes state through the loopback API", async () => {
         unread: { weather: 1 },
         previews: { weather: "晴" },
         last_active_at: { weather: 42 },
+        open_surface: { kind: "agent", id: "weather" },
       }),
     });
     expect(saved.status).toBe(200);
@@ -198,16 +222,35 @@ it("exposes state through the loopback API", async () => {
       unread: { weather: 1 },
       previews: { weather: "晴" },
       last_active_at: { weather: 42 },
+      open_surface: { kind: "agent", id: "weather" },
       command_allow: {},
     });
     expect(readState(root, "patient-a")).toEqual({
       unread: { weather: 1 },
       previews: { weather: "晴" },
       lastActiveAt: { weather: 42 },
+      openSurface: { kind: "agent", id: "weather" },
       commandAllow: {},
       delegationAllow: {},
       toolAllow: {},
       pathMountAllow: {},
+    });
+
+    // 省略 open_surface 时保留原记忆
+    const keepSurface = await fetch(`${local.url}/state`, {
+      method: "POST",
+      headers: { authorization: "Bearer token", "content-type": "application/json" },
+      body: JSON.stringify({
+        user_id: "patient-a",
+        unread: { weather: 2 },
+        previews: { weather: "多云" },
+        last_active_at: { weather: 43 },
+      }),
+    });
+    expect(keepSurface.status).toBe(200);
+    expect(await keepSurface.json()).toMatchObject({
+      unread: { weather: 2 },
+      open_surface: { kind: "agent", id: "weather" },
     });
 
     const missingPreviews = await fetch(`${local.url}/state`, {

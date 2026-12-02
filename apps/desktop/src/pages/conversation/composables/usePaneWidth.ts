@@ -4,37 +4,70 @@ import {
   SIDEBAR_MIN_WIDTH,
   WORKSPACE_MIN_WIDTH,
   clampPaneWidth,
+  clampWorkspaceWidth,
+  loadSidebarCollapsed,
   loadSidebarWidth,
+  loadWorkspaceRatio,
   loadWorkspaceWidth,
   maxSidebarWidth,
   maxWorkspaceWidth,
+  rememberSidebarCollapsed,
   rememberSidebarWidth,
-  rememberWorkspaceWidth,
+  rememberWorkspaceLayout,
+  resolveWorkspaceWidth,
 } from "../model/layout/pane-width";
 
 type Edge = "from-left" | "from-right";
 
 const sidebarWidth = ref(loadSidebarWidth());
+const sidebarCollapsed = ref(loadSidebarCollapsed());
 const workspaceWidth = ref(loadWorkspaceWidth());
 
 /** 会话列表宽度；页面级共用。 */
 export function useSidebarPaneWidth() {
-  return usePaneWidth({
+  const pane = usePaneWidth({
     width: sidebarWidth,
     min: SIDEBAR_MIN_WIDTH,
     maxFor: maxSidebarWidth,
-    persist: rememberSidebarWidth,
+    // 列表仍按像素记；第二参忽略
+    persist: (width) => rememberSidebarWidth(width),
   });
+  function setCollapsed(next: boolean): void {
+    sidebarCollapsed.value = next;
+    rememberSidebarCollapsed(next);
+  }
+  function toggleCollapsed(): void {
+    setCollapsed(!sidebarCollapsed.value);
+  }
+  return {
+    ...pane,
+    collapsed: sidebarCollapsed,
+    setCollapsed,
+    toggleCollapsed,
+  };
 }
 
-/** 工作空间宽度；各常驻线程共用同一份。 */
+/** 互动列宽度；各常驻线程共用；松手记占比，打开时按容器还原。 */
 export function useWorkspacePaneWidth() {
-  return usePaneWidth({
+  const pane = usePaneWidth({
     width: workspaceWidth,
     min: WORKSPACE_MIN_WIDTH,
     maxFor: maxWorkspaceWidth,
-    persist: rememberWorkspaceWidth,
+    persist: rememberWorkspaceLayout,
   });
+  /**
+   * 打开 / 改窗宽：有占比则按占比还原；拖拽中不改（避免 ResizeObserver 用旧占比抢宽）。
+   * 无占比（旧安装）只夹紧当前内存宽，行为与改前一致。
+   */
+  function fitToContainer(containerWidth: number): void {
+    if (pane.dragging.value) return;
+    if (loadWorkspaceRatio() != null) {
+      workspaceWidth.value = resolveWorkspaceWidth(containerWidth);
+      return;
+    }
+    workspaceWidth.value = clampWorkspaceWidth(workspaceWidth.value, containerWidth);
+  }
+  return { ...pane, fitToContainer };
 }
 
 /** 拖拽分隔条调整面板宽度；松手后写入 localStorage。 */
@@ -42,14 +75,14 @@ function usePaneWidth(options: {
   width: Ref<number>;
   min: number;
   maxFor: (containerWidth: number) => number;
-  persist: (width: number) => void;
+  persist: (width: number, containerWidth: number) => void;
 }) {
-  let dragging = false;
+  const dragging = ref(false);
   let edge: Edge = "from-left";
   let container: HTMLElement | null = null;
 
   function onPointerMove(event: PointerEvent): void {
-    if (!dragging || !container) return;
+    if (!dragging.value || !container) return;
     const box = container.getBoundingClientRect();
     const next =
       edge === "from-left" ? event.clientX - box.left : box.right - event.clientX;
@@ -60,8 +93,11 @@ function usePaneWidth(options: {
   }
 
   function stopDrag(): void {
-    if (!dragging) return;
-    dragging = false;
+    if (!dragging.value) return;
+    const host = container;
+    const width = options.width.value;
+    const containerWidth = host?.getBoundingClientRect().width ?? 0;
+    dragging.value = false;
     container = null;
     // 拖拽结束：恢复 iframe 指针（预览区否则会吞 pointerup）
     document.body.classList.remove(
@@ -72,13 +108,13 @@ function usePaneWidth(options: {
     window.removeEventListener("pointermove", onPointerMove);
     window.removeEventListener("pointerup", stopDrag);
     window.removeEventListener("pointercancel", stopDrag);
-    options.persist(options.width.value);
+    options.persist(width, containerWidth);
   }
 
   function startResize(event: PointerEvent, host: HTMLElement, dragEdge: Edge): void {
     if (event.button !== 0) return;
     event.preventDefault();
-    dragging = true;
+    dragging.value = true;
     edge = dragEdge;
     container = host;
     document.body.classList.add(
@@ -94,5 +130,5 @@ function usePaneWidth(options: {
 
   onBeforeUnmount(stopDrag);
 
-  return { width: options.width, startResize };
+  return { width: options.width, startResize, dragging };
 }

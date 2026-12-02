@@ -3,7 +3,7 @@
 # 默认 --prod（打进正式控制面 / 登录门面）；--dev 打进本机 URL
 # 须在 Windows 本机或 windows runner 上执行（不要交叉编译）
 #
-# runtime 依赖打包注意（见 apps/desktop/electron/pack-runtime-modules.cjs）：
+# runtime 依赖打包注意（见 apps/desktop/electron/pack/pack-runtime-modules.cjs）：
 #   win 必须 follow=true（否则 Windows tar 解压 symlink 会大面积失败）；
 #   勿把松散 node_modules 打进 NSIS（逐文件解压极慢）——只打 node_modules.tgz
 set -eu
@@ -37,16 +37,16 @@ rm -rf "${runtime_deploy}"
 pnpm --filter @agentup/runtime deploy --prod "${runtime_deploy}"
 
 echo "→ 裁剪 runtime node_modules（文档 / sourcemap / @types 等）"
-node apps/desktop/electron/prune-runtime-modules.cjs "${runtime_deploy}/node_modules"
+node apps/desktop/electron/pack/prune-runtime-modules.cjs "${runtime_deploy}/node_modules"
 
 echo "→ 构建 desktop 界面"
 pnpm --filter @agentup/desktop build
 
 echo "→ 准备打包用 npm（afterPack 注入，无系统 Node 也能接入 SDK）"
-node apps/desktop/electron/prepare-bundled-npm.cjs
+node apps/desktop/electron/pack/prepare-bundled-npm.cjs
 
 echo "→ 准备预置 local Agent 模板（extraResources → preset-agents）"
-node apps/desktop/electron/prepare-preset-agents.cjs
+node apps/desktop/electron/pack/prepare-preset-agents.cjs
 
 echo "→ electron-builder（win x64 NSIS，未签名）"
 pnpm --filter @agentup/desktop pack:win

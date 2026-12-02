@@ -1,6 +1,6 @@
 import { expect, test } from "./page-faults";
 
-import { mockAgentUp, signIn } from "./helpers";
+import { mockAgentUp, openInteractionSpace, signIn } from "./helpers";
 import { installRuntime } from "./runtime";
 
 test("会话右侧可以浏览并编辑工作空间", async ({ page }) => {
@@ -8,11 +8,9 @@ test("会话右侧可以浏览并编辑工作空间", async ({ page }) => {
   await installRuntime(page);
   await signIn(page);
 
-  await page.getByRole("button", { name: "工作空间", exact: true }).click();
-  await expect(page.getByRole("button", { name: "工作空间", exact: true })).toHaveAttribute(
-    "aria-pressed",
-    "true",
-  );
+  // 顶栏开互动列 → 选「工作区」；开列后顶栏钮隐藏，关列用「关闭互动空间」
+  await openInteractionSpace(page, "workspace");
+  await expect(page.getByRole("button", { name: "关闭互动空间" })).toBeVisible();
   await expect(page.getByRole("navigation", { name: "工作空间分区" })).toBeVisible();
   await expect(page.getByRole("button", { name: "输出产物", exact: true })).toHaveAttribute(
     "aria-pressed",
@@ -87,9 +85,7 @@ test("会话右侧可以浏览并编辑工作空间", async ({ page }) => {
   await expect(page.getByRole("menuitem", { name: "新建文件", exact: true })).toHaveCount(0);
   await page.keyboard.press("Escape");
 
-  await page.getByRole("button", { name: "工作空间", exact: true }).click();
-  await expect(page.getByRole("button", { name: "工作空间", exact: true })).toHaveAttribute(
-    "aria-pressed",
-    "false",
-  );
+  await page.getByRole("button", { name: "关闭互动空间" }).click();
+  await expect(page.getByRole("button", { name: "工作空间", exact: true })).toBeVisible();
+  await expect(page.getByRole("navigation", { name: "工作空间分区" })).toHaveCount(0);
 });

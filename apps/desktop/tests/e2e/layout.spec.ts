@@ -3,6 +3,7 @@ import { expect, test } from "./page-faults";
 import {
   expectNoHorizontalOverflow,
   messagesNav,
+  openInteractionSpace,
   openMarket,
   openOwnedAgents,
   signIn,
@@ -74,13 +75,15 @@ test("可拖拽调整会话列表与工作空间宽度", async ({ page }) => {
   const mainAfter = await page.locator("main").boundingBox();
   expect(mainAfter!.x).toBeGreaterThan((mainBefore!.x ?? 0) + 40);
 
-  await page.getByRole("button", { name: "工作空间", exact: true }).click();
-  // 右栏统一把手：工作区 / 设置 / 预览共用「调整侧栏宽度」
+  // 互动列：先开列并选工作区，再拖左缘把手加宽
+  await openInteractionSpace(page, "workspace");
   const threadHandle = page.getByRole("button", { name: "调整侧栏宽度" });
-  const workspace = page.locator("aside").filter({
-    has: page.getByRole("navigation", { name: "工作空间分区" }),
+  // 量外壳（含「互动空间」Tab 条）；内层 WorkspacePanel 也是 aside，勿混
+  const spaceShell = page.locator("aside").filter({
+    has: page.getByRole("navigation", { name: "互动空间" }),
   });
-  const before = await workspace.boundingBox();
+  await expect(page.getByRole("navigation", { name: "工作空间分区" })).toBeVisible();
+  const before = await spaceShell.boundingBox();
   expect(before).toBeTruthy();
   const handleBox = await threadHandle.boundingBox();
   expect(handleBox).toBeTruthy();
@@ -88,6 +91,6 @@ test("可拖拽调整会话列表与工作空间宽度", async ({ page }) => {
   await page.mouse.down();
   await page.mouse.move(handleBox!.x - 100, handleBox!.y + handleBox!.height / 2, { steps: 6 });
   await page.mouse.up();
-  const after = await workspace.boundingBox();
+  const after = await spaceShell.boundingBox();
   expect(after!.width).toBeGreaterThan((before!.width ?? 0) + 40);
 });

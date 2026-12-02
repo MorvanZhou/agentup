@@ -11,6 +11,8 @@ const names = [
   "theater-init.js",
   "mcp-bridge.mjs",
   "ndjson.mjs",
+  "engine-respawn.mjs",
+  "theater-source.mjs",
   "upstream-hub.mjs",
   "singleton.mjs",
 ];

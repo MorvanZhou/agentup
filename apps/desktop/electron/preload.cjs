@@ -29,6 +29,45 @@ contextBridge.exposeInMainWorld("agentUp", {
   /** 打开工作区外的本机绝对路径（敏感根仍拒；供聊天路径链化）。 */
   openHostPath: (target) => ipcRenderer.invoke("agentup:open-host-path", target),
   openExternal: (url) => ipcRenderer.invoke("agentup:open-external", url),
+  /** 互动列 WebContentsView：创建/销毁/导航/bounds */
+  guestBrowserCreate: (input) => ipcRenderer.invoke("agentup:guest-browser-create", input),
+  guestBrowserDestroy: (id) => ipcRenderer.invoke("agentup:guest-browser-destroy", id),
+  guestBrowserNavigate: (id, url) => ipcRenderer.invoke("agentup:guest-browser-navigate", id, url),
+  guestBrowserSetBounds: (id, bounds) =>
+    ipcRenderer.invoke("agentup:guest-browser-set-bounds", id, bounds),
+  guestBrowserSetVisible: (id, visible) =>
+    ipcRenderer.invoke("agentup:guest-browser-set-visible", id, visible),
+  guestBrowserFocusVisible: (id, bounds) =>
+    ipcRenderer.invoke("agentup:guest-browser-focus-visible", id, bounds),
+  guestBrowserHideAll: () => ipcRenderer.invoke("agentup:guest-browser-hide-all"),
+  guestBrowserGoBack: (id) => ipcRenderer.invoke("agentup:guest-browser-go-back", id),
+  guestBrowserGoForward: (id) => ipcRenderer.invoke("agentup:guest-browser-go-forward", id),
+  guestBrowserReload: (id) => ipcRenderer.invoke("agentup:guest-browser-reload", id),
+  guestBrowserGetState: (id) => ipcRenderer.invoke("agentup:guest-browser-get-state", id),
+  guestBrowserEnsureAgent: () => ipcRenderer.invoke("agentup:guest-browser-ensure-agent"),
+  /** 侧栏点到某 Agent guest → 同步 browser_tabs 当前页 */
+  guestBrowserSelectAgent: (id) => ipcRenderer.invoke("agentup:guest-browser-select-agent", id),
+  onGuestBrowserState: (listener) => {
+    const handler = (_event, payload) => listener(payload);
+    ipcRenderer.on("agentup:guest-browser-state", handler);
+    return () => ipcRenderer.removeListener("agentup:guest-browser-state", handler);
+  },
+  /** Runtime 确保 Agent Tab 时：主进程通知 renderer 打开 browser 空间 */
+  onGuestBrowserAgentFocus: (listener) => {
+    const handler = (_event, payload) => listener(payload);
+    ipcRenderer.on("agentup:guest-browser-agent-focus", handler);
+    return () => ipcRenderer.removeListener("agentup:guest-browser-agent-focus", handler);
+  },
+  onGuestBrowserTabOpened: (listener) => {
+    const handler = (_event, payload) => listener(payload);
+    ipcRenderer.on("agentup:guest-browser-tab-opened", handler);
+    return () => ipcRenderer.removeListener("agentup:guest-browser-tab-opened", handler);
+  },
+  onGuestBrowserTabClosed: (listener) => {
+    const handler = (_event, payload) => listener(payload);
+    ipcRenderer.on("agentup:guest-browser-tab-closed", handler);
+    return () => ipcRenderer.removeListener("agentup:guest-browser-tab-closed", handler);
+  },
   oauthLoopbackStart: (locale) => ipcRenderer.invoke("agentup:oauth-loopback-start", locale),
   oauthLoopbackWait: (timeoutMs) => ipcRenderer.invoke("agentup:oauth-loopback-wait", timeoutMs),
   oauthLoopbackTakePending: () => ipcRenderer.invoke("agentup:oauth-loopback-take-pending"),

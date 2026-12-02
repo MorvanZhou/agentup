@@ -9,7 +9,7 @@ const require = createRequire(import.meta.url);
 const {
   serializeUpdateInfo,
   writeUpdateYml,
-} = require("../../electron/write-update-yml.cjs") as {
+} = require("../../electron/update/write-update-yml.cjs") as {
   serializeUpdateInfo: (info: {
     version: string;
     files: Array<{ url: string; sha512: string; size: number }>;

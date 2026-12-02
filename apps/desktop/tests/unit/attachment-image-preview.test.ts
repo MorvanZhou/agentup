@@ -8,7 +8,7 @@ import {
   loadAttachmentImagePreview,
 } from "../../src/pages/conversation/model/composer/attachment-image-preview";
 import { createFileChipDom } from "../../src/pages/conversation/model/composer/file-chip-dom";
-import FileChip from "../../src/pages/conversation/components/chat-main/shared/thread/composer/chips/FileChip.vue";
+import FileChip from "../../src/pages/conversation/components/chat-main/chat/thread/composer/chips/FileChip.vue";
 import { mountView } from "./mount-view";
 
 describe("attachment image preview", () => {

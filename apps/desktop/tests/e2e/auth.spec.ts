@@ -11,30 +11,30 @@ test("无正式账号时打开应用进入主界面（游客）", async ({ page 
   await expect(page.getByRole("button", { name: /^小A/ })).toBeVisible();
 });
 
-test("尚无第三方招募时侧栏引导去市场，点击进入 Agent 市场", async ({ page }) => {
+test("侧栏私聊分区可从添加菜单进入 Agent 市场", async ({ page }) => {
   await installRuntime(page);
   await page.goto("/");
-  await expect(page.getByText("还没有招募其他 Agent 助手")).toBeVisible();
-  await page.getByRole("button", { name: "去 Agent 市场" }).click();
-  await expect(page).toHaveURL(/\/market/);
+  await expect(page.getByText("还没有招募其他 Agent 助手")).toHaveCount(0);
+  await page.getByRole("button", { name: "添加 Agent" }).click();
+  await page.getByRole("menuitem", { name: "从市场添加" }).click();
+  await expect(page).toHaveURL(/\/market\/agents/);
   await expect(page.getByRole("heading", { name: "Agent 市场" })).toBeVisible();
 });
 
-test("尚无第三方招募时侧栏可引导添加本地 Agent", async ({ page }) => {
+test("侧栏私聊分区可从添加菜单进入本地 Agent 创建", async ({ page }) => {
   await installRuntime(page);
   await page.goto("/");
-  await expect(page.getByText("还没有招募其他 Agent 助手")).toBeVisible();
-  await page.getByRole("button", { name: "添加本地 Agent" }).click();
+  await page.getByRole("button", { name: "添加 Agent" }).click();
+  await page.getByRole("menuitem", { name: "创建本地 Agent" }).click();
   await expect(page).toHaveURL(/\/agents\/local\/new/);
 });
 
-test("已有第三方招募时侧栏不展示市场引导", async ({ page }) => {
+test("已有第三方招募时侧栏仍保留添加 Agent 入口", async ({ page }) => {
   await installRuntime(page, { recruited: ["weather"] });
   await signIn(page);
   await expect(page.getByRole("button", { name: /^Weaty/ })).toBeVisible();
   await expect(page.getByText("还没有招募其他 Agent 助手")).toHaveCount(0);
-  await expect(page.getByRole("button", { name: "去 Agent 市场" })).toHaveCount(0);
-  await expect(page.getByRole("button", { name: "添加本地 Agent" })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "添加 Agent" })).toBeVisible();
 });
 
 test("游客配置模型后可直接发送，不进入登录页", async ({ page }) => {

@@ -8,7 +8,7 @@ const {
   parseMarkedEnv,
   resolveUserShellEnv,
   resetShellEnvCache,
-} = createRequire(import.meta.url)("../../electron/shell-env.cjs") as {
+} = createRequire(import.meta.url)("../../electron/runtime/shell-env.cjs") as {
   shouldResolveShellEnv: (env?: NodeJS.ProcessEnv, platform?: NodeJS.Platform) => boolean;
   mergeShellEnv: (base: NodeJS.ProcessEnv, shell: Record<string, string>) => NodeJS.ProcessEnv;
   parseMarkedEnv: (raw: string, mark: string) => Record<string, string>;

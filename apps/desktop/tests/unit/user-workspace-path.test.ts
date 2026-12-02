@@ -6,7 +6,7 @@ import { afterEach, beforeEach, expect, it } from "vitest";
 
 const { isUnderManagedWorkspace, resolveHostOpenPath, resolveUserWorkspacePath } = createRequire(
   import.meta.url,
-)("../../electron/user-workspace-path.cjs") as {
+)("../../electron/runtime/user-workspace-path.cjs") as {
   isUnderManagedWorkspace(dataRootReal: string, targetReal: string): boolean;
   resolveHostOpenPath(targetPath: string, deniedMessage: string): Promise<string>;
   resolveUserWorkspacePath(

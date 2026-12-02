@@ -29,7 +29,7 @@ var/
 
 # Desktop build
 apps/desktop/build/
-apps/desktop/electron/release-target.generated.cjs
+apps/desktop/electron/config/release-target.generated.cjs
 
 # Test / Playwright
 test-results/

@@ -6,7 +6,7 @@ import { desktopKey } from "../../src/app/desktop";
 import { desktopPulseIsActive } from "../../src/app/desktop-pulse-interval";
 import { readBannerSurface, scheduleBannerCopy } from "../../src/app/native/system-banner";
 import AppNav from "../../src/app/shell/AppNav.vue";
-import ScheduleProposalCard from "../../src/pages/conversation/components/chat-main/shared/thread/assistant-ui/ScheduleProposalCard.vue";
+import ScheduleProposalCard from "../../src/pages/conversation/components/chat-main/chat/thread/assistant-ui/ScheduleProposalCard.vue";
 import { resolveMessageScheduleProposals } from "../../src/pages/conversation/model/message/message-schedule-proposal";
 import { threadAgentIdKey } from "../../src/pages/conversation/model/thread/thread-agent-id";
 import ScheduleForm from "../../src/pages/schedules/components/ScheduleForm.vue";

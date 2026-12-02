@@ -1,7 +1,7 @@
 /** @vitest-environment happy-dom */
 import { expect, it } from "vitest";
 
-import UserMessageNav from "../../src/pages/conversation/components/chat-main/shared/thread/UserMessageNav.vue";
+import UserMessageNav from "../../src/pages/conversation/components/chat-main/chat/thread/UserMessageNav.vue";
 import { mountView } from "./mount-view.js";
 
 const threeItems = [

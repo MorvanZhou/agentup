@@ -2,7 +2,7 @@ import { createRequire } from "node:module";
 import { expect, it, vi } from "vitest";
 
 const { applyAppBadge, normalizeCount } = createRequire(import.meta.url)(
-  "../../electron/app-badge.cjs",
+  "../../electron/ui/app-badge.cjs",
 ) as {
   applyAppBadge: (
     count: unknown,

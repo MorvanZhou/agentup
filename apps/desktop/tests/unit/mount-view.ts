@@ -13,7 +13,9 @@ function mountRouter() {
     routes: [
       { path: "/", name: "conversation", component: stub },
       { path: "/market", name: "market", component: stub },
+      { path: "/market/agents", name: "market-agents", component: stub },
       { path: "/agents/local", name: "agents-local", component: stub },
+      { path: "/agents/local/new", name: "agents-local-new", component: stub },
       { path: "/schedules", name: "schedules", component: stub },
       { path: "/schedules/new", name: "schedules-new", component: stub },
       { path: "/schedules/:scheduleId/edit", name: "schedules-edit", component: stub },

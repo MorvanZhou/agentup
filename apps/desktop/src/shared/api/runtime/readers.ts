@@ -187,7 +187,26 @@ export function readUserState(payload: Record<string, unknown>): UserState {
     if (scope !== "session" && scope !== "agent") throw new DesktopApiError("本机状态无效");
     commandAllow[agentId] = scope;
   }
-  return { unread, previews, lastActiveAt, commandAllow };
+  // 旧 runtime 可能缺字段 → null；形状不对则拒。
+  let openSurface: UserState["openSurface"] = null;
+  if ("open_surface" in payload) {
+    openSurface = readOpenSurface(payload.open_surface);
+  }
+  return { unread, previews, lastActiveAt, openSurface, commandAllow };
+}
+
+function readOpenSurface(value: unknown): UserState["openSurface"] {
+  if (value == null) return null;
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    throw new DesktopApiError("本机状态无效");
+  }
+  const record = value as Record<string, unknown>;
+  const kind = record.kind;
+  const id = record.id;
+  if ((kind !== "agent" && kind !== "group") || typeof id !== "string" || !id.trim()) {
+    throw new DesktopApiError("本机状态无效");
+  }
+  return { kind, id };
 }
 
 export function readSessionModelState(payload: Record<string, unknown>): SessionModelState {

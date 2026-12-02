@@ -15,6 +15,8 @@ export type ApprovalSummary = {
   target: string;
   command: boolean;
   scopes: ApprovalScopeOption[];
+  /** Browser Use：dock 展示内嵌 / 系统浏览器双 CTA。 */
+  browserEngineChoice?: boolean;
 };
 
 function commandScopes(): ApprovalScopeOption[] {
@@ -165,6 +167,7 @@ export function summarizeApproval(approval: AgentUpApprovalData): ApprovalSummar
       target: target || t("approvalBrowserUseTarget"),
       command: false,
       scopes: commandScopes(),
+      browserEngineChoice: true,
     };
   }
   if (capability === "computer-use-takeover") {

@@ -1,4 +1,5 @@
-const { createOAuthLoopback } = require("./oauth-loopback.cjs");
+const { createOAuthLoopback } = require("./auth/oauth-loopback.cjs");
+const { createGuestBrowserHost } = require("./guest-browser/host.cjs");
 const { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, nativeTheme, Notification, safeStorage, shell, systemPreferences, Tray } =
   require("electron");
 const { spawn } = require("node:child_process");
@@ -7,42 +8,42 @@ const fsp = require("node:fs/promises");
 const os = require("node:os");
 const path = require("node:path");
 
-const { applyAppBadge } = require("./app-badge.cjs");
+const { applyAppBadge } = require("./ui/app-badge.cjs");
 const {
   flashTaskbarAttention,
   parseNoticeDeepLink,
   showSystemBanner,
-} = require("./system-banner.cjs");
-const { createMenuBarController } = require("./menu-bar.cjs");
-const { ensureRuntimeModules } = require("./ensure-runtime-modules.cjs");
+} = require("./ui/system-banner.cjs");
+const { createMenuBarController } = require("./ui/menu-bar.cjs");
+const { ensureRuntimeModules } = require("./runtime/ensure-runtime-modules.cjs");
 const {
   collectErasePaths,
   eraseLocalDataPaths,
   resolveAgentDataRoot,
   writeDataRootMarker,
-} = require("./erase-local-data.cjs");
-const { resolveHostOpenPath, resolveUserWorkspacePath } = require("./user-workspace-path.cjs");
-const { applicationMenuTemplate } = require("./menu.cjs");
+} = require("./runtime/erase-local-data.cjs");
+const { resolveHostOpenPath, resolveUserWorkspacePath } = require("./runtime/user-workspace-path.cjs");
+const { applicationMenuTemplate } = require("./ui/menu.cjs");
 const {
   CHECK_INTERVAL_MS,
   checkForAppUpdate,
-} = require("./app-update.cjs");
-const { initLogger, logError, logInfo, logPath } = require("./logger.cjs");
+} = require("./update/app-update.cjs");
+const { initLogger, logError, logInfo, logPath } = require("./lib/logger.cjs");
 const {
   env: releaseEnv,
   backendUrl: releaseBackendUrl,
   webUrl: releaseWebUrl,
   downloadsUrl: releaseDownloadsUrl,
-} = require("./release-config.cjs");
-const { createSecretCrypto } = require("./secret-crypto.cjs");
-const { createSessionVault } = require("./session-vault.cjs");
-const { mergeShellEnv, resolveUserShellEnv } = require("./shell-env.cjs");
-const { childAlive, stopChildProcess } = require("./stop-child.cjs");
+} = require("./config/release-config.cjs");
+const { createSecretCrypto } = require("./auth/secret-crypto.cjs");
+const { createSessionVault } = require("./auth/session-vault.cjs");
+const { mergeShellEnv, resolveUserShellEnv } = require("./runtime/shell-env.cjs");
+const { childAlive, stopChildProcess } = require("./runtime/stop-child.cjs");
 const {
   runtimeReadyDeadlineMs,
   waitForOwnRuntime: waitRuntimeHealth,
-} = require("./wait-runtime-ready.cjs");
-const { ensureHiddenConsole } = require("./windows-hidden-console.cjs");
+} = require("./runtime/wait-runtime-ready.cjs");
+const { ensureHiddenConsole } = require("./runtime/windows-hidden-console.cjs");
 
 const { randomBytes } = require("node:crypto");
 
@@ -114,14 +115,6 @@ logInfo(
 let appUpdateCheckInFlight = false;
 /** @type {ReturnType<typeof setInterval> | null} */
 let appUpdateTimer = null;
-
-function sendToAllRenderers(channel, payload) {
-  for (const win of BrowserWindow.getAllWindows()) {
-    if (!win.isDestroyed()) {
-      win.webContents.send(channel, payload);
-    }
-  }
-}
 
 /**
  * @param {{ interactive: boolean }} opts
@@ -260,6 +253,9 @@ function focusAppWindows() {
   if (process.platform === "darwin" && app.dock) app.dock.show();
 }
 
+/** 互动列 WebContentsView 宿主；createWindow 后挂上。 */
+let guestBrowserHost = null;
+
 function createWindow() {
   const darwin = process.platform === "darwin";
   const window = new BrowserWindow({
@@ -307,6 +303,36 @@ function createWindow() {
   if (!app.isPackaged && process.env.AGENTUP_OPEN_DEVTOOLS === "1") {
     window.webContents.openDevTools({ mode: "right" });
   }
+  return window;
+}
+
+function sendToAllRenderers(channel, payload) {
+  for (const win of BrowserWindow.getAllWindows()) {
+    if (!win.isDestroyed()) win.webContents.send(channel, payload);
+  }
+}
+
+function ensureGuestBrowserHost() {
+  if (guestBrowserHost) return guestBrowserHost;
+  guestBrowserHost = createGuestBrowserHost({
+    getWindow: () => BrowserWindow.getAllWindows()[0] ?? null,
+    userDataRoot: () => dataRoot(),
+    sendToRenderer: sendToAllRenderers,
+    isFileAllowed: (filePath) => {
+      // file: 仅允许落在本机 dataRoot 下（同步粗检；细门禁仍靠 open-path 路径）
+      try {
+        const root = path.resolve(dataRoot());
+        const target = path.resolve(filePath);
+        const rel = path.relative(root, target);
+        return Boolean(rel) && !rel.startsWith("..") && !path.isAbsolute(rel);
+      } catch {
+        return false;
+      }
+    },
+    logInfo,
+    logError,
+  });
+  return guestBrowserHost;
 }
 
 app.whenReady().then(async () => {
@@ -371,6 +397,29 @@ app.whenReady().then(async () => {
     }
     await shell.openExternal(parsed.toString());
   });
+  // 互动列 Guest WebContentsView：create / navigate / bounds / 导航
+  const guestHost = ensureGuestBrowserHost();
+  ipcMain.handle("agentup:guest-browser-create", (_event, input) => guestHost.create(input || {}));
+  ipcMain.handle("agentup:guest-browser-destroy", (_event, id) => guestHost.destroy(id));
+  ipcMain.handle("agentup:guest-browser-navigate", (_event, id, url) => guestHost.navigate(id, url));
+  ipcMain.handle("agentup:guest-browser-set-bounds", (_event, id, bounds) =>
+    guestHost.setBounds(id, bounds || {}),
+  );
+  ipcMain.handle("agentup:guest-browser-set-visible", (_event, id, visible) =>
+    guestHost.setVisible(id, visible),
+  );
+  ipcMain.handle("agentup:guest-browser-focus-visible", (_event, id, bounds) =>
+    guestHost.focusVisible(id, bounds || {}),
+  );
+  ipcMain.handle("agentup:guest-browser-hide-all", () => guestHost.hideAll());
+  ipcMain.handle("agentup:guest-browser-go-back", (_event, id) => guestHost.goBack(id));
+  ipcMain.handle("agentup:guest-browser-go-forward", (_event, id) => guestHost.goForward(id));
+  ipcMain.handle("agentup:guest-browser-reload", (_event, id) => guestHost.reload(id));
+  ipcMain.handle("agentup:guest-browser-get-state", (_event, id) => guestHost.getState(id));
+  ipcMain.handle("agentup:guest-browser-ensure-agent", () => guestHost.ensureAgentTab());
+  ipcMain.handle("agentup:guest-browser-select-agent", (_event, id) =>
+    guestHost.selectAgentGuest(id),
+  );
   ipcMain.handle("agentup:oauth-loopback-start", (_event, locale) =>
     oauthLoopback.start(locale === "en" || locale === "zh" ? locale : undefined),
   );
@@ -587,6 +636,14 @@ app.whenReady().then(async () => {
     logInfo(`runtime 就绪：${runtimeUrl}`);
   }
   createWindow();
+  // 控制面 loopback：runtime theater POST /ensure → 起 Agent Tab + CDP
+  void ensureGuestBrowserHost()
+    .startControlServer()
+    .catch((error) => {
+      logError(
+        `guest-browser control 启动失败：${error instanceof Error ? error.message : String(error)}`,
+      );
+    });
   // Windows toast 按钮在应用未运行时会再启一份进程；冷启动 argv 里带 notice 深链。
   const launchUrl = process.argv.find(
     (arg) => typeof arg === "string" && arg.startsWith(`${DEEP_LINK_SCHEME}://`),
@@ -668,6 +725,13 @@ app.on("before-quit", (event) => {
 
 app.on("window-all-closed", () => {
   app.quit();
+});
+
+app.on("will-quit", () => {
+  if (guestBrowserHost) {
+    void guestBrowserHost.dispose().catch(() => undefined);
+    guestBrowserHost = null;
+  }
 });
 
 /**

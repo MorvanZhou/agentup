@@ -4,7 +4,7 @@ import { expect, it, vi } from "vitest";
 const {
   runtimeReadyDeadlineMs,
   waitForOwnRuntime,
-} = createRequire(import.meta.url)("../../electron/wait-runtime-ready.cjs") as {
+} = createRequire(import.meta.url)("../../electron/runtime/wait-runtime-ready.cjs") as {
   runtimeReadyDeadlineMs: (opts: {
     platform?: NodeJS.Platform;
     packaged?: boolean;

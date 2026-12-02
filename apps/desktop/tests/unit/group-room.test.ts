@@ -132,8 +132,8 @@ describe("group room", () => {
     trigger?.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
     await nextTick();
     await nextTick();
+    // 顶栏菜单只留群聊设置；日常任务已改走互动列 Tab
     const menuItems = [...document.querySelectorAll<HTMLElement>("[role='menuitem']")];
-    expect(menuItems.some((el) => el.textContent?.includes("定时任务"))).toBe(true);
     const settingsItem = menuItems.find((el) => el.textContent?.includes("群聊设置"));
     expect(settingsItem).toBeTruthy();
     settingsItem?.click();

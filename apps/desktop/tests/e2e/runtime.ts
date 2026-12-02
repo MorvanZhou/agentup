@@ -100,6 +100,8 @@ export async function installRuntime(
     unread?: Record<string, number>;
     previews?: Record<string, string>;
     lastActiveAt?: Record<string, number>;
+    /** 冷启动主区记忆（与 state.json openSurface 对齐）。 */
+    openSurface?: { kind: "agent" | "group"; id: string } | null;
     remarks?: Record<string, string>;
     history?: Record<string, unknown[]>;
     /** 委托旁路过程 history：taskId → UIMessage[] */
@@ -763,6 +765,8 @@ export async function installRuntime(
   let uiUnread: Record<string, number> = { ...(options?.unread ?? {}) };
   let uiPreviews: Record<string, string> = { ...(options?.previews ?? {}) };
   let uiLastActiveAt: Record<string, number> = { ...(options?.lastActiveAt ?? {}) };
+  let uiOpenSurface: { kind: "agent" | "group"; id: string } | null =
+    options?.openSurface === undefined ? null : options.openSurface;
   let userSkills: Array<{ name: string; description: string; enabled: boolean }> = [];
   let userAgentsMd = "";
   let userMcpServers: Record<string, unknown> = {};
@@ -1355,6 +1359,7 @@ export async function installRuntime(
         unread: uiUnread,
         previews: uiPreviews,
         last_active_at: uiLastActiveAt,
+        open_surface: uiOpenSurface,
         command_allow: {},
       });
     }
@@ -1363,6 +1368,7 @@ export async function installRuntime(
         unread: Record<string, number>;
         previews: Record<string, string>;
         last_active_at: Record<string, number>;
+        open_surface?: { kind: "agent" | "group"; id: string } | null;
       };
       uiUnread = {};
       for (const [agentId, count] of Object.entries(body.unread)) {
@@ -1376,10 +1382,25 @@ export async function installRuntime(
       for (const [agentId, at] of Object.entries(body.last_active_at ?? {})) {
         if (typeof at === "number" && Number.isInteger(at) && at > 0) uiLastActiveAt[agentId] = at;
       }
+      if ("open_surface" in body) {
+        const surface = body.open_surface;
+        if (
+          surface &&
+          typeof surface === "object" &&
+          (surface.kind === "agent" || surface.kind === "group") &&
+          typeof surface.id === "string" &&
+          surface.id.trim()
+        ) {
+          uiOpenSurface = { kind: surface.kind, id: surface.id };
+        } else {
+          uiOpenSurface = null;
+        }
+      }
       return json(route, 200, {
         unread: uiUnread,
         previews: uiPreviews,
         last_active_at: uiLastActiveAt,
+        open_surface: uiOpenSurface,
         command_allow: {},
       });
     }

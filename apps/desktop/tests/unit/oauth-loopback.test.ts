@@ -1,7 +1,7 @@
 import http from "node:http";
 import { afterEach, expect, it, vi } from "vitest";
 
-import { createOAuthLoopback } from "../../electron/oauth-loopback.cjs";
+import { createOAuthLoopback } from "../../electron/auth/oauth-loopback.cjs";
 
 const loopbacks: ReturnType<typeof createOAuthLoopback>[] = [];
 

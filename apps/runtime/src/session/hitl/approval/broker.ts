@@ -22,6 +22,11 @@ import {
   writeComputerTakeoverFlag,
 } from "../../mcp/computer-theater/ensure-assets.js";
 import {
+  isBrowserEngineChoice,
+  writeBrowserEngineChoice,
+} from "../../mcp/browser-engine-choice.js";
+import {
+  CAPABILITY_BROWSER_USE,
   CAPABILITY_COMPUTER_USE,
   CAPABILITY_COMPUTER_USE_TAKEOVER,
   delegationKey,
@@ -91,7 +96,12 @@ export class ApprovalBroker {
     });
   }
 
-  decide(id: string, allowed: boolean, scope: ApprovalScope = "once"): boolean {
+  decide(
+    id: string,
+    allowed: boolean,
+    scope: ApprovalScope = "once",
+    options?: { browserEngine?: "guest" | "system" },
+  ): boolean {
     const pending = this.pending.get(id);
     if (pending) {
       this.pending.delete(id);
@@ -99,6 +109,7 @@ export class ApprovalBroker {
       if (allowed) {
         this.applyProjectMount(pending.request);
         this.applyGrant(pending.request, scope);
+        this.applyBrowserEngineChoice(pending.request, options?.browserEngine);
       }
       pending.resolve(allowed);
       this.persistUser(pending.request.userId);
@@ -111,6 +122,7 @@ export class ApprovalBroker {
     if (repaired && allowed) {
       this.applyProjectMount(orphan);
       this.applyGrant(orphan, scope);
+      this.applyBrowserEngineChoice(orphan, options?.browserEngine);
     }
     this.persistUser(orphan.userId);
     // 修不上也清掉（A：不可闭合的不留假 blocked）；对 UI 仍算「已处理」。
@@ -230,16 +242,18 @@ export class ApprovalBroker {
     request: Pick<ApprovalRequest, "userId" | "agentId" | "toolName" | "args" | "allowKey">,
     scope: ApprovalScope,
   ): void {
-    if (scope !== "session" && scope !== "agent") return;
     if (isProjectMountArgs(request.args)) {
+      if (scope !== "session" && scope !== "agent") return;
       this.grantPathMount(request.userId, request.agentId, scope);
       return;
     }
     if (isCommandTool(request.toolName)) {
+      if (scope !== "session" && scope !== "agent") return;
       this.grant(request.userId, request.agentId, scope);
       return;
     }
     if (isDelegationTool(request.toolName)) {
+      if (scope !== "session" && scope !== "agent") return;
       this.applyDelegationGrant(request, scope);
       return;
     }
@@ -249,7 +263,17 @@ export class ApprovalBroker {
         request.allowKey?.trim() ||
         capabilityAllowKey(request.toolName, request.args) ||
         request.toolName;
-      this.grantTool(request.userId, request.agentId, key, scope);
+      // Browser / Computer 大功能：dock 主按钮 historically 发 once，但产品语义是
+      // 「同意一次能力 → 整套工具」；晋升为 session，避免每步再弹审。接管键不晋升。
+      let grantScope = scope;
+      if (
+        scope === "once" &&
+        (key === CAPABILITY_BROWSER_USE || key === CAPABILITY_COMPUTER_USE)
+      ) {
+        grantScope = "session";
+      }
+      if (grantScope !== "session" && grantScope !== "agent") return;
+      this.grantTool(request.userId, request.agentId, key, grantScope);
       // 接管同意后写旗标，供 computer-theater bridge 放行 Raise/global
       if (key === CAPABILITY_COMPUTER_USE_TAKEOVER && this.userDataRoot) {
         writeComputerTakeoverFlag(this.userDataRoot, true);
@@ -259,10 +283,11 @@ export class ApprovalBroker {
         key === CAPABILITY_COMPUTER_USE_TAKEOVER &&
         this.toolScope(request.userId, request.agentId, CAPABILITY_COMPUTER_USE) === undefined
       ) {
-        this.grantTool(request.userId, request.agentId, CAPABILITY_COMPUTER_USE, scope);
+        this.grantTool(request.userId, request.agentId, CAPABILITY_COMPUTER_USE, grantScope);
       }
       return;
     }
+    if (scope !== "session" && scope !== "agent") return;
     // 外部 SDK 等不透明工具：按 allowKey（含 templateId）或原名写入 toolAllow，不做 Pi 名映射。
     this.grantTool(
       request.userId,
@@ -270,6 +295,20 @@ export class ApprovalBroker {
       request.allowKey?.trim() || request.toolName,
       scope,
     );
+  }
+
+  /** Browser Use 审批：写入 guest/system 引擎选择，供 theater 立刻按人选启动。 */
+  private applyBrowserEngineChoice(
+    request: Pick<ApprovalRequest, "toolName" | "args" | "allowKey">,
+    engine: unknown,
+  ): void {
+    if (!this.userDataRoot || !isBrowserEngineChoice(engine)) return;
+    const key =
+      request.allowKey?.trim() ||
+      capabilityAllowKey(request.toolName, request.args) ||
+      "";
+    if (key !== CAPABILITY_BROWSER_USE) return;
+    writeBrowserEngineChoice(this.userDataRoot, engine);
   }
 
   /** 允许越界访问时：把提议目录写入 project_roots（once 也会挂载）。 */

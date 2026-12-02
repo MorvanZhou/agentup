@@ -73,6 +73,8 @@ function spawnClient(userDataRoot: string, envExtra: Record<string, string> = {}
     env: {
       ...process.env,
       AGENTUP_BROWSER_USER_DATA_ROOT: userDataRoot,
+      // 本套测假上游串行/单例：走 system 路径把 tools/call 打到 mock，勿默认 guest 宿主导航
+      AGENTUP_BROWSER_LEGACY_SYSTEM: "1",
       AGENTUP_BROWSER_UPSTREAM_COMMAND: process.execPath,
       AGENTUP_BROWSER_UPSTREAM_ARGS_JSON: JSON.stringify([MOCK]),
       // 测例收尸要快；生产默认 10 分钟保活有窗 Chrome
@@ -254,7 +256,17 @@ it(
       await raP;
       await rbP;
 
-      const order = fs.readFileSync(orderLog, "utf8").trim().split("\n");
+      // system 路径还会夹杂剧场遮罩的 browser_evaluate；本测只锁跨客户端动作序
+      const order = fs
+        .readFileSync(orderLog, "utf8")
+        .trim()
+        .split("\n")
+        .filter(
+          (name) =>
+            name === "browser_hover" ||
+            name === "browser_take_screenshot" ||
+            name === "browser_click",
+        );
       expect(order).toEqual([
         "browser_hover",
         "browser_take_screenshot",

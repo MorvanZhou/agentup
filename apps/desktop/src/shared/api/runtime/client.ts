@@ -8,6 +8,7 @@ import type {
   CommunitySkillSort,
   CommunitySkillSource,
   InvocableSkill,
+  OpenSurface,
   PersonalAssistantProfile,
   ProviderModelRef,
   ProviderSettings,
@@ -232,8 +233,17 @@ export class DesktopApi {
     unread: Record<string, number>,
     previews: Record<string, string>,
     lastActiveAt: Record<string, number>,
+    openSurface: OpenSurface | null,
   ): Promise<UserState> {
-    return stateApi.saveState(this.http, token, userId, unread, previews, lastActiveAt);
+    return stateApi.saveState(
+      this.http,
+      token,
+      userId,
+      unread,
+      previews,
+      lastActiveAt,
+      openSurface,
+    );
   }
 
   setRemark(token: string, agentId: string, remark: string): Promise<string> {
@@ -474,8 +484,9 @@ export class DesktopApi {
     approvalId: string,
     allow: boolean,
     scope: "once" | "session" | "agent" = "once",
+    options?: { browserEngine?: "guest" | "system" },
   ): Promise<void> {
-    return chatApi.decideApproval(this.http, token, approvalId, allow, scope);
+    return chatApi.decideApproval(this.http, token, approvalId, allow, scope, options);
   }
 
   decideShellHang(

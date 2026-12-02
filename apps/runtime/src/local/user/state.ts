@@ -3,12 +3,19 @@ import path from "node:path";
 
 export type CommandAllowScope = "session" | "agent";
 
+/** 桌面主区上次打开的单聊 / 群；与 unread 等一并落在 state.json。 */
+export type OpenSurface =
+  | { kind: "agent"; id: string }
+  | { kind: "group"; id: string };
+
 export type UserState = {
   unread: Record<string, number>;
   /** 侧栏最新消息预览；正文真相仍在 sessions/。 */
   previews: Record<string, string>;
   /** 侧栏排序用：各 Agent 最近一轮对话结束时间（毫秒）。 */
   lastActiveAt: Record<string, number>;
+  /** 冷启动恢复主区：上次打开的 Agent 或群；无记忆为 null。 */
+  openSurface: OpenSurface | null;
   commandAllow: Record<string, CommandAllowScope>;
   /**
    * 会诊授权：
@@ -58,16 +65,28 @@ export function writeState(userDataRoot: string, userId: string, value: UserStat
   return state;
 }
 
-/** 更新未读、侧栏预览与最近活跃时间，保留命令授权。 */
+/**
+ * 更新未读、侧栏预览、最近活跃与主区表面，保留命令授权。
+ * `openSurface` 省略时保留原值（旧客户端 POST 兼容）；显式 `null` 清空。
+ */
 export function writeUiState(
   userDataRoot: string,
   userId: string,
   unread: Record<string, number>,
   previews: Record<string, string>,
   lastActiveAt: Record<string, number>,
+  openSurface?: OpenSurface | null,
 ): UserState {
   const current = readState(userDataRoot, userId);
-  return writeState(userDataRoot, userId, { ...current, unread, previews, lastActiveAt });
+  const nextOpen =
+    openSurface === undefined ? current.openSurface : normalizeOpenSurface(openSurface);
+  return writeState(userDataRoot, userId, {
+    ...current,
+    unread,
+    previews,
+    lastActiveAt,
+    openSurface: nextOpen,
+  });
 }
 
 export function getCommandAllow(
@@ -140,10 +159,15 @@ export function forgetAgent(userDataRoot: string, userId: string, agentId: strin
   delete delegationAllow[agentId];
   delete toolAllow[agentId];
   delete pathMountAllow[agentId];
+  const openSurface =
+    current.openSurface?.kind === "agent" && current.openSurface.id === agentId
+      ? null
+      : current.openSurface;
   return writeState(userDataRoot, userId, {
     unread,
     previews,
     lastActiveAt,
+    openSurface,
     commandAllow,
     delegationAllow,
     toolAllow,
@@ -365,11 +389,27 @@ function emptyState(): UserState {
     unread: {},
     previews: {},
     lastActiveAt: {},
+    openSurface: null,
     commandAllow: {},
     delegationAllow: {},
     toolAllow: {},
     pathMountAllow: {},
   };
+}
+
+/** 校验主区表面；非法则抛 StateError。null 表示无记忆。 */
+export function normalizeOpenSurface(value: unknown): OpenSurface | null {
+  if (value == null) return null;
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    throw new StateError("本机状态无效");
+  }
+  const record = value as Record<string, unknown>;
+  const kind = record.kind;
+  const id = record.id;
+  if ((kind !== "agent" && kind !== "group") || typeof id !== "string" || !AGENT_ID.test(id)) {
+    throw new StateError("本机状态无效");
+  }
+  return { kind, id };
 }
 
 function validate(value: unknown): UserState {
@@ -468,7 +508,21 @@ function validate(value: unknown): UserState {
     if (scope !== "session" && scope !== "agent") throw new StateError("本机状态无效");
     pathMountAllow[agentId] = scope;
   }
-  return { unread, previews, lastActiveAt, commandAllow, delegationAllow, toolAllow, pathMountAllow };
+  // 旧 state.json 无此字段 → null；坏值拒绝（与其它字段一致）。
+  let openSurface: OpenSurface | null = null;
+  if ("openSurface" in record || "open_surface" in record) {
+    openSurface = normalizeOpenSurface(record.openSurface ?? record.open_surface);
+  }
+  return {
+    unread,
+    previews,
+    lastActiveAt,
+    openSurface,
+    commandAllow,
+    delegationAllow,
+    toolAllow,
+    pathMountAllow,
+  };
 }
 
 function clipPreview(text: string): string {

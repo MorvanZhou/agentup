@@ -8,7 +8,7 @@ const {
   eraseLocalDataPaths,
   resolveAgentDataRoot,
   writeDataRootMarker,
-} = createRequire(import.meta.url)("../../electron/erase-local-data.cjs") as {
+} = createRequire(import.meta.url)("../../electron/runtime/erase-local-data.cjs") as {
   collectErasePaths(input: {
     agentDataRoot: string;
     userDataPath: string;

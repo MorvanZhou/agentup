@@ -5,7 +5,7 @@ import { createRequire } from "node:module";
 import { afterEach, expect, it } from "vitest";
 
 const { pruneRuntimeModules } = createRequire(import.meta.url)(
-  "../../electron/prune-runtime-modules.cjs",
+  "../../electron/pack/prune-runtime-modules.cjs",
 ) as {
   pruneRuntimeModules: (root: string) => { removedFiles: number; removedDirs: number };
 };

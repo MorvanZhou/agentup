@@ -2,7 +2,7 @@
 # 构建未签名的 macOS arm64 应用（.app / .dmg / .zip）：sh sh/build-mac.sh [--prod|--dev]
 # 默认 --prod（打进正式控制面 / 登录门面）；--dev 打进本机 URL
 #
-# runtime 依赖打包注意（见 apps/desktop/electron/pack-runtime-modules.cjs）：
+# runtime 依赖打包注意（见 apps/desktop/electron/pack/pack-runtime-modules.cjs）：
 #   mac 必须 follow=false（保相对 symlink）；若 dmg 涨到 210MB+ 多半误开了 follow
 #   首次启动会解压 node_modules.tgz；以后若签名/公证勿再改 .app 内文件
 set -eu
@@ -36,16 +36,16 @@ rm -rf "${runtime_deploy}"
 pnpm --filter @agentup/runtime deploy --prod "${runtime_deploy}"
 
 echo "→ 裁剪 runtime node_modules（文档 / sourcemap / @types 等）"
-node apps/desktop/electron/prune-runtime-modules.cjs "${runtime_deploy}/node_modules"
+node apps/desktop/electron/pack/prune-runtime-modules.cjs "${runtime_deploy}/node_modules"
 
 echo "→ 构建 desktop 界面"
 pnpm --filter @agentup/desktop build
 
 echo "→ 准备打包用 npm（afterPack 注入，无系统 Node 也能接入 SDK）"
-node apps/desktop/electron/prepare-bundled-npm.cjs
+node apps/desktop/electron/pack/prepare-bundled-npm.cjs
 
 echo "→ 准备预置 local Agent 模板（extraResources → preset-agents）"
-node apps/desktop/electron/prepare-preset-agents.cjs
+node apps/desktop/electron/pack/prepare-preset-agents.cjs
 
 echo "→ electron-builder（mac arm64，未签名）"
 pnpm --filter @agentup/desktop pack:mac

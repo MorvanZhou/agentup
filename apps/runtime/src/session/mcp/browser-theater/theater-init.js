@@ -1,28 +1,39 @@
 /**
- * AgentUp Browser Use 真窗剧场：现代光晕指针 + 呼吸边框 + 点击高亮。
- * 由 Playwright MCP --init-script 注入；监听 CDP 下发的 mousemove/mousedown。
- * 指针与呼吸边框常驻，避免用户把受控窗当成私人浏览器。
+ * AgentUp Browser Use 真窗剧场：呼吸边框 + 光晕指针 + 点击高亮 + Take Control。
+ * 由 Playwright MCP --init-script **以及** Desktop Guest 宿主在 dom-ready 注入
+ * （宿主 loadURL 不会走 PW init-script，故两端都要灌）。
  */
 (function agentupBrowserTheater() {
-  if (window.__agentupTheaterInstalled) return;
+  // 改指针/遮罩等设计时 bump：Guest 与系统窗都读同一 theater-init.js，旧页可热替换
+  var THEATER_REV = "pointer-head-3";
+  var HOST_ID = "agentup-browser-theater-host";
+  if (window.__agentupTheaterRev === THEATER_REV) return;
+  var previous = document.getElementById(HOST_ID);
+  if (previous) previous.remove();
+  window.__agentupTheaterRev = THEATER_REV;
   window.__agentupTheaterInstalled = true;
 
-  var HOST_ID = "agentup-browser-theater-host";
-  if (document.getElementById(HOST_ID)) return;
+  var zh =
+    typeof navigator !== "undefined" &&
+    typeof navigator.language === "string" &&
+    navigator.language.toLowerCase().indexOf("zh") === 0;
+  var LABEL_TAKE = zh ? "接管控制" : "Take control";
+  var LABEL_RESUME = zh ? "交还 Agent" : "Return to agent";
 
   var host = document.createElement("div");
   host.id = HOST_ID;
   host.setAttribute("data-agentup-theater", "1");
-  // 盖在所有内容上，但不抢事件
+  // 盖在所有内容上：默认 Agent 模式抢事件，挡住用户点页面（避免与自动化竞态）；
+  // Take 按钮仍 pointer-events:auto。Human 接管后 host 改为 none，点击穿透。
   host.style.cssText =
-    "all:initial;position:fixed;inset:0;z-index:2147483646;pointer-events:none;overflow:hidden;";
+    "all:initial;position:fixed;inset:0;z-index:2147483646;pointer-events:auto;overflow:hidden;";
 
   var root = host.attachShadow({ mode: "open" });
   root.innerHTML =
     "<style>" +
     ":host{all:initial}" +
     "*{box-sizing:border-box}" +
-    /* 视口呼吸边框：柔光晕 + 内外辉光标识「本页正被 AgentUp 控制」 */
+    /* 视口呼吸边框：标识「本页正被 AgentUp 控制」 */
     ".frame{" +
     "position:fixed;inset:0;pointer-events:none;z-index:0;" +
     "border:2px solid rgba(255,106,0,.88);" +
@@ -34,6 +45,10 @@
     "0 0 36px rgba(255,106,0,.22);" +
     "animation:agentup-breathe 2.4s ease-in-out infinite;" +
     "opacity:.9}" +
+    ".frame.paused{" +
+    "animation:none;opacity:.35;" +
+    "border-color:rgba(120,120,120,.55);" +
+    "box-shadow:inset 0 0 12px rgba(0,0,0,.08)}" +
     "@keyframes agentup-breathe{" +
     "0%,100%{" +
     "opacity:.52;" +
@@ -45,57 +60,101 @@
     "border-color:rgba(255,106,0,.95);" +
     "box-shadow:inset 0 0 32px rgba(255,106,0,.32),inset 0 0 56px rgba(255,106,0,.16),0 0 22px rgba(255,106,0,.48),0 0 48px rgba(255,106,0,.28)" +
     "}}" +
-    /* 现代箭头：外层光晕呼吸 + 内层实体指针；大位移用 glide 过渡（自动化 hover 瞬移时可见滑动） */
     ".cursor{" +
-    "position:absolute;width:36px;height:36px;left:0;top:0;" +
+    "position:absolute;width:28px;height:28px;left:0;top:0;" +
     "transform:translate(24px,24px);opacity:1;" +
     "will-change:transform,filter;" +
     "z-index:2;" +
-    "animation:agentup-cursor-breathe 2.4s ease-in-out infinite}" +
+    "animation:agentup-cursor-breathe 2.8s ease-in-out infinite}" +
+    ".cursor.hidden{opacity:0 !important;pointer-events:none}" +
     ".cursor.glide{" +
     "transition:transform .32s cubic-bezier(.22,.61,.36,1)}" +
+    /* 光晕贴尖端，弱一档，避免盖过箭头轮廓 */
     ".cursor .glow{" +
-    "position:absolute;left:-10px;top:-10px;width:48px;height:48px;" +
+    "position:absolute;left:-6px;top:-6px;width:32px;height:32px;" +
     "border-radius:50%;" +
-    "background:radial-gradient(circle,rgba(255,106,0,.42) 0%,rgba(255,106,0,.16) 38%,rgba(255,106,0,0) 70%);" +
-    "filter:blur(2px);" +
+    "background:radial-gradient(circle at 30% 30%,rgba(255,106,0,.34) 0%,rgba(255,106,0,.12) 42%,rgba(255,106,0,0) 72%);" +
+    "filter:blur(1.5px);" +
     "pointer-events:none}" +
     ".cursor svg{" +
-    "position:relative;display:block;width:28px;height:28px;overflow:visible;" +
-    "filter:drop-shadow(0 0 6px rgba(255,106,0,.55)) drop-shadow(0 1px 2px rgba(0,0,0,.4))}" +
+    "position:relative;display:block;width:20px;height:20px;overflow:visible;" +
+    "filter:drop-shadow(0 1px 1.5px rgba(0,0,0,.45)) drop-shadow(0 0 5px rgba(255,106,0,.4))}" +
     "@keyframes agentup-cursor-breathe{" +
-    "0%,100%{filter:drop-shadow(0 0 4px rgba(255,106,0,.35))}" +
-    "50%{filter:drop-shadow(0 0 12px rgba(255,106,0,.7))}}" +
+    "0%,100%{filter:drop-shadow(0 1px 1.5px rgba(0,0,0,.4)) drop-shadow(0 0 3px rgba(255,106,0,.28))}" +
+    "50%{filter:drop-shadow(0 1px 1.5px rgba(0,0,0,.4)) drop-shadow(0 0 8px rgba(255,106,0,.55))}}" +
     ".cursor.pulse{" +
-    "animation:agentup-click-pulse .42s ease-out}" +
+    "animation:agentup-click-pulse .4s ease-out}" +
     "@keyframes agentup-click-pulse{" +
-    "0%{filter:drop-shadow(0 0 0 rgba(255,106,0,.75)) drop-shadow(0 0 8px rgba(255,106,0,.5))}" +
-    "100%{filter:drop-shadow(0 0 18px rgba(255,106,0,0)) drop-shadow(0 0 4px rgba(255,106,0,.35))}}" +
+    "0%{filter:drop-shadow(0 0 0 rgba(255,106,0,.7)) drop-shadow(0 0 6px rgba(255,106,0,.45))}" +
+    "100%{filter:drop-shadow(0 1px 1.5px rgba(0,0,0,.4)) drop-shadow(0 0 3px rgba(255,106,0,.28))}}" +
     ".hilite{" +
     "position:absolute;border:2px solid rgba(255,106,0,.95);border-radius:8px;" +
     "background:rgba(255,106,0,.1);" +
     "box-shadow:0 0 0 1px rgba(255,255,255,.55),0 0 14px rgba(255,106,0,.35);" +
     "opacity:0;transition:opacity .15s ease;pointer-events:none;z-index:1}" +
     ".hilite.visible{opacity:1}" +
+    /* Codex 式中央接管钮：唯一可点层 */
+    ".take{" +
+    "position:fixed;left:50%;top:50%;transform:translate(-50%,-50%);" +
+    "z-index:5;pointer-events:auto;" +
+    "appearance:none;border:0;cursor:pointer;" +
+    "padding:10px 18px;border-radius:999px;" +
+    "font:600 13px/1.2 -apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;" +
+    "color:#fff;background:rgba(28,28,30,.88);" +
+    "box-shadow:0 8px 28px rgba(0,0,0,.28),0 0 0 1px rgba(255,255,255,.12);" +
+    "backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px);" +
+    "transition:transform .15s ease,background .15s ease,opacity .2s ease;" +
+    "opacity:.92}" +
+    ".take:hover{background:rgba(255,106,0,.95);transform:translate(-50%,-50%) scale(1.03);opacity:1}" +
+    ".take:active{transform:translate(-50%,-50%) scale(.98)}" +
+    ".take.human{background:rgba(255,106,0,.92)}" +
+    /* 用户点遮罩（无效点击）→ 晃动接管钮引起注意 */
+    ".take.nudge{" +
+    "animation:agentup-take-nudge .48s cubic-bezier(.36,.07,.19,.97);" +
+    "background:rgba(255,106,0,.95);opacity:1}" +
+    "@keyframes agentup-take-nudge{" +
+    "0%,100%{transform:translate(-50%,-50%)}" +
+    "12%{transform:translate(calc(-50% - 9px),-50%) rotate(-1.5deg)}" +
+    "24%{transform:translate(calc(-50% + 9px),-50%) rotate(1.5deg)}" +
+    "36%{transform:translate(calc(-50% - 7px),-50%) rotate(-1deg)}" +
+    "48%{transform:translate(calc(-50% + 7px),-50%) rotate(1deg)}" +
+    "60%{transform:translate(calc(-50% - 4px),-50%)}" +
+    "72%{transform:translate(calc(-50% + 4px),-50%)}" +
+    "84%{transform:translate(-50%,-50%) scale(1.04)}" +
+    "}" +
     "</style>" +
     '<div class="frame" part="frame" aria-hidden="true"></div>' +
     '<div class="hilite" part="hilite"></div>' +
     '<div class="cursor" part="cursor" aria-hidden="true">' +
     '<div class="glow" aria-hidden="true"></div>' +
-    '<svg viewBox="0 0 28 28" xmlns="http://www.w3.org/2000/svg">' +
-    /* 白底橙边箭头，尖端对齐 (1,1) ≈ 屏幕坐标热点；外描边略软 */
-    '<path d="M3 3 L3 22 L9.2 16.5 L13.8 25.2 L17.2 23.6 L12.4 14.6 L20.5 14.6 Z" ' +
-    'fill="#fff" stroke="#ff6a00" stroke-width="1.6" stroke-linejoin="round"/>' +
-    "</svg></div>";
+    /* 尖头箭头（无柄）：深色衬底 + 白芯橙边，深浅页都清晰 */
+    '<svg viewBox="0 0 20 20" xmlns="http://www.w3.org/2000/svg">' +
+    '<path d="M1 1 L1 15.2 L6.4 11.2 L14.6 10.4 Z" fill="none" ' +
+    'stroke="rgba(0,0,0,.55)" stroke-width="3.1" stroke-linejoin="round"/>' +
+    '<path d="M1 1 L1 15.2 L6.4 11.2 L14.6 10.4 Z" ' +
+    'fill="#fff" stroke="#ff6a00" stroke-width="1.35" stroke-linejoin="round"/>' +
+    "</svg></div>" +
+    '<button type="button" class="take" part="take-control"></button>';
 
   var cursor = root.querySelector(".cursor");
   var hilite = root.querySelector(".hilite");
+  var frame = root.querySelector(".frame");
+  var takeBtn = root.querySelector(".take");
   var hiliteTimer = 0;
   var glideTimer = 0;
+  var nudgeTimer = 0;
   var lastX = 24;
   var lastY = 24;
-  /** 大位移阈值：CDP hover 常是瞬移，超过此距离则做 .glide 过渡。 */
   var GLIDE_MIN_PX = 48;
+  var humanControl = false;
+  // true=遮罩抢用户输入；系统浏览器跑 PW 真鼠标前会短暂抬起
+  var captureInput = true;
+  var controlOrigin = "";
+  try {
+    if (typeof window.__agentupTheaterControlOrigin === "string") {
+      controlOrigin = window.__agentupTheaterControlOrigin.trim();
+    }
+  } catch (_) {}
 
   function mount() {
     var parent = document.documentElement || document.body;
@@ -103,10 +162,109 @@
     if (!host.isConnected) parent.appendChild(host);
   }
 
-  /**
-   * 指针常驻。短距/拖拽跟手无过渡；自动化 hover 瞬移则加 .glide 滑过去。
-   */
+  function syncCaptureStyle() {
+    // Human：穿透；Agent+capture：挡用户；Agent 动作中抬起：让 PW/CDP 点到页面
+    if (humanControl) {
+      host.style.pointerEvents = "none";
+      return;
+    }
+    host.style.pointerEvents = captureInput ? "auto" : "none";
+  }
+
+  function announce(human) {
+    // Guest：Desktop 听 console 落盘；系统窗：无 console 桥，改 POST 控制面（同源文件）
+    try {
+      console.log("[agentup-theater] human-control=" + (human ? "1" : "0"));
+    } catch (_) {}
+    try {
+      window.__agentupHumanControl = human;
+    } catch (_) {}
+    if (!controlOrigin) return;
+    try {
+      fetch(controlOrigin + "/human-control", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ humanControl: Boolean(human) }),
+        mode: "cors",
+        keepalive: true,
+      }).catch(function () {});
+    } catch (_) {}
+  }
+
+  function applyHumanControl(next) {
+    humanControl = Boolean(next);
+    takeBtn.textContent = humanControl ? LABEL_RESUME : LABEL_TAKE;
+    takeBtn.classList.toggle("human", humanControl);
+    frame.classList.toggle("paused", humanControl);
+    cursor.classList.toggle("hidden", humanControl);
+    if (humanControl) captureInput = false;
+    else captureInput = true;
+    syncCaptureStyle();
+    announce(humanControl);
+  }
+
+  /** 系统浏览器：theater 在 PW 动作前后抬起/恢复遮罩，避免挡真鼠标 */
+  try {
+    window.__agentupTheaterSetCapture = function (on) {
+      if (humanControl) {
+        captureInput = false;
+        syncCaptureStyle();
+        return;
+      }
+      captureInput = Boolean(on);
+      syncCaptureStyle();
+    };
+  } catch (_) {}
+
+  takeBtn.textContent = LABEL_TAKE;
+  takeBtn.addEventListener("click", function (e) {
+    e.preventDefault();
+    e.stopPropagation();
+    applyHumanControl(!humanControl);
+  });
+
+  /** 无效点击（点在遮罩上而非接管钮）→ 晃动 Take Control */
+  function nudgeTake() {
+    if (humanControl) return;
+    takeBtn.classList.remove("nudge");
+    void takeBtn.offsetWidth;
+    takeBtn.classList.add("nudge");
+    if (nudgeTimer) clearTimeout(nudgeTimer);
+    nudgeTimer = setTimeout(function () {
+      takeBtn.classList.remove("nudge");
+      nudgeTimer = 0;
+    }, 520);
+  }
+
+  function isTakePath(e) {
+    try {
+      var path = typeof e.composedPath === "function" ? e.composedPath() : [];
+      for (var i = 0; i < path.length; i++) {
+        if (path[i] === takeBtn) return true;
+      }
+    } catch (_) {}
+    return e.target === takeBtn;
+  }
+
+  /** 事件来自剧场遮罩/按钮（用户指针），不是页内自动化合成事件 */
+  function isTheaterPointerEvent(e) {
+    try {
+      var path = typeof e.composedPath === "function" ? e.composedPath() : [];
+      for (var i = 0; i < path.length; i++) {
+        if (path[i] === host) return true;
+      }
+    } catch (_) {}
+    var t = e.target;
+    if (t === host) return true;
+    try {
+      if (t && t.id === HOST_ID) return true;
+      if (t && typeof t.getRootNode === "function" && t.getRootNode() === root) return true;
+    } catch (_) {}
+    return false;
+  }
+
   function showCursor(x, y) {
+    if (humanControl) return;
     mount();
     var dx = x - lastX;
     var dy = y - lastY;
@@ -131,12 +289,14 @@
   }
 
   function pulse() {
+    if (humanControl) return;
     cursor.classList.remove("pulse");
     void cursor.offsetWidth;
     cursor.classList.add("pulse");
   }
 
   function highlightTarget(el) {
+    if (humanControl) return;
     if (!el || el === document.documentElement || el === document.body) {
       hilite.classList.remove("visible");
       return;
@@ -163,14 +323,39 @@
   }
 
   function onMove(e) {
+    // 未接管：假鼠标只跟 Agent 页内合成事件，不跟用户在遮罩上的移动
+    if (isTheaterPointerEvent(e)) return;
     showCursor(e.clientX, e.clientY);
   }
 
   function onDown(e) {
+    if (isTheaterPointerEvent(e)) return;
     showCursor(e.clientX, e.clientY);
     pulse();
     highlightTarget(e.target);
   }
+
+  // 遮罩上的无效点击（Agent 模式）：晃动接管钮
+  host.addEventListener(
+    "pointerdown",
+    function (e) {
+      if (humanControl || !captureInput) return;
+      if (isTakePath(e)) return;
+      nudgeTake();
+    },
+    true,
+  );
+
+  // 系统窗无 Electron before-input：未接管且遮罩抬起前挡键盘，避免与自动化抢
+  document.addEventListener(
+    "keydown",
+    function (e) {
+      if (humanControl || !captureInput) return;
+      e.preventDefault();
+      e.stopPropagation();
+    },
+    true,
+  );
 
   document.addEventListener("mousemove", onMove, true);
   document.addEventListener("mousedown", onDown, true);
@@ -181,6 +366,6 @@
   } else {
     mount();
   }
-  // 首屏就露出指针 + 边框，不必等第一次 CDP 移动
   showCursor(lastX, lastY);
+  announce(false);
 })();

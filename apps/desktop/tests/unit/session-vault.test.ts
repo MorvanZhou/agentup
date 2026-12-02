@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, expect, it } from "vitest";
 
-const { createSessionVault } = createRequire(import.meta.url)("../../electron/session-vault.cjs") as {
+const { createSessionVault } = createRequire(import.meta.url)("../../electron/auth/session-vault.cjs") as {
   createSessionVault: (deps: {
     safeStorage: {
       isEncryptionAvailable(): boolean;

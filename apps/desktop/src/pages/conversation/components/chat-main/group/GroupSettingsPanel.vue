@@ -24,7 +24,7 @@ import { showToast } from "../../../../../shared/model/ui/toast";
 import { t, tf } from "../../../../../shared/model/ui/ui-locale";
 import { GROUP_TITLE_MAX, SEARCH_QUERY_MAX } from "../../../../../shared/model/input-limits";
 import { GROUP_MEMBER_MAX, GROUP_MEMBER_MIN } from "../../../model/group/group-limits";
-import SettingsDrawerFrame from "../shared/settings/SettingsDrawerFrame.vue";
+import SettingsDrawerFrame from "../chat/settings/SettingsDrawerFrame.vue";
 
 const profileHost = inject(agentProfileHostKey, null);
 

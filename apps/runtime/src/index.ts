@@ -14,6 +14,7 @@ export {
   writeState,
   writeUiState,
   type CommandAllowScope,
+  type OpenSurface,
   type UserState,
 } from "./local/user/state.js";
 export {

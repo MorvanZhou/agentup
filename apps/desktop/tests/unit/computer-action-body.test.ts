@@ -3,7 +3,7 @@
  */
 import { expect, it } from "vitest";
 
-import ComputerActionBody from "../../src/pages/conversation/components/chat-main/shared/thread/assistant-ui/tools/computer/ComputerActionBody.vue";
+import ComputerActionBody from "../../src/pages/conversation/components/chat-main/chat/thread/assistant-ui/tools/computer/ComputerActionBody.vue";
 import { mountView } from "./mount-view.js";
 
 /** 1×1 透明 PNG，挂载测不依赖真实截图文件。 */

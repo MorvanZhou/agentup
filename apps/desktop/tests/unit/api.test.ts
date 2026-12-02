@@ -151,6 +151,7 @@ it("recruits through the local runtime and then syncs the visit", async () => {
       unread: { weather: 2 },
       previews: { weather: "晴" },
       last_active_at: { weather: 10 },
+      open_surface: { kind: "agent", id: "weather" },
       command_allow: {},
     }),
   );
@@ -158,6 +159,7 @@ it("recruits through the local runtime and then syncs the visit", async () => {
     unread: { weather: 2 },
     previews: { weather: "晴" },
     lastActiveAt: { weather: 10 },
+    openSurface: { kind: "agent", id: "weather" },
     commandAllow: {},
   });
   fetchImpl.mockImplementationOnce(async () =>
@@ -165,15 +167,24 @@ it("recruits through the local runtime and then syncs the visit", async () => {
       unread: { weather: 3 },
       previews: { weather: "多云" },
       last_active_at: { weather: 20 },
+      open_surface: { kind: "group", id: "g-boot" },
       command_allow: { weather: "agent" },
     }),
   );
   await expect(
-    api.saveState(session.token, session.userId, { weather: 3 }, { weather: "多云" }, { weather: 20 }),
+    api.saveState(
+      session.token,
+      session.userId,
+      { weather: 3 },
+      { weather: "多云" },
+      { weather: 20 },
+      { kind: "group", id: "g-boot" },
+    ),
   ).resolves.toEqual({
     unread: { weather: 3 },
     previews: { weather: "多云" },
     lastActiveAt: { weather: 20 },
+    openSurface: { kind: "group", id: "g-boot" },
     commandAllow: { weather: "agent" },
   });
   fetchImpl.mockImplementationOnce(async () =>

@@ -73,9 +73,36 @@ export async function syncAgent(page: Page, agentName: string): Promise<void> {
   await page.getByRole("menuitem", { name: "更新" }).click();
 }
 
-/** 侧栏会话项：名称后可能带「未读 / 正在回复 / 等待批准」后缀。 */
+/** 侧栏会话项：名称后可能带岗位 / 未读 / 正在回复 / 时间等后缀。 */
 export function conversationItem(page: Page, agentName: string) {
   return page.getByRole("button", { name: new RegExp(`^${escapeRegExp(agentName)}`) });
+}
+
+/** 侧栏会话项：名称后仍须带某段状态（未读 / 正在回复等），中间可夹岗位。 */
+export function conversationItemWithStatus(page: Page, agentName: string, status: string) {
+  return page.getByRole("button", {
+    name: new RegExp(`^${escapeRegExp(agentName)}.*${escapeRegExp(status)}`),
+  });
+}
+
+/**
+ * 顶栏开互动列并选一种业务空间（工作区 / 日常任务 / 浏览器）。
+ * 列已开时顶栏「工作空间」会隐藏，改点「新建互动页」再选。
+ */
+export async function openInteractionSpace(
+  page: Page,
+  kind: "workspace" | "routines" | "browser",
+): Promise<void> {
+  const kindLabel =
+    kind === "workspace" ? "工作区" : kind === "routines" ? "日常任务" : "浏览器";
+  const headerOpen = page.getByRole("button", { name: "工作空间", exact: true });
+  if ((await headerOpen.count()) > 0) {
+    await headerOpen.click();
+  } else {
+    await page.getByRole("button", { name: "新建互动页" }).click();
+  }
+  // 选择页卡标题在前；已有同名 Tab 时也可点 Tab
+  await page.getByRole("button", { name: new RegExp(`^${kindLabel}`) }).first().click();
 }
 
 function escapeRegExp(value: string): string {

@@ -13,7 +13,7 @@ vi.mock("../../src/shared/api/runtime", () => ({
   runtimeBaseUrl: () => "http://127.0.0.1:1",
 }));
 
-import WorkspacePanel from "../../src/pages/conversation/components/chat-main/single/workspace/WorkspacePanel.vue";
+import WorkspacePanel from "../../src/pages/conversation/components/chat-main/space/workspace/WorkspacePanel.vue";
 import { mountView } from "./mount-view.js";
 
 function tabLabels(host: HTMLElement): string[] {

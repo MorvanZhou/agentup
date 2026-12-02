@@ -2,7 +2,7 @@ import type { Hono } from "hono";
 
 import { bearer, json, LocalError, readJson, text, type LocalAppDeps, type LocalAppEnv } from "../http.js";
 import { serializeState } from "../serialize.js";
-import { readState, StateError, writeUiState } from "../user/state.js";
+import { normalizeOpenSurface, readState, StateError, writeUiState } from "../user/state.js";
 
 export function registerStateRoutes(app: Hono<LocalAppEnv>, deps: LocalAppDeps): void {
   const { config } = deps;
@@ -34,6 +34,9 @@ export function registerStateRoutes(app: Hono<LocalAppEnv>, deps: LocalAppDeps):
       if (!lastActiveAt || typeof lastActiveAt !== "object" || Array.isArray(lastActiveAt)) {
         throw new StateError("本机状态无效");
       }
+      // 缺省保留原 openSurface；显式 null / 对象则写入。
+      const openSurface =
+        "open_surface" in body ? normalizeOpenSurface(body.open_surface) : undefined;
       return json(
         c,
         200,
@@ -44,6 +47,7 @@ export function registerStateRoutes(app: Hono<LocalAppEnv>, deps: LocalAppDeps):
             unread as Record<string, number>,
             previews as Record<string, string>,
             lastActiveAt as Record<string, number>,
+            openSurface,
           ),
         ),
       );

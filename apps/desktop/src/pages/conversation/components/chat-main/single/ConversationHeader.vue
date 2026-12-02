@@ -1,10 +1,9 @@
 <script setup lang="ts">
 import { useAuiState } from "@assistant-ui/vue";
 import {
-  ClockIcon,
   EllipsisVerticalIcon,
-  FolderIcon,
   MessageSquarePlusIcon,
+  PanelRightIcon,
   RefreshCwIcon,
   Settings2Icon,
   SettingsIcon,
@@ -28,8 +27,8 @@ import { injectThreadApproval } from "../../../model/thread/thread-approval";
 import { injectThreadAskUser } from "../../../model/thread/thread-ask-user";
 import { injectThreadBusyTurn } from "../../../model/thread/thread-busy-turn";
 import { injectThreadExtras } from "../../../model/thread/thread-extras";
-import PreviewHeaderEntry from "../shared/preview/PreviewHeaderEntry.vue";
-import ChatHeader from "../shared/ChatHeader.vue";
+import PreviewHeaderEntry from "../space/preview/PreviewHeaderEntry.vue";
+import ChatHeader from "../chat/ChatHeader.vue";
 
 defineProps<{
   workspaceOpen?: boolean;
@@ -109,12 +108,6 @@ const menuItems = computed<AppDropdownItem[]>(() => {
       disabled: !name.value || agentSettingsLocked.value,
       hint: agentSettingsLocked.value ? t("threadAgentSettingsLocked") : undefined,
     },
-    {
-      id: "schedules",
-      label: t("threadSchedules"),
-      icon: ClockIcon,
-      disabled: !name.value,
-    },
   ];
   if (!extras.value.personal) {
     items.push({
@@ -146,14 +139,6 @@ function onSelect(id: string): void {
   }
   if (id === "agent-settings") {
     openAgentSettings();
-    return;
-  }
-  // 单聊入口直接进创建表单（预填当前 Agent），不经列表页
-  if (id === "schedules") {
-    void router.push({
-      name: "schedules-new",
-      ...(agentId ? { query: { agentId } } : {}),
-    });
     return;
   }
   if (id === "update") {
@@ -229,6 +214,7 @@ async function confirmDismissAction(): Promise<void> {
     <template #actions>
       <!-- 有 Launch Recipe 时露出预览入口 -->
       <PreviewHeaderEntry />
+      <!-- 顺序：新对话 → ⋯菜单 → 互动列开关（侧栏图标） -->
       <button
         v-if="name && actions"
         type="button"
@@ -238,17 +224,6 @@ async function confirmDismissAction(): Promise<void> {
       >
         <MessageSquarePlusIcon class="size-3.5" aria-hidden="true" />
         {{ actions.clearing ? t("threadCreating") : t("threadNew") }}
-      </button>
-      <button
-        v-if="name && actions"
-        type="button"
-        class="app-no-drag grid size-8 shrink-0 place-items-center rounded-lg border-0 bg-transparent outline-none transition duration-200 hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-accent/40"
-        :class="workspaceOpen ? 'bg-muted text-foreground' : 'text-muted-foreground'"
-        :aria-label="t('threadWorkspace')"
-        :aria-pressed="Boolean(workspaceOpen)"
-        @click="emit('toggle-workspace')"
-      >
-        <FolderIcon class="size-4" aria-hidden="true" />
       </button>
       <AppDropdownMenu v-if="name && actions" :items="menuItems" @select="onSelect">
         <template #trigger>
@@ -267,6 +242,16 @@ async function confirmDismissAction(): Promise<void> {
           </button>
         </template>
       </AppDropdownMenu>
+      <!-- 互动列已开时由侧栏自身收起，顶栏不再重复放开关 -->
+      <button
+        v-if="name && actions && !workspaceOpen"
+        type="button"
+        class="app-no-drag grid size-8 shrink-0 place-items-center rounded-lg border-0 bg-transparent text-muted-foreground outline-none transition duration-200 hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-accent/40"
+        :aria-label="t('threadWorkspace')"
+        @click="emit('toggle-workspace')"
+      >
+        <PanelRightIcon class="size-4" aria-hidden="true" />
+      </button>
     </template>
   </ChatHeader>
   <AppDialog

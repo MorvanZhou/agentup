@@ -1,4 +1,4 @@
-import type { UserState } from "../../model/runtime/runtime";
+import type { OpenSurface, UserState } from "../../model/runtime/runtime";
 
 import type { RuntimeHttp } from "./http";
 import { readUserState } from "./readers";
@@ -16,6 +16,7 @@ export async function saveState(
   unread: Record<string, number>,
   previews: Record<string, string>,
   lastActiveAt: Record<string, number>,
+  openSurface: OpenSurface | null,
 ): Promise<UserState> {
   return readUserState(
     await http.request("/state", token, {
@@ -23,6 +24,7 @@ export async function saveState(
       unread,
       previews,
       last_active_at: lastActiveAt,
+      open_surface: openSurface,
     }),
   );
 }

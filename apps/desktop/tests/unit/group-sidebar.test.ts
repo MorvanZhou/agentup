@@ -231,6 +231,9 @@ describe("sidebar groups", () => {
     expect(full.textContent).toContain("开发");
     expect(full.querySelector("button[aria-label='新建群'], button[aria-label='New group']")).not.toBeNull();
     expect(full.textContent).not.toMatch(/还没有群|No groups yet/);
+    // 私聊分区头常驻「添加 Agent」下拉入口
+    expect(full.querySelector("button[aria-label='添加 Agent'], button[aria-label='Add agent']")).not.toBeNull();
+    expect(full.textContent).not.toMatch(/还没有招募其他 Agent|haven’t recruited other agents/i);
 
     const empty = mountSidebar({ rows: [], groups: [] });
     expect(empty.textContent).toMatch(/群组|Groups/);
@@ -241,6 +244,36 @@ describe("sidebar groups", () => {
       /建群|New group/.test(btn.textContent ?? ""),
     );
     expect(emptyCta).toBeTruthy();
+    // 无私聊行时仍保留分区头与添加入口；不再叠底部招募空态
+    expect(empty.textContent).toMatch(/私聊|Direct/);
+    expect(empty.querySelector("button[aria-label='添加 Agent'], button[aria-label='Add agent']")).not.toBeNull();
+    expect(empty.textContent).not.toMatch(/还没有招募其他 Agent|haven’t recruited other agents/i);
+  });
+
+  it("opens add-agent menu with market and local actions", async () => {
+    const rows = buildConversationRows({
+      conversations: [card({ agentId: "pa", name: "助理", kind: "personal" })],
+      previews: {},
+      lastActiveAt: { pa: 1 },
+      selectedId: "pa",
+      busyAgent: "",
+      unread: {},
+    });
+    const host = mountSidebar({ rows, groups: [] });
+    const trigger = host.querySelector<HTMLButtonElement>(
+      "button[aria-label='添加 Agent'], button[aria-label='Add agent']",
+    );
+    expect(trigger).not.toBeNull();
+    trigger!.click();
+    await Promise.resolve();
+    const market = [...document.querySelectorAll("[role='menuitem']")].find((el) =>
+      /从市场添加|Add from market/.test(el.textContent ?? ""),
+    );
+    const local = [...document.querySelectorAll("[role='menuitem']")].find((el) =>
+      /创建本地 Agent|Create local agent/.test(el.textContent ?? ""),
+    );
+    expect(market).toBeTruthy();
+    expect(local).toBeTruthy();
   });
 
   it("renders a group row and stays quiet when members are missing", () => {

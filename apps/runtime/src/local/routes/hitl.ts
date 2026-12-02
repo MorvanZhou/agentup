@@ -199,7 +199,19 @@ export function registerHitlRoutes(app: Hono<LocalAppEnv>, deps: LocalAppDeps): 
       throw new LocalError("请求无效", 400);
     }
     if (!body.allow && scope !== "once") throw new LocalError("请求无效", 400);
-    if (!approvals.decide(c.req.param("id"), body.allow, scope)) {
+    const browserEngine = body.browserEngine;
+    if (
+      browserEngine !== undefined &&
+      browserEngine !== "guest" &&
+      browserEngine !== "system"
+    ) {
+      throw new LocalError("请求无效", 400);
+    }
+    if (
+      !approvals.decide(c.req.param("id"), body.allow, scope, {
+        ...(typeof browserEngine === "string" ? { browserEngine } : {}),
+      })
+    ) {
       throw new LocalError("审批请求已失效", 404);
     }
     return json(c, 200, { decided: true });

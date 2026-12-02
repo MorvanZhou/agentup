@@ -2,7 +2,7 @@
 import { expect, it } from "vitest";
 import { nextTick } from "vue";
 
-import ComposerModelPicker from "../../src/pages/conversation/components/chat-main/shared/thread/composer/toolbar/ComposerModelPicker.vue";
+import ComposerModelPicker from "../../src/pages/conversation/components/chat-main/chat/thread/composer/toolbar/ComposerModelPicker.vue";
 import { mountView } from "./mount-view.js";
 
 const MODELS = [

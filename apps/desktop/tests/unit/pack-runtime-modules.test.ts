@@ -16,14 +16,14 @@ import { afterEach, expect, it } from "vitest";
 import { spawnSync } from "node:child_process";
 
 const require = createRequire(import.meta.url);
-const { packRuntimeModules, ARCHIVE_NAME } = require("../../electron/pack-runtime-modules.cjs") as {
+const { packRuntimeModules, ARCHIVE_NAME } = require("../../electron/pack/pack-runtime-modules.cjs") as {
   packRuntimeModules: (
     root: string,
     options?: { tarRequireFrom?: string; follow?: boolean },
   ) => Promise<{ archivePath: string; archiveBytes: number; follow: boolean }>;
   ARCHIVE_NAME: string;
 };
-const { ensureRuntimeModules } = require("../../electron/ensure-runtime-modules.cjs") as {
+const { ensureRuntimeModules } = require("../../electron/runtime/ensure-runtime-modules.cjs") as {
   ensureRuntimeModules: (opts: {
     runtimeRoot: string;
     userDataRoot: string;

@@ -1,13 +1,21 @@
-import { expect, it } from "vitest";
+import { beforeEach, expect, it } from "vitest";
 
 import {
   SIDEBAR_MIN_WIDTH,
   THREAD_MIN_WIDTH,
+  WORKSPACE_DEFAULT_WIDTH,
   clampPaneWidth,
   clampWorkspaceWidth,
   maxSidebarWidth,
   maxWorkspaceWidth,
+  rememberWorkspaceLayout,
+  rememberWorkspaceWidth,
+  resolveWorkspaceWidth,
 } from "../../src/pages/conversation/model/layout/pane-width.js";
+
+beforeEach(() => {
+  localStorage.clear();
+});
 
 it("clamps pane widths to min and max", () => {
   expect(clampPaneWidth(100, 192, 400)).toBe(192);
@@ -28,4 +36,21 @@ it("clamps workspace width without eating the thread min", () => {
   expect(clampWorkspaceWidth(400, 800)).toBe(400);
   expect(clampWorkspaceWidth(400, 500)).toBe(500 - THREAD_MIN_WIDTH);
   expect(clampWorkspaceWidth(100, 800)).toBe(224);
+});
+
+it("remembers workspace ratio and restores width for a new container size", () => {
+  rememberWorkspaceLayout(400, 1000);
+  // 0.4 × 800 = 320，落在可夹紧区间
+  expect(resolveWorkspaceWidth(800)).toBe(320);
+  // 窗口变宽仍按同一占比
+  expect(resolveWorkspaceWidth(1200)).toBe(480);
+});
+
+it("falls back to pixel width when only legacy workspaceWidth exists", () => {
+  rememberWorkspaceWidth(400);
+  expect(resolveWorkspaceWidth(1000)).toBe(400);
+});
+
+it("falls back to default width when nothing is stored", () => {
+  expect(resolveWorkspaceWidth(1000)).toBe(WORKSPACE_DEFAULT_WIDTH);
 });
