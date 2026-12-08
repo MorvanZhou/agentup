@@ -25,12 +25,6 @@
 
 https://github.com/user-attachments/assets/607e4ce8-6e38-47ae-a22a-ea6e9251e1c7
 
-安装到「应用程序」后，在终端执行一次下面的命令，才能正常打开：
-
-```bash
-xattr -cr /Applications/AgentUp.app
-```
-
 ---
 
 ## 核心特点
@@ -83,6 +77,18 @@ xattr -cr /Applications/AgentUp.app
 **本地 Agents** — Cursor、Claude Code、Codex、Workbuddy / CodeBuddy、OpenCode、DeepSeek、GitHub Copilot
 
 **API** — OpenAI、Anthropic、Gemini、DeepSeek、Qwen、Kimi、智谱、火山方舟、腾讯云、Ollama、OpenRouter、xAI、Mistral、Groq、MiniMax，以及自定义 OpenAI 兼容接口
+
+---
+
+## 安装
+
+从 [Releases](https://github.com/MorvanZhou/agentup/releases) 下载对应平台安装包。
+
+macOS 安装到「应用程序」后，在终端执行一次下面的命令，才能正常打开：
+
+```bash
+xattr -cr /Applications/AgentUp.app
+```
 
 ---
 

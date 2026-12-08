@@ -25,12 +25,6 @@
 
 https://github.com/user-attachments/assets/652cb721-8c1a-4974-b0e9-52519f7d7cdf
 
-After installing to Applications, run this once so macOS will open the app:
-
-```bash
-xattr -cr /Applications/AgentUp.app
-```
-
 ---
 
 ## Core pillars
@@ -83,6 +77,18 @@ Same question, two ways to chat, two answers. Narrow context stays clean; the ri
 **Local agents** — Cursor, Claude Code, Codex, Workbuddy / CodeBuddy, OpenCode, DeepSeek, GitHub Copilot
 
 **API** — OpenAI, Anthropic, Gemini, DeepSeek, Qwen, Kimi, Zhipu, Volcengine Ark, Tencent, Ollama, OpenRouter, xAI, Mistral, Groq, MiniMax, and custom OpenAI-compatible endpoints
+
+---
+
+## Installation
+
+Download the installer for your platform from [Releases](https://github.com/MorvanZhou/agentup/releases).
+
+On macOS, after installing to Applications, run this once so the app will open:
+
+```bash
+xattr -cr /Applications/AgentUp.app
+```
 
 ---
 
