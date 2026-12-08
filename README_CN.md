@@ -23,15 +23,7 @@
   <img src="https://img.shields.io/badge/platform-macOS%20%7C%20Windows-blue" alt="Platform">
 </p>
 
-<p align="center">
-  <video src="docs/images/agentup-home-hero.zh.mp4" width="720" controls muted loop playsinline poster="docs/images/feature-hero.png">
-    <a href="docs/images/agentup-home-hero.zh.mp4">观看产品演示</a>
-  </video>
-</p>
-
-<p align="center">
-  <a href="docs/images/agentup-home-hero.zh.mp4">▶ 产品演示（中文）</a>
-</p>
+https://github.com/user-attachments/assets/607e4ce8-6e38-47ae-a22a-ea6e9251e1c7
 
 安装到「应用程序」后，在终端执行一次下面的命令，才能正常打开：
 

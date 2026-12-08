@@ -23,15 +23,7 @@
   <img src="https://img.shields.io/badge/platform-macOS%20%7C%20Windows-blue" alt="Platform">
 </p>
 
-<p align="center">
-  <video src="docs/images/agentup-home-hero.en.mp4" width="720" controls muted loop playsinline poster="docs/images/feature-hero.png">
-    <a href="docs/images/agentup-home-hero.en.mp4">Watch the product demo</a>
-  </video>
-</p>
-
-<p align="center">
-  <a href="docs/images/agentup-home-hero.en.mp4">▶ Product demo (EN)</a>
-</p>
+https://github.com/user-attachments/assets/652cb721-8c1a-4974-b0e9-52519f7d7cdf
 
 After installing to Applications, run this once so macOS will open the app:
 
