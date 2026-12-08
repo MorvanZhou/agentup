@@ -63,7 +63,13 @@ import {
   type ScheduleRunPaths,
   type WorkspaceBinding,
 } from "../workspace/binding.js";
-import { mergeVisitMcp, projectVisitMcp, setPlatformMcpUserDataRoot } from "../workspace/mcp.js";
+import { browserScopeOf } from "../mcp/browser-scope.js";
+import {
+  mergeVisitMcp,
+  projectVisitMcp,
+  setPlatformBrowserScope,
+  setPlatformMcpUserDataRoot,
+} from "../workspace/mcp.js";
 import { compileSystemPrompt } from "../context/prompt-policy.js";
 import { executionModeOf } from "../context/mode.js";
 import { resolveExecutionTools } from "../context/tool-policy.js";
@@ -209,8 +215,9 @@ export async function openProfiledSession(input: ProfiledSessionRequest): Promis
   const canonicalPackageSkills = path.join(binding.packageRoot, ".pi", "skills");
   const personalSkills = resourceRoot ? path.join(resourceRoot, "skills") : undefined;
 
-  // 平台 Playwright MCP 注入依赖 userDataRoot
+  // 平台 Playwright MCP 注入依赖 userDataRoot；Browser Use scope 与 Desktop visitId 对齐
   setPlatformMcpUserDataRoot(userDataRootFromVisit(visit));
+  setPlatformBrowserScope(browserScopeOf({ groupId, agentId: visit.agentId }));
   const mcpConfig =
     profile.personalMcp && personal && resourceRoot
       ? mergeVisitMcp(binding.processCwd, resourceRoot, visit.userId)

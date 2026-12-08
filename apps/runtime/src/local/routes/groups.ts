@@ -7,6 +7,7 @@ import { BackendClientError } from "../../control/errors.js";
 import { DelegationError } from "../../session/delegation/index.js";
 import { tryEnabledModelRef } from "../../config/provider/index.js";
 import { modelModeFromBody } from "../../session/model/assignment.js";
+import { notifySessionModelChanged } from "../../session/model/notify.js";
 import { applyMemberChange, GroupError, type GroupMember } from "../../session/group/index.js";
 import { clearGroupWorkspace, ensureGroupWorkspace } from "../../session/group/workspace.js";
 import { pageItems, parseTranscriptPageQuery, TRANSCRIPT_PAGE_SIZE } from "../../session/transcript-page.js";
@@ -182,6 +183,7 @@ export function registerGroupRoutes(app: Hono<LocalAppEnv>, deps: LocalAppDeps):
     if (!mode) throw new LocalError("模型分配方式无效", 400);
     try {
       const room = deps.groups.setModelMode(userId, groupId, mode);
+      notifySessionModelChanged({ userId, visitId: groupId, kind: "group" });
       return json(c, 200, { group: pagedRoom(room) });
     } catch (error) {
       rethrow(error);
@@ -206,6 +208,7 @@ export function registerGroupRoutes(app: Hono<LocalAppEnv>, deps: LocalAppDeps):
     if (!ref) throw new LocalError("模型未启用", 400);
     try {
       const room = deps.groups.setModel(userId, groupId, ref);
+      notifySessionModelChanged({ userId, visitId: groupId, kind: "group" });
       return json(c, 200, { group: pagedRoom(room) });
     } catch (error) {
       rethrow(error);

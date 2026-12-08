@@ -156,4 +156,9 @@ export const zh: Record<string, string> = {
   "schedule.fileLimitExceeded": "任务依赖文件数量超过上限（最多 50 个）",
   "schedule.commandRequired": "脚本直跑模式下执行命令不能为空",
   "schedule.scriptTimedOut": "脚本执行超时（超过 10 分钟上限）",
+  "schedule.threadNotForScript": "脚本型任务只能在独立工作区运行，不能投递到会话",
+  "schedule.threadBusy": "所属会话正在忙，请稍后再试或改用独立工作区运行",
+  "schedule.threadDispatched": "已投递到所属会话",
+  "schedule.threadQueued": "所属会话忙碌，已排队到下一轮",
+  "schedule.invalidLaunchTarget": "无效的运行落点（仅支持 isolated 或 thread）",
 };

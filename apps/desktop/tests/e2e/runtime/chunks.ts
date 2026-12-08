@@ -1,7 +1,8 @@
 /** AskUser / SDK 过程卡等 SSE 片段。 */
 
-export function askUserChunks(turn: string, askUserId: string, multi: boolean): unknown[] {
-  const questions = multi
+/** 与 askUserChunks / attention.ask_users 共用，避免 pulse 与流内题目不一致。 */
+export function askUserQuestions(multi: boolean): unknown[] {
+  return multi
     ? [
         {
           question: "用哪个数据库？",
@@ -29,6 +30,10 @@ export function askUserChunks(turn: string, askUserId: string, multi: boolean): 
           allowMultiple: false,
         },
       ];
+}
+
+export function askUserChunks(turn: string, askUserId: string, multi: boolean): unknown[] {
+  const questions = askUserQuestions(multi);
   const toolCallId = `${turn}-call`;
   const inputJson = JSON.stringify({ questions });
   return [

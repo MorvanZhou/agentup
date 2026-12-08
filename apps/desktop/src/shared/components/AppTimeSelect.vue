@@ -37,28 +37,24 @@ const emit = defineEmits<{ "update:modelValue": [value: string] }>();
 const open = ref(false);
 const rootRef = ref<HTMLElement | null>(null);
 const triggerRef = ref<HTMLButtonElement | null>(null);
+const menuRef = ref<HTMLElement | null>(null);
 const hourListRef = ref<HTMLElement | null>(null);
 const minuteListRef = ref<HTMLElement | null>(null);
 const labelId = useId();
 const menuLayout = ref<MenuPlacement>({ placement: "below", maxHeightPx: 240 });
+/** Teleport 到 body 后的视口定位，避开父级 overflow 裁切 */
+const menuFixedStyle = ref<Record<string, string> | null>(null);
 
 const parts = computed(() => parseTimeValue(props.modelValue));
 const display = computed(() => formatTimeValue(parts.value.hour, parts.value.minute));
 
-const menuShellClass = computed(() =>
-  [
-    "absolute left-0 z-40 flex w-[13.5rem] overflow-hidden rounded-xl border border-rule bg-paper shadow-lg",
-    menuLayout.value.placement === "above" ? "bottom-full mb-1" : "top-full mt-1",
-  ].join(" "),
-);
-
-const menuPanelStyle = computed(() => ({
-  maxHeight: `${Math.max(160, menuLayout.value.maxHeightPx)}px`,
-}));
+const menuShellClass =
+  "fixed z-50 flex w-[13.5rem] overflow-hidden rounded-xl border border-rule bg-paper shadow-lg";
 
 function refreshMenuLayout(trigger: HTMLElement | null): void {
   if (!trigger) {
     menuLayout.value = { placement: "below", maxHeightPx: 240 };
+    menuFixedStyle.value = null;
     return;
   }
   const rect = trigger.getBoundingClientRect();
@@ -68,6 +64,17 @@ function refreshMenuLayout(trigger: HTMLElement | null): void {
     viewportHeight: window.innerHeight,
     preferredMaxHeight: 240,
   });
+  const maxHeight = Math.max(160, menuLayout.value.maxHeightPx);
+  const gap = 4;
+  const base = {
+    left: `${rect.left}px`,
+    width: `${Math.max(rect.width, 13.5 * 16)}px`,
+    maxHeight: `${maxHeight}px`,
+  };
+  menuFixedStyle.value =
+    menuLayout.value.placement === "above"
+      ? { ...base, bottom: `${window.innerHeight - rect.top + gap}px` }
+      : { ...base, top: `${rect.bottom + gap}px` };
 }
 
 /** 只滚时/分列表自身，避免 scrollIntoView 把编辑页顶栏顶出视口。 */
@@ -96,8 +103,9 @@ function setMinute(minute: number): void {
 }
 
 function onDocPointer(event: PointerEvent): void {
-  if (!open.value || !rootRef.value) return;
-  if (rootRef.value.contains(event.target as Node)) return;
+  if (!open.value) return;
+  const target = event.target as Node;
+  if (rootRef.value?.contains(target) || menuRef.value?.contains(target)) return;
   open.value = false;
 }
 
@@ -144,7 +152,7 @@ onBeforeUnmount(() => {
           :aria-haspopup="true"
           :aria-label="hideLabel ? label : undefined"
           :aria-labelledby="hideLabel ? undefined : labelId"
-          class="flex min-h-9 w-full min-w-0 items-center gap-2.5 rounded-lg border border-rule bg-paper px-2.5 py-1.5 text-left text-sm font-normal text-foreground outline-none transition duration-200 hover:bg-background focus:border-accent focus:bg-background focus:ring-2 focus:ring-accent/15 disabled:opacity-60"
+          class="flex min-h-9 w-full min-w-0 items-center gap-2.5 rounded-lg border border-rule bg-paper px-2.5 py-1.5 text-left text-sm font-normal text-foreground outline-none transition duration-200 hover:bg-background focus:border-accent focus:bg-background focus:ring-2 focus:ring-accent/15 disabled:cursor-not-allowed disabled:border-rule/50 disabled:bg-muted disabled:text-muted-foreground disabled:hover:bg-muted"
           @click="toggle"
         >
           <ClockIcon class="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
@@ -156,78 +164,81 @@ onBeforeUnmount(() => {
           />
         </button>
 
-        <!-- 时 / 分两列：选中灰阶，滚动对齐当前值 -->
-        <div
-          v-if="open"
-          class="flex"
-          :class="menuShellClass"
-          :style="menuPanelStyle"
-          data-testid="app-time-select-menu"
-          :data-placement="menuLayout.placement"
-          role="group"
-          :aria-label="label"
-        >
-          <div class="flex min-h-0 min-w-0 flex-1 flex-col border-r border-rule">
-            <span
-              class="shrink-0 border-b border-rule px-2 py-1.5 text-[10px] font-semibold tracking-wide text-muted-foreground"
-            >
-              {{ hourLabel }}
-            </span>
-            <ul
-              ref="hourListRef"
-              class="m-0 min-h-0 list-none flex-1 overflow-auto p-1"
-              role="listbox"
-              :aria-label="hourLabel"
-            >
-              <li v-for="hour in HOUR_VALUES" :key="`h-${hour}`" class="m-0 p-0">
-                <button
-                  type="button"
-                  role="option"
-                  :aria-selected="hour === parts.hour"
-                  class="flex w-full items-center justify-center rounded-md px-2 py-1.5 text-sm tabular-nums transition duration-150"
-                  :class="
-                    hour === parts.hour
-                      ? 'bg-muted font-semibold text-foreground'
-                      : 'text-foreground hover:bg-muted/70'
-                  "
-                  @click.stop="setHour(hour)"
-                >
-                  {{ pad2(hour) }}
-                </button>
-              </li>
-            </ul>
+        <!-- 时 / 分两列：Teleport 到 body，避免 overflow-x 父级裁切 -->
+        <Teleport to="body">
+          <div
+            v-if="open && menuFixedStyle"
+            ref="menuRef"
+            class="flex"
+            :class="menuShellClass"
+            :style="menuFixedStyle"
+            data-testid="app-time-select-menu"
+            :data-placement="menuLayout.placement"
+            role="group"
+            :aria-label="label"
+          >
+            <div class="flex min-h-0 min-w-0 flex-1 flex-col border-r border-rule">
+              <span
+                class="shrink-0 border-b border-rule px-2 py-1.5 text-[10px] font-semibold tracking-wide text-muted-foreground"
+              >
+                {{ hourLabel }}
+              </span>
+              <ul
+                ref="hourListRef"
+                class="m-0 min-h-0 list-none flex-1 overflow-auto p-1"
+                role="listbox"
+                :aria-label="hourLabel"
+              >
+                <li v-for="hour in HOUR_VALUES" :key="`h-${hour}`" class="m-0 p-0">
+                  <button
+                    type="button"
+                    role="option"
+                    :aria-selected="hour === parts.hour"
+                    class="flex w-full items-center justify-center rounded-md px-2 py-1.5 text-sm tabular-nums transition duration-150"
+                    :class="
+                      hour === parts.hour
+                        ? 'bg-muted font-semibold text-foreground'
+                        : 'text-foreground hover:bg-muted/70'
+                    "
+                    @click.stop="setHour(hour)"
+                  >
+                    {{ pad2(hour) }}
+                  </button>
+                </li>
+              </ul>
+            </div>
+            <div class="flex min-h-0 min-w-0 flex-1 flex-col">
+              <span
+                class="shrink-0 border-b border-rule px-2 py-1.5 text-[10px] font-semibold tracking-wide text-muted-foreground"
+              >
+                {{ minuteLabel }}
+              </span>
+              <ul
+                ref="minuteListRef"
+                class="m-0 min-h-0 list-none flex-1 overflow-auto p-1"
+                role="listbox"
+                :aria-label="minuteLabel"
+              >
+                <li v-for="minute in MINUTE_VALUES" :key="`m-${minute}`" class="m-0 p-0">
+                  <button
+                    type="button"
+                    role="option"
+                    :aria-selected="minute === parts.minute"
+                    class="flex w-full items-center justify-center rounded-md px-2 py-1.5 text-sm tabular-nums transition duration-150"
+                    :class="
+                      minute === parts.minute
+                        ? 'bg-muted font-semibold text-foreground'
+                        : 'text-foreground hover:bg-muted/70'
+                    "
+                    @click.stop="setMinute(minute)"
+                  >
+                    {{ pad2(minute) }}
+                  </button>
+                </li>
+              </ul>
+            </div>
           </div>
-          <div class="flex min-h-0 min-w-0 flex-1 flex-col">
-            <span
-              class="shrink-0 border-b border-rule px-2 py-1.5 text-[10px] font-semibold tracking-wide text-muted-foreground"
-            >
-              {{ minuteLabel }}
-            </span>
-            <ul
-              ref="minuteListRef"
-              class="m-0 min-h-0 list-none flex-1 overflow-auto p-1"
-              role="listbox"
-              :aria-label="minuteLabel"
-            >
-              <li v-for="minute in MINUTE_VALUES" :key="`m-${minute}`" class="m-0 p-0">
-                <button
-                  type="button"
-                  role="option"
-                  :aria-selected="minute === parts.minute"
-                  class="flex w-full items-center justify-center rounded-md px-2 py-1.5 text-sm tabular-nums transition duration-150"
-                  :class="
-                    minute === parts.minute
-                      ? 'bg-muted font-semibold text-foreground'
-                      : 'text-foreground hover:bg-muted/70'
-                  "
-                  @click.stop="setMinute(minute)"
-                >
-                  {{ pad2(minute) }}
-                </button>
-              </li>
-            </ul>
-          </div>
-        </div>
+        </Teleport>
       </div>
     </div>
   </div>

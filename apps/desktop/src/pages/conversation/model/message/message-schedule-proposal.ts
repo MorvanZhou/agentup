@@ -31,7 +31,10 @@ export type ProposedScheduleItem = {
   executionMode?: ScheduleExecutionModeDto;
   command?: string;
   prompt: string;
+  /** 兼容视图：首个触发器（与 triggers[0] 对齐）。 */
   trigger: ScheduleTriggerDto;
+  /** 全部触发器（OR）；缺省视为 `[trigger]`。 */
+  triggers?: ScheduleTriggerDto[];
   /** 是否在本次提议中显式指定了新的触发规则（update 未传 preset 时由原任务补齐）。 */
   hasExplicitTrigger?: boolean;
   enabled?: boolean;
@@ -46,7 +49,12 @@ export type AgentUpScheduleProposal = {
 };
 
 export function isProposeScheduleToolName(name: unknown): boolean {
-  return name === "propose_schedule" || name === "mcp__agentup__propose_schedule";
+  return (
+    name === "propose_task" ||
+    name === "mcp__agentup__propose_task" ||
+    name === "propose_schedule" ||
+    name === "mcp__agentup__propose_schedule"
+  );
 }
 
 /** 从 UIMessage.metadata 读出本回合登记的定时任务提议。 */
@@ -62,7 +70,7 @@ export function readAgentUpScheduleProposals(
   return parseAgentUpScheduleProposals(raw);
 }
 
-/** 气泡脚定时任务确认卡：优先 metadata 投影，回落本条 propose_schedule / mcp__agentup__propose_schedule 工具入参。 */
+/** 气泡脚任务确认卡：优先 metadata 投影，回落本条 propose_task / propose_schedule 工具入参。 */
 export function resolveMessageScheduleProposals(
   metadata: unknown,
   parts: unknown,
@@ -107,11 +115,15 @@ function parseSingleProposal(raw: unknown): ProposedScheduleItem | null {
   if (!raw || typeof raw !== "object") return null;
   const rec = raw as Record<string, unknown>;
   const scheduleId =
-    typeof rec.scheduleId === "string"
-      ? rec.scheduleId.trim()
-      : typeof rec.schedule_id === "string"
-        ? rec.schedule_id.trim()
-        : "";
+    typeof rec.taskId === "string"
+      ? rec.taskId.trim()
+      : typeof rec.task_id === "string"
+        ? rec.task_id.trim()
+        : typeof rec.scheduleId === "string"
+          ? rec.scheduleId.trim()
+          : typeof rec.schedule_id === "string"
+            ? rec.schedule_id.trim()
+            : "";
   const action = resolveAction(rec.action, scheduleId);
   if ((action === "update" || action === "delete") && !scheduleId) return null;
 
@@ -134,25 +146,20 @@ function parseSingleProposal(raw: unknown): ProposedScheduleItem | null {
     }
   }
 
-  const triggerRaw = rec.trigger && typeof rec.trigger === "object"
-    ? (rec.trigger as Record<string, unknown>)
-    : null;
-  if (
-    !triggerRaw ||
-    (triggerRaw.kind !== "cron" && triggerRaw.kind !== "interval") ||
-    typeof triggerRaw.expr !== "string" ||
-    !triggerRaw.expr.trim()
-  ) {
-    return null;
-  }
-  const trigger: ScheduleTriggerDto = {
-    kind: triggerRaw.kind,
-    expr: triggerRaw.expr.trim(),
-    timezone:
-      typeof triggerRaw.timezone === "string" && triggerRaw.timezone.trim()
-        ? triggerRaw.timezone.trim()
-        : localTimezone(),
-  };
+  const triggersFromArray = Array.isArray(rec.triggers)
+    ? rec.triggers
+        .map((item) => parseTriggerDto(item))
+        .filter((item): item is ScheduleTriggerDto => item !== null)
+    : [];
+  const singleTrigger = parseTriggerDto(rec.trigger);
+  const triggers =
+    triggersFromArray.length > 0
+      ? triggersFromArray
+      : singleTrigger
+        ? [singleTrigger]
+        : [];
+  const trigger = triggers[0];
+  if (!trigger) return null;
 
   let scope: ScheduleScopeDto | undefined;
   if (rec.scope && typeof rec.scope === "object") {
@@ -207,7 +214,11 @@ function parseSingleProposal(raw: unknown): ProposedScheduleItem | null {
   const id =
     typeof rec.id === "string" && rec.id.trim()
       ? rec.id.trim()
-      : slugifyId(`${action}-${scheduleId || title}-${trigger.expr}`);
+      : slugifyId(
+          `${action}-${scheduleId || title}-${
+            trigger.kind === "condition" ? trigger.command : trigger.expr
+          }`,
+        );
   const executorAgentId =
     typeof rec.executorAgentId === "string" && rec.executorAgentId.trim()
       ? rec.executorAgentId.trim()
@@ -222,6 +233,7 @@ function parseSingleProposal(raw: unknown): ProposedScheduleItem | null {
     ...(command ? { command } : {}),
     prompt,
     trigger,
+    ...(triggers.length > 1 ? { triggers } : {}),
     hasExplicitTrigger: true,
     ...(typeof rec.enabled === "boolean" ? { enabled: rec.enabled } : {}),
     ...(scope ? { scope } : {}),
@@ -231,7 +243,90 @@ function parseSingleProposal(raw: unknown): ProposedScheduleItem | null {
   };
 }
 
+/**
+ * 条件探针命令。
+ * - raw `{kind:'condition'}`：优先 `command`，再 `condition_command`
+ * - flat / 顶层：优先 `condition_command`（顶层 `command` 是脚本执行命令）
+ */
+function resolveConditionCommandField(
+  rec: Record<string, unknown>,
+  mode: "raw" | "flat",
+): string {
+  const keys =
+    mode === "flat"
+      ? (["condition_command", "conditionCommand", "command"] as const)
+      : (["command", "condition_command", "conditionCommand"] as const);
+  for (const key of keys) {
+    const v = rec[key];
+    if (typeof v === "string" && v.trim()) return v.trim();
+  }
+  return "";
+}
+
+function resolveConditionIntervalField(
+  rec: Record<string, unknown>,
+  mode: "raw" | "flat",
+): string {
+  const keys =
+    mode === "flat"
+      ? (["condition_interval", "conditionInterval", "interval"] as const)
+      : (["interval", "condition_interval", "conditionInterval"] as const);
+  for (const key of keys) {
+    const v = rec[key];
+    if (typeof v === "string" && v.trim()) return v.trim();
+  }
+  return "1m";
+}
+
+function hasFlatConditionCommandField(rec: Record<string, unknown>): boolean {
+  for (const key of ["condition_command", "conditionCommand"] as const) {
+    const v = rec[key];
+    if (typeof v === "string" && v.trim()) return true;
+  }
+  return false;
+}
+
+function parseTriggerDto(raw: unknown): ScheduleTriggerDto | null {
+  if (!raw || typeof raw !== "object") return null;
+  const triggerRaw = raw as Record<string, unknown>;
+  if (triggerRaw.kind === "condition") {
+    // 模型常发 {kind:'condition', condition_command}（无 command）
+    const command = resolveConditionCommandField(triggerRaw, "raw");
+    if (!command) return null;
+    return {
+      kind: "condition",
+      command,
+      interval: resolveConditionIntervalField(triggerRaw, "raw"),
+    };
+  }
+  if (
+    (triggerRaw.kind === "cron" || triggerRaw.kind === "interval") &&
+    typeof triggerRaw.expr === "string" &&
+    triggerRaw.expr.trim()
+  ) {
+    return {
+      kind: triggerRaw.kind,
+      expr: triggerRaw.expr.trim(),
+      timezone:
+        typeof triggerRaw.timezone === "string" && triggerRaw.timezone.trim()
+          ? triggerRaw.timezone.trim()
+          : localTimezone(),
+    };
+  }
+  return null;
+}
+
 function parseTriggerLine(outText: string): ScheduleTriggerDto | null {
+  const conditionMatch = outText.match(
+    /^trigger:\s*condition\s+"(.+?)"\s+every\s+(\S+)\s*$/m,
+  );
+  if (conditionMatch) {
+    return {
+      kind: "condition",
+      command: conditionMatch[1]!.trim(),
+      interval: conditionMatch[2]!.trim() || "1m",
+    };
+  }
   const match = outText.match(/^trigger:\s*(cron|interval)\s+(.+?)\s+\(([^)]+)\)$/m);
   if (!match) return null;
   return {
@@ -242,7 +337,7 @@ function parseTriggerLine(outText: string): ScheduleTriggerDto | null {
 }
 
 /**
- * SDK MCP 回合或群旧行未带 custom 投影时，从已完成的 propose_schedule 工具 part 回落：
+ * SDK MCP 回合或群旧行未带 custom 投影时，从已完成的 propose_task / propose_schedule 工具 part 回落：
  * 兼容 assistant-ui 转换后的 `tool-call`（`args` / `result`）与原始 AI SDK `dynamic-tool`（`input` / `output`）。
  */
 export function scheduleProposalsFromParts(
@@ -267,7 +362,9 @@ export function scheduleProposalsFromParts(
 
     const isAuiToolCall = record.type === "tool-call";
     const isAiSdkTool =
-      record.type === "dynamic-tool" || record.type === "tool-propose_schedule";
+      record.type === "dynamic-tool" ||
+      record.type === "tool-propose_schedule" ||
+      record.type === "tool-propose_task";
     if (!isAuiToolCall && !isAiSdkTool) continue;
 
     const rawArgs = isAuiToolCall ? record.args : record.input;
@@ -301,10 +398,13 @@ export function scheduleProposalsFromParts(
     if (outText.trim().startsWith("Error:")) continue;
 
     const input = unwrapped.args;
+    // 兼容新旧头：Task / Scheduled task；task_id / schedule_id
     const headerMatch = outText.match(
-      /^Scheduled task(?: (update|delete))? proposal prepared \(([^)]+)\)(?: \[schedule_id=([^\]]+)\])?:\s*(.+)$/m,
+      /^(?:Task|Scheduled task)(?: (update|delete))? proposal prepared \(([^)]+)\)(?: \[(?:task_id|schedule_id)=([^\]]+)\])?:\s*(.+)$/m,
     );
     const scheduleId =
+      (typeof input.task_id === "string" && input.task_id.trim()) ||
+      (typeof input.taskId === "string" && input.taskId.trim()) ||
       (typeof input.schedule_id === "string" && input.schedule_id.trim()) ||
       (typeof input.scheduleId === "string" && input.scheduleId.trim()) ||
       headerMatch?.[3]?.trim() ||
@@ -344,48 +444,34 @@ export function scheduleProposalsFromParts(
       presetRaw === "daily" ||
       presetRaw === "weekly" ||
       presetRaw === "interval" ||
+      presetRaw === "cron" ||
+      presetRaw === "condition" ||
+      Array.isArray(input.triggers) ||
       typeof input.time === "string" ||
-      typeof input.interval_value === "number";
+      typeof input.interval_value === "number" ||
+      typeof input.cron_expr === "string" ||
+      typeof input.condition_command === "string";
 
-    let trigger = parseTriggerLine(outText);
-    if (!trigger) {
-      if (
-        presetRaw === "daily" ||
-        presetRaw === "weekly" ||
-        presetRaw === "interval"
-      ) {
-        const timezone =
-          typeof input.timezone === "string" && input.timezone.trim()
-            ? input.timezone.trim()
-            : localTimezone();
-        const rawAmount = Number(input.interval_value ?? input.intervalAmount ?? 1);
-        const rawUnit = input.interval_unit ?? input.intervalUnit;
-        // 旧工具仍可能只给单个 weekday；新字段 weekdays 优先
-        const weekdaysRaw = Array.isArray(input.weekdays)
-          ? input.weekdays.map((d) => String(d))
-          : typeof input.weekday === "number" || typeof input.weekday === "string"
-            ? [String(input.weekday)]
-            : ["1"];
-        const weekdays = sortWeekdays(weekdaysRaw);
-        trigger = buildTriggerFromPreset({
-          preset: presetRaw,
-          time:
-            typeof input.time === "string" && input.time.trim()
-              ? input.time.trim()
-              : "09:00",
-          weekdays: weekdays.length > 0 ? weekdays : ["1"],
-          intervalAmount: Number.isFinite(rawAmount) ? Math.max(1, Math.floor(rawAmount)) : 1,
-          intervalUnit:
-            rawUnit === "m" || rawUnit === "h" || rawUnit === "d" ? rawUnit : "h",
-          cronExpr: "0 9 * * *",
-          timezone,
-        });
-      } else if (action === "create") {
-        continue;
-      } else {
-        trigger = { kind: "cron", expr: "0 9 * * *", timezone: localTimezone() };
-      }
+    let triggers: ScheduleTriggerDto[] = [];
+    if (Array.isArray(input.triggers)) {
+      triggers = input.triggers
+        .map((item) => {
+          if (!item || typeof item !== "object") return null;
+          const rec = item as Record<string, unknown>;
+          const asDto = parseTriggerDto(rec);
+          if (asDto) return asDto;
+          return triggerFromFlatInput(rec);
+        })
+        .filter((item): item is ScheduleTriggerDto => item !== null);
     }
+
+    let trigger: ScheduleTriggerDto | null =
+      triggers[0] ?? parseTriggerLine(outText) ?? triggerFromFlatInput(input);
+    if (!trigger) {
+      if (action === "create") continue;
+      trigger = { kind: "cron", expr: "0 9 * * *", timezone: localTimezone() };
+    }
+    if (triggers.length === 0) triggers = [trigger];
 
     const files: ProposedScheduleFile[] = [];
     if (Array.isArray(input.files)) {
@@ -406,7 +492,11 @@ export function scheduleProposalsFromParts(
     const id =
       (typeof input.id === "string" && input.id.trim()) ||
       headerMatch?.[2]?.trim() ||
-      slugifyId(`${action}-${scheduleId || title}-${trigger.expr}`);
+      slugifyId(
+        `${action}-${scheduleId || title}-${
+          trigger.kind === "condition" ? trigger.command : trigger.expr
+        }`,
+      );
     if (seen.has(id)) continue;
     seen.add(id);
     const executorRaw = input.executor_agent_id ?? input.executorAgentId;
@@ -423,6 +513,7 @@ export function scheduleProposalsFromParts(
       ...(command ? { command } : {}),
       prompt,
       trigger,
+      ...(triggers.length > 1 ? { triggers } : {}),
       hasExplicitTrigger: hasExplicitTrigger || Boolean(parseTriggerLine(outText)),
       ...(typeof input.enabled === "boolean" ? { enabled: input.enabled } : {}),
       ...(executorAgentId ? { executorAgentId } : {}),
@@ -431,6 +522,68 @@ export function scheduleProposalsFromParts(
     });
   }
   return proposals.length > 0 ? { proposals } : null;
+}
+
+/** 从扁平工具入参拼一个触发器（parts 回落；与 runtime propose_task 字段对齐）。 */
+function triggerFromFlatInput(
+  input: Record<string, unknown>,
+): ScheduleTriggerDto | null {
+  // 仅有 condition_command、未写 preset 时推断条件探针（勿默成 daily / null）
+  const presetRaw =
+    input.preset ??
+    input.frequency ??
+    (hasFlatConditionCommandField(input) ? "condition" : undefined);
+  const timezone =
+    typeof input.timezone === "string" && input.timezone.trim()
+      ? input.timezone.trim()
+      : localTimezone();
+
+  if (presetRaw === "condition") {
+    const conditionCommand = resolveConditionCommandField(input, "flat");
+    if (!conditionCommand) return null;
+    return {
+      kind: "condition",
+      command: conditionCommand,
+      interval: resolveConditionIntervalField(input, "flat"),
+    };
+  }
+
+  if (presetRaw === "cron") {
+    const cronExpr =
+      (typeof input.cron_expr === "string" && input.cron_expr.trim()) ||
+      (typeof input.cronExpr === "string" && input.cronExpr.trim()) ||
+      "";
+    if (!cronExpr) return null;
+    return { kind: "cron", expr: cronExpr, timezone };
+  }
+
+  if (
+    presetRaw === "daily" ||
+    presetRaw === "weekly" ||
+    presetRaw === "interval"
+  ) {
+    const rawAmount = Number(input.interval_value ?? input.intervalAmount ?? 1);
+    const rawUnit = input.interval_unit ?? input.intervalUnit;
+    const weekdaysRaw = Array.isArray(input.weekdays)
+      ? input.weekdays.map((d) => String(d))
+      : typeof input.weekday === "number" || typeof input.weekday === "string"
+        ? [String(input.weekday)]
+        : ["1"];
+    const weekdays = sortWeekdays(weekdaysRaw);
+    return buildTriggerFromPreset({
+      preset: presetRaw,
+      time:
+        typeof input.time === "string" && input.time.trim()
+          ? input.time.trim()
+          : "09:00",
+      weekdays: weekdays.length > 0 ? weekdays : ["1"],
+      intervalAmount: Number.isFinite(rawAmount) ? Math.max(1, Math.floor(rawAmount)) : 1,
+      intervalUnit: rawUnit === "m" || rawUnit === "h" || rawUnit === "d" ? rawUnit : "h",
+      cronExpr: "0 9 * * *",
+      timezone,
+    });
+  }
+  return null;
 }
 
 function slugifyId(input: string): string {

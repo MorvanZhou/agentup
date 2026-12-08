@@ -7,9 +7,11 @@ import { expect, it } from "vitest";
 import { readLocalPackageVersions } from "../src/local/agents/versions.js";
 import { startLocalServer } from "../src/local/server.js";
 import {
+  bumpUnread,
   clearAgentChatUi,
   clearSessionCommandAllow,
   clearSessionToolAllow,
+  clearUnread,
   readState,
   setCommandAllow,
   setToolAllow,
@@ -71,6 +73,19 @@ it("touchLastActiveAt bumps one agent without clearing other ui fields", () => {
   expect(state.unread).toEqual({ weather: 1 });
   expect(state.previews).toEqual({ weather: "晴" });
   expect(state.openSurface).toEqual({ kind: "agent", id: "weather" });
+});
+
+it("bumpUnread / clearUnread keep other ui fields", () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "agentup-state-unread-"));
+  writeUiState(root, "patient-a", { weather: 1 }, { weather: "晴" }, { weather: 10 });
+  bumpUnread(root, "patient-a", "weather");
+  bumpUnread(root, "patient-a", "group-room1");
+  expect(readState(root, "patient-a").unread).toEqual({ weather: 2, "group-room1": 1 });
+  expect(readState(root, "patient-a").previews).toEqual({ weather: "晴" });
+  clearUnread(root, "patient-a", "weather");
+  expect(readState(root, "patient-a").unread).toEqual({ "group-room1": 1 });
+  clearUnread(root, "patient-a", "missing");
+  expect(readState(root, "patient-a").unread).toEqual({ "group-room1": 1 });
 });
 
 it("setAgentPreview writes clipped text and deletes on empty", () => {

@@ -101,10 +101,11 @@ function defaultPresetFields(
 
 /** 将后端 trigger 反解为表单频率预设，无法匹配每天/每周时回落到自定义 Cron。 */
 export function parseTriggerToPreset(trigger?: ScheduleTriggerDto | null): ParsedFrequencyPreset {
-  const timezone = trigger?.timezone || localTimezone();
-  if (!trigger) {
-    return defaultPresetFields({ preset: "daily", timezone });
+  // 条件探针不是频率预设；编辑时用首个定时触发器，此处给安全回落
+  if (!trigger || trigger.kind === "condition") {
+    return defaultPresetFields({ preset: "daily", timezone: localTimezone() });
   }
+  const timezone = trigger.timezone || localTimezone();
   if (trigger.kind === "interval") {
     const match = /^(\d+)\s*(m|h|d)$/i.exec(trigger.expr.trim());
     return defaultPresetFields({
@@ -202,6 +203,12 @@ function clampInt(n: number, min: number, max: number): number {
 
 export function formatScheduleTrigger(trigger?: ScheduleTriggerDto | null): string {
   if (!trigger) return "—";
+  // 条件探针：摘要只写间隔；命令正文进独立代码块，勿塞进顶栏徽章（长路径会溢出叠字）
+  if (trigger.kind === "condition") {
+    return tf("schedulesTriggerConditionDesc", {
+      interval: trigger.interval || "1m",
+    });
+  }
   if (trigger.kind === "interval") {
     return tf("schedulesTriggerIntervalDesc", { expr: trigger.expr });
   }

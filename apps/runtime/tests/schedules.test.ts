@@ -688,3 +688,179 @@ it("script executionMode runs command directly without any LLM model, captures s
     await server.close();
   }
 });
+
+it("manual run-now accepts launch_target: thread for model, rejects for script; timer stays isolated", async () => {
+  seedProviders(dataRoot);
+  const agent = await createLocalAgent(dataRoot, "u1", {
+    name: "会话员",
+    role: "助理",
+    background: "回话",
+  });
+
+  const isolatedCalls: string[] = [];
+  const threadCalls: string[] = [];
+
+  const service = new ScheduleService({
+    userDataRoot: dataRoot,
+    executeRun: vi.fn(async ({ schedule }) => {
+      isolatedCalls.push(schedule.id);
+      return { summary: `isolated:${schedule.title}` };
+    }),
+    executeThreadRun: vi.fn(async ({ schedule }) => {
+      threadCalls.push(schedule.id);
+      return { summary: `thread:${schedule.title}` };
+    }),
+  });
+
+  const modelTask = service.create({
+    userId: "u1",
+    title: "模型任务",
+    scope: { type: "agent", agentId: agent.agentId },
+    prompt: "说你好",
+    trigger: { kind: "interval", expr: "1h", timezone: "UTC" },
+    model: { mode: "inherit" },
+    unattendedAck: true,
+    now: new Date("2026-12-03T10:00:00.000Z"),
+  });
+
+  const scriptTask = service.create({
+    userId: "u1",
+    title: "脚本任务",
+    scope: { type: "agent", agentId: agent.agentId },
+    executionMode: "script",
+    command: "echo ok",
+    prompt: "",
+    trigger: { kind: "interval", expr: "1h", timezone: "UTC" },
+    model: { mode: "inherit" },
+    unattendedAck: true,
+    now: new Date("2026-12-03T10:00:00.000Z"),
+  });
+
+  // 代码型禁止 thread
+  expect(() =>
+    service.runNow("u1", scriptTask.id, {
+      launchTarget: "thread",
+      now: new Date("2026-12-03T10:05:00.000Z"),
+    }),
+  ).toThrow(/thread|会话|脚本|code|script/i);
+
+  // 模型型默认 isolated
+  const isolatedMeta = service.runNow("u1", modelTask.id, {
+    now: new Date("2026-12-03T10:05:00.000Z"),
+  });
+  expect(isolatedMeta.launchTarget ?? "isolated").toBe("isolated");
+  await service.waitForIdle();
+  expect(isolatedCalls).toContain(modelTask.id);
+  expect(threadCalls).not.toContain(modelTask.id);
+
+  // 模型型手动 thread
+  const threadMeta = service.runNow("u1", modelTask.id, {
+    launchTarget: "thread",
+    now: new Date("2026-12-03T10:06:00.000Z"),
+  });
+  expect(threadMeta.launchTarget).toBe("thread");
+  await service.waitForIdle();
+  expect(threadCalls).toContain(modelTask.id);
+  const finished = service.getRun("u1", modelTask.id, threadMeta.id);
+  expect(finished.summary).toBe("thread:模型任务");
+  expect(finished.launchTarget).toBe("thread");
+
+  // 定时触发强制 isolated（即使用过 thread）
+  isolatedCalls.length = 0;
+  threadCalls.length = 0;
+  // 把 nextRunAt 拨到过去以便 tick 触发
+  service.store.save({
+    ...service.get("u1", modelTask.id),
+    nextRunAt: "2026-12-03T09:00:00.000Z",
+    enabled: true,
+  });
+  await service.tick(new Date("2026-12-03T10:10:00.000Z"));
+  await service.waitForIdle();
+  expect(isolatedCalls).toContain(modelTask.id);
+  expect(threadCalls).toHaveLength(0);
+});
+
+it("condition trigger: probe false skips executor; probe true launches isolated run; probe logs stay out of runs", async () => {
+  seedProviders(dataRoot);
+  const agent = await createLocalAgent(dataRoot, "u1", {
+    name: "探针员",
+    role: "监控",
+    background: "条件触发",
+  });
+
+  const probeScript = path.join(dataRoot, "probe-gate.mjs");
+  // 写一个由环境变量控制的探针：PROBE_FIRE=1 时 exit 0，否则 exit 1
+  fs.writeFileSync(
+    probeScript,
+    `process.exit(process.env.PROBE_FIRE === "1" ? 0 : 1);\n`,
+    "utf8",
+  );
+
+  let executorCalls = 0;
+  const service = new ScheduleService({
+    userDataRoot: dataRoot,
+    executeRun: vi.fn(async ({ schedule }) => {
+      executorCalls += 1;
+      return { summary: `exec:${schedule.title}` };
+    }),
+    executeScriptRun: vi.fn(async () => {
+      executorCalls += 1;
+      return { summary: "script-should-not" };
+    }),
+  });
+
+  const created = service.create({
+    userId: "u1",
+    title: "条件巡检",
+    scope: { type: "agent", agentId: agent.agentId },
+    prompt: "条件为真时跑我",
+    triggers: [
+      {
+        kind: "condition",
+        command: nodeViaHostCommandTool([probeScript]),
+        interval: "1m",
+      },
+    ],
+    model: { mode: "inherit" },
+    unattendedAck: true,
+    now: new Date("2026-12-03T12:00:00.000Z"),
+  });
+
+  expect(created.conditionNextAt).toBeTruthy();
+  expect(created.nextRunAt).toBeNull();
+
+  // 到期但探针 false → 不跑 executor，只记探针日志
+  process.env.PROBE_FIRE = "0";
+  service.store.save({
+    ...service.get("u1", created.id),
+    conditionNextAt: "2026-12-03T11:59:00.000Z",
+    enabled: true,
+  });
+  await service.tick(new Date("2026-12-03T12:01:00.000Z"));
+  await service.waitForIdle();
+  expect(executorCalls).toBe(0);
+  expect(service.listRuns("u1", created.id)).toHaveLength(0);
+  const probesFalse = service.listProbes("u1", created.id);
+  expect(probesFalse.length).toBeGreaterThanOrEqual(1);
+  expect(probesFalse[0]?.fired).toBe(false);
+
+  // 再到期且探针 true → 跑一轮 isolated executor；探针日志仍独立
+  process.env.PROBE_FIRE = "1";
+  service.store.save({
+    ...service.get("u1", created.id),
+    conditionNextAt: "2026-12-03T12:00:30.000Z",
+    enabled: true,
+  });
+  await service.tick(new Date("2026-12-03T12:02:00.000Z"));
+  await service.waitForIdle();
+  expect(executorCalls).toBe(1);
+  const runs = service.listRuns("u1", created.id);
+  expect(runs).toHaveLength(1);
+  expect(runs[0]?.triggerSource).toBe("timer");
+  expect(runs[0]?.launchTarget ?? "isolated").toBe("isolated");
+  expect(runs[0]?.summary).toBe("exec:条件巡检");
+  const probesTrue = service.listProbes("u1", created.id);
+  expect(probesTrue.some((p) => p.fired)).toBe(true);
+
+  delete process.env.PROBE_FIRE;
+});

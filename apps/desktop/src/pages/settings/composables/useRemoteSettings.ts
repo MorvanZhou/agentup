@@ -26,6 +26,18 @@ export function useRemoteSettings() {
 
   onMounted(() => {
     void bootstrap();
+    // e2e：Win 上 switch 的 DOM click 偶发不进 Vue，测例可直接调开启。
+    // 清 busy：bootstrap/上一次失败若卡住，enableRemote 会静默 return，starts 永远为 0。
+    const bag = window as unknown as {
+      __agentUpE2e?: { enableRemote?: () => Promise<void> };
+    };
+    bag.__agentUpE2e = {
+      ...(bag.__agentUpE2e ?? {}),
+      enableRemote: async () => {
+        busy.value = false;
+        await enableRemote();
+      },
+    };
   });
 
   watch(
@@ -35,13 +47,20 @@ export function useRemoteSettings() {
     },
   );
 
-  async function bootstrap(): Promise<void> {
+  /** bridge webUrl 可能比 onMounted 晚到；扫码前再取一次。 */
+  async function ensureWebBase(): Promise<string> {
+    if (webBase.value) return webBase.value;
     try {
       const base = (await window.agentUp?.webUrl?.())?.trim() || "";
       if (base) webBase.value = base.replace(/\/$/, "");
     } catch {
       /* e2e 可能无 bridge */
     }
+    return webBase.value;
+  }
+
+  async function bootstrap(): Promise<void> {
+    await ensureWebBase();
     const current = session.value;
     if (!current || isGuestSession(current)) {
       presence.value = { state: "idle" };
@@ -76,6 +95,8 @@ export function useRemoteSettings() {
     if (!current || !isAccountSession(current) || busy.value) return;
     busy.value = true;
     try {
+      // 慢机上点开关时 bootstrap 可能还没写上 webBase；先补齐再 start/claim。
+      await ensureWebBase();
       // presence 内存可能还没 deviceId：先回落本机 remote.json，再交给 runtime 二次回落
       let deviceId = presence.value.deviceId?.trim() || "";
       if (!deviceId) {
@@ -143,14 +164,15 @@ export function useRemoteSettings() {
     const current = session.value;
     const id = deviceId.value;
     if (!current || !id || linkBusy.value) return;
-    if (!webBase.value) {
+    const base = await ensureWebBase();
+    if (!base) {
       showToast(t("remoteNoWebBase"), "error");
       return;
     }
     linkBusy.value = true;
     try {
       const issued = await api.remoteCreateClaim(current.token, id);
-      const url = buildRemoteAppUrl(webBase.value, uiLocale.value, {
+      const url = buildRemoteAppUrl(base, uiLocale.value, {
         deviceId: issued.deviceId || id,
         claim: issued.claim,
       });

@@ -3,6 +3,30 @@ import type { Route } from "@playwright/test";
 import type { AgentRecord, AgentSdkRow, InstallRuntimeOptions, LocalAgentRecord } from "./types";
 import type { WorkspaceNode } from "./workspace";
 
+/** pulse / 旁路用的进行中回合（对齐真实 runtime busy + TurnStreamHub）。 */
+export type MockTurnHub = {
+  chunks: unknown[];
+  ready: boolean;
+  replayCount: number;
+};
+
+/** attention 里的待审批条目（snake_case，与 /desktop-pulse 一致）。 */
+export type MockPendingApproval = {
+  id: string;
+  agent_id: string;
+  tool_call_id: string;
+  tool_name: string;
+  args: unknown;
+};
+
+/** attention 里的待提问条目。 */
+export type MockPendingAskUser = {
+  id: string;
+  agent_id: string;
+  tool_call_id: string;
+  questions: unknown[];
+};
+
 /** installRuntime 闭包态：各域 handler 共享的可变 mock。 */
 export type RuntimeDeps = {
   options?: InstallRuntimeOptions;
@@ -11,6 +35,14 @@ export type RuntimeDeps = {
   pendingScheduleNotices: Array<Record<string, unknown>>;
   histories: Record<string, unknown[]>;
   delegationHistories: Record<string, unknown[]>;
+  /** 本机进行中的 visit（HITL 等待 / slow-stream）；空闲幽灵清理靠它。 */
+  busyAgentIds: Set<string>;
+  pendingApprovals: Map<string, MockPendingApproval>;
+  pendingAskUsers: Map<string, MockPendingAskUser>;
+  /** agentId → 可重放的回合 SSE（切走再挂 /turn-stream）。 */
+  turnHubs: Map<string, MockTurnHub>;
+  /** 解开 busy + 清 HITL + 丢 hub（abort / 决定 / 新对话）。 */
+  clearVisitTurn: (agentId: string) => void;
   agents: AgentRecord[];
   localAgents: LocalAgentRecord[];
   localSeq: number;

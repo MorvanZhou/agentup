@@ -1,6 +1,8 @@
 import {
   LIST_SCHEDULES_TOOL,
+  LIST_TASKS_TOOL,
   PROPOSE_SCHEDULE_TOOL,
+  PROPOSE_TASK_TOOL,
   buildProposedSchedule,
   listScopedSchedules,
   type ProposeScheduleBuildOptions,
@@ -9,12 +11,12 @@ import {
 import type { McpTool } from "./server.js";
 
 /**
- * 外部 SDK 父会话：查询当前会话已有定时任务 + 提议创建 / 编辑 / 启停 / 删除定时任务。
- * 与 Pi builtin `list_schedules` / `propose_schedule` 同语义；
- * 模型侧全名 `mcp__agentup__list_schedules` / `mcp__agentup__propose_schedule`。
+ * 外部 SDK 父会话：查询当前会话已有任务 + 提议创建 / 编辑 / 启停 / 删除。
+ * 权威：`list_tasks` / `propose_task`；一期 alias：`list_schedules` / `propose_schedule`。
+ * 模型侧全名 `mcp__agentup__list_tasks` / `mcp__agentup__propose_task`（及旧名）。
  */
 export function expectedScheduleMcpToolNames(): string[] {
-  return [LIST_SCHEDULES_TOOL, PROPOSE_SCHEDULE_TOOL];
+  return [LIST_TASKS_TOOL, PROPOSE_TASK_TOOL, LIST_SCHEDULES_TOOL, PROPOSE_SCHEDULE_TOOL];
 }
 
 export type ScheduleMcpToolsInput = {
@@ -27,14 +29,20 @@ export type ScheduleMcpToolsInput = {
 };
 
 export function proposeScheduleTools(input: ScheduleMcpToolsInput): McpTool[] {
-  return [listSchedulesTool(input), proposeScheduleTool(input)];
+  return [
+    listTasksTool(input, LIST_TASKS_TOOL, false),
+    proposeTaskTool(input, PROPOSE_TASK_TOOL, false),
+    listTasksTool(input, LIST_SCHEDULES_TOOL, true),
+    proposeTaskTool(input, PROPOSE_SCHEDULE_TOOL, true),
+  ];
 }
 
-function listSchedulesTool(input: ScheduleMcpToolsInput): McpTool {
+function listTasksTool(input: ScheduleMcpToolsInput, name: string, alias: boolean): McpTool {
+  const base =
+    "List tasks already created in the current conversation, including their `task_id`, title, enabled/paused status, trigger(s) (OR), execution mode, bundled `ATTACHMENTS/` files, and prompt.";
   return {
-    name: LIST_SCHEDULES_TOOL,
-    description:
-      "List scheduled tasks already created in the current conversation, including their `schedule_id`, title, enabled/paused status, trigger, bundled `ATTACHMENTS/` files, and prompt.",
+    name,
+    description: alias ? `${base} Alias of \`list_tasks\`.` : base,
     inputSchema: {
       type: "object",
       properties: {},
@@ -50,12 +58,14 @@ function listSchedulesTool(input: ScheduleMcpToolsInput): McpTool {
   };
 }
 
-function proposeScheduleTool(input: ScheduleMcpToolsInput): McpTool {
+function proposeTaskTool(input: ScheduleMcpToolsInput, name: string, alias: boolean): McpTool {
+  const base =
+    "Prepare a task confirmation card in chat: create (`action='create'`), update/pause/resume (`action='update'` + `task_id`), or delete (`action='delete'` + `task_id`). " +
+    "Triggers: single shortcut via `preset` ('daily'|'weekly'|'interval'|'cron'|'condition'), or multiple OR triggers via `triggers[]`. " +
+    "Executor: prefer `execution_mode='script'` + `command` (zero LLM) when script stdout/`ARTIFACT/` is enough; use `execution_mode='agent'` + `prompt` when each run needs LLM/MCP.";
   return {
-    name: PROPOSE_SCHEDULE_TOOL,
-    description:
-      "Prepare a scheduled task confirmation card in chat: create a new task (`action='create'`), update/pause/resume an existing task (`action='update'` + `schedule_id`), or delete an existing task (`action='delete'` + `schedule_id`). " +
-      "Prefer `execution_mode='script'` + `command` (zero LLM cost per run) when a deterministic script's stdout or `ARTIFACT/` files already fulfill the goal; use `execution_mode='agent'` + `prompt` when each run needs LLM reasoning or MCP tools.",
+    name,
+    description: alias ? `${base} Alias of \`propose_task\`.` : base,
     inputSchema: {
       type: "object",
       properties: {
@@ -65,10 +75,15 @@ function proposeScheduleTool(input: ScheduleMcpToolsInput): McpTool {
           description:
             "Proposal action: 'create' (default for new tasks), 'update' (modify or pause/resume an existing task), or 'delete' (propose deleting an existing task).",
         },
+        task_id: {
+          type: "string",
+          description:
+            "Target task ID from `mcp__agentup__list_tasks` when `action` is 'update' or 'delete'.",
+        },
         schedule_id: {
           type: "string",
           description:
-            "Target schedule ID from `mcp__agentup__list_schedules` when `action` is 'update' or 'delete'.",
+            "Alias of `task_id` (legacy). Prefer `task_id`.",
         },
         id: {
           type: "string",
@@ -76,7 +91,7 @@ function proposeScheduleTool(input: ScheduleMcpToolsInput): McpTool {
         },
         title: {
           type: "string",
-          description: "Short scheduled task title (max 120 chars). Required for 'create'; optional for 'update'.",
+          description: "Short task title (max 120 chars). Required for 'create'; optional for 'update'.",
         },
         execution_mode: {
           type: "string",
@@ -87,7 +102,7 @@ function proposeScheduleTool(input: ScheduleMcpToolsInput): McpTool {
         command: {
           type: "string",
           description:
-            "Shell command run inside the isolated run workspace when `execution_mode='script'` (e.g. 'python3 ATTACHMENTS/report.py').",
+            "Shell command run inside the isolated run workspace when `execution_mode='script'` (e.g. 'python3 ATTACHMENTS/report.py'). Not the condition probe.",
         },
         prompt: {
           type: "string",
@@ -96,8 +111,9 @@ function proposeScheduleTool(input: ScheduleMcpToolsInput): McpTool {
         },
         preset: {
           type: "string",
-          enum: ["daily", "weekly", "interval"],
-          description: "Schedule frequency mode: 'daily', 'weekly', or 'interval'. Required for 'create'; optional for 'update'.",
+          enum: ["daily", "weekly", "interval", "cron", "condition"],
+          description:
+            "Single-trigger shortcut. Use `triggers` for multiple OR triggers. 'cron' needs `cron_expr`; 'condition' needs `condition_command`.",
         },
         time: {
           type: "string",
@@ -105,7 +121,12 @@ function proposeScheduleTool(input: ScheduleMcpToolsInput): McpTool {
         },
         weekday: {
           type: "number",
-          description: "Day of week for 'weekly': 0=Sun, 1=Mon, ..., 6=Sat. Default: 1.",
+          description: "Legacy single day for 'weekly': 0=Sun … 6=Sat. Prefer `weekdays`.",
+        },
+        weekdays: {
+          type: "array",
+          items: { type: "number" },
+          description: "Days of week for 'weekly' (0=Sun … 6=Sat), e.g. [1,3,5].",
         },
         interval_value: {
           type: "number",
@@ -116,17 +137,36 @@ function proposeScheduleTool(input: ScheduleMcpToolsInput): McpTool {
           enum: ["m", "h", "d"],
           description: "Interval unit for 'interval' preset: 'm', 'h', or 'd'.",
         },
+        cron_expr: {
+          type: "string",
+          description: "5-field cron when `preset='cron'` (e.g. '0 9 * * 1-5').",
+        },
+        condition_command: {
+          type: "string",
+          description:
+            "Local probe command for condition triggers (exit 0 fires executor). Use with `preset='condition'`, or alone (inferred), or inside `triggers[]` with `kind:'condition'` / `preset:'condition'`. Distinct from script `command`.",
+        },
+        condition_interval: {
+          type: "string",
+          description: "Probe poll interval for condition triggers (e.g. '1m', '5m'). Default '1m'.",
+        },
+        triggers: {
+          type: "array",
+          items: { type: "object", additionalProperties: true },
+          description:
+            "OR trigger list. Prefer flat `{preset:'condition', condition_command, condition_interval?}` or raw `{kind:'condition', command, interval?}`. Mixed `{kind:'condition', condition_command}` is also accepted. When set, top-level `preset` is ignored.",
+        },
         timezone: {
           type: "string",
           description: "IANA timezone (e.g. 'Asia/Shanghai'). Defaults to local timezone.",
         },
         enabled: {
           type: "boolean",
-          description: "Optional for 'update': false to pause the scheduled task, true to resume.",
+          description: "Optional for 'update': false to pause the task, true to resume.",
         },
         executor_agent_id: {
           type: "string",
-          description: "In group chats only: optional member agent_id to execute the scheduled task.",
+          description: "In group chats only: optional member agent_id to execute the task.",
         },
         files: {
           type: "array",

@@ -2,8 +2,11 @@ import type { Hono } from "hono";
 
 import {
   ScheduleError,
+  ScheduleService,
+  legacyScheduleToTask,
   type ScheduleExecutionMode,
   type ScheduleModelSpec,
+  type ScheduleRecord,
   type ScheduleScope,
   type ScheduleTrigger,
   type ScheduleUploadFileInput,
@@ -21,6 +24,17 @@ import {
   type LocalAppDeps,
   type LocalAppEnv,
 } from "../http.js";
+
+type RouteFlavor = {
+  /** URL 前缀，如 `/tasks` 或 `/schedules` */
+  prefix: "/tasks" | "/schedules";
+  /** 列表响应键 */
+  listKey: "tasks" | "schedules";
+  /** 单条响应键 */
+  itemKey: "task" | "schedule";
+  /** 是否附带 Task 形状的 triggers / executor（Tasks 权威面） */
+  enrichTaskShape: boolean;
+};
 
 function parseScope(raw: unknown): ScheduleScope {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
@@ -49,12 +63,34 @@ function parseTrigger(raw: unknown): ScheduleTrigger {
     throw new ScheduleError("无效的触发规则", 400);
   }
   const obj = raw as Record<string, unknown>;
+  if (obj.kind === "condition") {
+    if (typeof obj.command !== "string" || !obj.command.trim()) {
+      throw new ScheduleError("无效的条件探针命令", 400);
+    }
+    const interval =
+      typeof obj.interval === "string" && obj.interval.trim() ? obj.interval.trim() : "1m";
+    return { kind: "condition", command: obj.command.trim(), interval };
+  }
   const kind = obj.kind === "cron" || obj.kind === "interval" ? obj.kind : null;
   if (!kind || typeof obj.expr !== "string") {
     throw new ScheduleError("无效的触发规则", 400);
   }
   const timezone = typeof obj.timezone === "string" ? obj.timezone : "";
   return { kind, expr: obj.expr, timezone };
+}
+
+/** 解析 triggers[]；也可从单个 trigger 回落。 */
+function parseTriggers(body: Record<string, unknown>): {
+  trigger: ScheduleTrigger;
+  triggers: ScheduleTrigger[];
+} {
+  const rawList = body.triggers;
+  if (Array.isArray(rawList) && rawList.length > 0) {
+    const triggers = rawList.map((item) => parseTrigger(item));
+    return { trigger: triggers[0]!, triggers };
+  }
+  const trigger = parseTrigger(body.trigger);
+  return { trigger, triggers: [trigger] };
 }
 
 function parseExecutionMode(raw: unknown): ScheduleExecutionMode | undefined {
@@ -158,29 +194,41 @@ function parseUploadFiles(raw: unknown): ScheduleUploadFileInput[] {
   return out;
 }
 
-function presentSchedule(
+function presentItem(
   schedules: LocalAppDeps["schedules"],
   userId: string,
-  item: { id: string },
+  item: ScheduleRecord,
+  flavor: RouteFlavor,
   extra?: Record<string, unknown>,
 ): Record<string, unknown> {
   const running =
     extra && Object.prototype.hasOwnProperty.call(extra, "running")
       ? Boolean(extra.running)
       : schedules.isRunning(userId, item.id);
-  return {
+  const base: Record<string, unknown> = {
     ...item,
     ...extra,
     running,
     runCount: schedules.countRuns(userId, item.id),
     files: schedules.listFiles(userId, item.id),
   };
+  if (flavor.enrichTaskShape) {
+    const task = legacyScheduleToTask(item);
+    base.triggers = task.triggers;
+    base.executor = task.executor;
+  }
+  return base;
 }
 
-export function registerSchedulesRoutes(app: Hono<LocalAppEnv>, deps: LocalAppDeps): void {
+function registerFlavor(
+  app: Hono<LocalAppEnv>,
+  deps: LocalAppDeps,
+  flavor: RouteFlavor,
+): void {
   const { schedules } = deps;
+  const p = flavor.prefix;
 
-  app.get("/schedules", (c) => {
+  app.get(p, (c) => {
     const token = bearer(c);
     const userId = requireUserId(c.req.query("user_id") ?? "");
     schedules.bindAuth(userId, token);
@@ -188,11 +236,11 @@ export function registerSchedulesRoutes(app: Hono<LocalAppEnv>, deps: LocalAppDe
     const groupId = c.req.query("group_id")?.trim() || undefined;
     const items = schedules
       .list(userId, { agentId, groupId })
-      .map((item) => presentSchedule(schedules, userId, item));
-    return json(c, 200, { schedules: items });
+      .map((item) => presentItem(schedules, userId, item, flavor));
+    return json(c, 200, { [flavor.listKey]: items });
   });
 
-  app.post("/schedules", async (c) => {
+  app.post(p, async (c) => {
     const token = bearer(c);
     const locale = uiLocaleFromRequest(c);
     const body = await readJson(c, { maxBytes: MAX_ATTACHMENT_BODY_BYTES });
@@ -208,6 +256,7 @@ export function registerSchedulesRoutes(app: Hono<LocalAppEnv>, deps: LocalAppDe
     const executionMode = parseExecutionMode(body.executionMode ?? body.execution_mode);
     const command = optionalText(body, "command");
 
+    const { trigger, triggers } = parseTriggers(body);
     const created = schedules.create({
       userId,
       title: text(body, "title"),
@@ -216,7 +265,8 @@ export function registerSchedulesRoutes(app: Hono<LocalAppEnv>, deps: LocalAppDe
       ...(executionMode ? { executionMode } : {}),
       ...(command !== undefined ? { command } : {}),
       prompt: optionalText(body, "prompt") ?? "",
-      trigger: parseTrigger(body.trigger),
+      trigger,
+      triggers,
       model: parseModelSpec(body.model),
       unattendedAck: body.unattendedAck === true || body.unattended_ack === true,
       ...(proposalKey ? { proposalKey } : {}),
@@ -225,23 +275,23 @@ export function registerSchedulesRoutes(app: Hono<LocalAppEnv>, deps: LocalAppDe
       locale,
     });
     return json(c, 201, {
-      schedule: presentSchedule(schedules, userId, created, { running: false }),
+      [flavor.itemKey]: presentItem(schedules, userId, created, flavor, { running: false }),
     });
   });
 
-  app.get("/schedules/:id", (c) => {
+  app.get(`${p}/:id`, (c) => {
     const token = bearer(c);
     const locale = uiLocaleFromRequest(c);
     const userId = requireUserId(c.req.query("user_id") ?? "");
     schedules.bindAuth(userId, token);
-    const scheduleId = c.req.param("id");
-    const item = schedules.get(userId, scheduleId, locale);
+    const id = c.req.param("id");
+    const item = schedules.get(userId, id, locale);
     return json(c, 200, {
-      schedule: presentSchedule(schedules, userId, item),
+      [flavor.itemKey]: presentItem(schedules, userId, item, flavor),
     });
   });
 
-  app.patch("/schedules/:id", async (c) => {
+  app.patch(`${p}/:id`, async (c) => {
     const token = bearer(c);
     const locale = uiLocaleFromRequest(c);
     const body = await readJson(c, { maxBytes: MAX_ATTACHMENT_BODY_BYTES });
@@ -249,7 +299,7 @@ export function registerSchedulesRoutes(app: Hono<LocalAppEnv>, deps: LocalAppDe
       (typeof body.user_id === "string" ? body.user_id : c.req.query("user_id")) ?? "",
     );
     schedules.bindAuth(userId, token);
-    const scheduleId = c.req.param("id");
+    const id = c.req.param("id");
     const proposalKey =
       optionalText(body, "proposalKey") ?? optionalText(body, "proposal_key");
     const workspaceFiles = parseWorkspaceFiles(body.workspaceFiles ?? body.workspace_files);
@@ -259,9 +309,13 @@ export function registerSchedulesRoutes(app: Hono<LocalAppEnv>, deps: LocalAppDe
       : [];
     const rawExecMode = body.executionMode ?? body.execution_mode;
 
+    const triggerPatch =
+      body.triggers !== undefined || body.trigger !== undefined
+        ? parseTriggers(body)
+        : null;
     const updated = schedules.update(
       userId,
-      scheduleId,
+      id,
       {
         ...(body.title !== undefined ? { title: optionalText(body, "title") ?? "" } : {}),
         ...(body.enabled !== undefined ? { enabled: Boolean(body.enabled) } : {}),
@@ -269,7 +323,9 @@ export function registerSchedulesRoutes(app: Hono<LocalAppEnv>, deps: LocalAppDe
         ...(rawExecMode !== undefined ? { executionMode: parseExecutionMode(rawExecMode) } : {}),
         ...(body.command !== undefined ? { command: optionalText(body, "command") ?? "" } : {}),
         ...(body.prompt !== undefined ? { prompt: optionalText(body, "prompt") ?? "" } : {}),
-        ...(body.trigger !== undefined ? { trigger: parseTrigger(body.trigger) } : {}),
+        ...(triggerPatch
+          ? { trigger: triggerPatch.trigger, triggers: triggerPatch.triggers }
+          : {}),
         ...(body.model !== undefined ? { model: parseModelSpec(body.model) } : {}),
         ...(proposalKey ? { proposalKey } : {}),
         ...(workspaceFiles.length > 0 ? { workspaceFiles } : {}),
@@ -278,11 +334,11 @@ export function registerSchedulesRoutes(app: Hono<LocalAppEnv>, deps: LocalAppDe
       locale,
     );
     return json(c, 200, {
-      schedule: presentSchedule(schedules, userId, updated),
+      [flavor.itemKey]: presentItem(schedules, userId, updated, flavor),
     });
   });
 
-  app.post("/schedules/:id/files", async (c) => {
+  app.post(`${p}/:id/files`, async (c) => {
     const token = bearer(c);
     const locale = uiLocaleFromRequest(c);
     const body = await readJson(c, { maxBytes: MAX_ATTACHMENT_BODY_BYTES });
@@ -290,64 +346,64 @@ export function registerSchedulesRoutes(app: Hono<LocalAppEnv>, deps: LocalAppDe
       (typeof body.user_id === "string" ? body.user_id : c.req.query("user_id")) ?? "",
     );
     schedules.bindAuth(userId, token);
-    const scheduleId = c.req.param("id");
+    const id = c.req.param("id");
 
     const workspaceFiles = parseWorkspaceFiles(body.workspaceFiles ?? body.workspace_files);
     const uploadFiles = parseUploadFiles(body.files ?? body.uploadFiles ?? body.upload_files);
     if (workspaceFiles.length > 0) {
-      schedules.importWorkspaceFiles(userId, scheduleId, workspaceFiles, locale);
+      schedules.importWorkspaceFiles(userId, id, workspaceFiles, locale);
     }
     if (uploadFiles.length > 0) {
-      schedules.addUploadFiles(userId, scheduleId, uploadFiles, locale);
+      schedules.addUploadFiles(userId, id, uploadFiles, locale);
     }
-    return json(c, 200, { files: schedules.listFiles(userId, scheduleId) });
+    return json(c, 200, { files: schedules.listFiles(userId, id) });
   });
 
-  app.delete("/schedules/:id/files", (c) => {
+  app.delete(`${p}/:id/files`, (c) => {
     const token = bearer(c);
     const locale = uiLocaleFromRequest(c);
     const userId = requireUserId(c.req.query("user_id") ?? "");
     schedules.bindAuth(userId, token);
-    const scheduleId = c.req.param("id");
+    const id = c.req.param("id");
     const relPath = c.req.query("path") ?? "";
-    const files = schedules.removeFile(userId, scheduleId, relPath, locale);
+    const files = schedules.removeFile(userId, id, relPath, locale);
     return json(c, 200, { files });
   });
 
-  app.delete("/schedules/:id", (c) => {
+  app.delete(`${p}/:id`, (c) => {
     const token = bearer(c);
     const locale = uiLocaleFromRequest(c);
     const userId = requireUserId(c.req.query("user_id") ?? "");
     schedules.bindAuth(userId, token);
-    const scheduleId = c.req.param("id");
-    schedules.delete(userId, scheduleId, locale);
+    const id = c.req.param("id");
+    schedules.delete(userId, id, locale);
     return json(c, 200, { ok: true });
   });
 
-  app.get("/schedules/:id/runs", (c) => {
+  app.get(`${p}/:id/runs`, (c) => {
     const token = bearer(c);
     const locale = uiLocaleFromRequest(c);
     const userId = requireUserId(c.req.query("user_id") ?? "");
     schedules.bindAuth(userId, token);
-    const scheduleId = c.req.param("id");
+    const id = c.req.param("id");
     const limitRaw = Number(c.req.query("limit") ?? 50);
     const limit = Number.isFinite(limitRaw) && limitRaw > 0 ? Math.min(limitRaw, 200) : 50;
-    const runs = schedules.listRuns(userId, scheduleId, limit, locale);
+    const runs = schedules.listRuns(userId, id, limit, locale);
     return json(c, 200, { runs });
   });
 
-  app.get("/schedules/:id/runs/:runId", (c) => {
+  app.get(`${p}/:id/runs/:runId`, (c) => {
     const token = bearer(c);
     const locale = uiLocaleFromRequest(c);
     const userId = requireUserId(c.req.query("user_id") ?? "");
     schedules.bindAuth(userId, token);
-    const scheduleId = c.req.param("id");
+    const id = c.req.param("id");
     const runId = c.req.param("runId");
-    const run = schedules.getRun(userId, scheduleId, runId, locale);
+    const run = schedules.getRun(userId, id, runId, locale);
     return json(c, 200, { run });
   });
 
-  app.post("/schedules/:id/run-now", async (c) => {
+  app.post(`${p}/:id/run-now`, async (c) => {
     const token = bearer(c);
     const locale = uiLocaleFromRequest(c);
     const body = await readJson(c);
@@ -355,8 +411,32 @@ export function registerSchedulesRoutes(app: Hono<LocalAppEnv>, deps: LocalAppDe
       (typeof body.user_id === "string" ? body.user_id : c.req.query("user_id")) ?? "",
     );
     schedules.bindAuth(userId, token);
-    const scheduleId = c.req.param("id");
-    const run = schedules.runNow(userId, scheduleId, { locale });
+    const id = c.req.param("id");
+    // 手动落点：launch_target=isolated|thread；缺省 isolated；代码型禁 thread
+    const launchTarget = ScheduleService.parseLaunchTarget(
+      body.launch_target ?? body.launchTarget,
+      locale,
+    );
+    const run = schedules.runNow(userId, id, {
+      locale,
+      ...(launchTarget ? { launchTarget } : {}),
+    });
     return json(c, 202, { run });
+  });
+}
+
+/** 注册 `/tasks`（权威）与 `/schedules`（兼容适配）。 */
+export function registerSchedulesRoutes(app: Hono<LocalAppEnv>, deps: LocalAppDeps): void {
+  registerFlavor(app, deps, {
+    prefix: "/tasks",
+    listKey: "tasks",
+    itemKey: "task",
+    enrichTaskShape: true,
+  });
+  registerFlavor(app, deps, {
+    prefix: "/schedules",
+    listKey: "schedules",
+    itemKey: "schedule",
+    enrichTaskShape: false,
   });
 }

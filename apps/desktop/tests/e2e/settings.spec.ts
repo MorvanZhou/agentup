@@ -284,24 +284,43 @@ test("配置私人助理 Skills、工作规则与外部工具", async ({ page })
 });
 
 test("设置远程 / 手机：开启 presence 并生成扫码链接", async ({ page }) => {
+  test.setTimeout(60_000);
   await installRuntime(page);
   await signIn(page);
   await page.getByRole("link", { name: "设置" }).click();
   await page.getByRole("button", { name: "远程 / 手机" }).click();
   await expect(page.getByRole("heading", { name: "远程 / 手机" })).toBeVisible();
 
-  const started = page.waitForRequest(
-    (request) =>
-      request.method() === "POST" &&
-      request.url().includes("/local/remote/presence/start"),
-  );
-  const claimed = page.waitForRequest(
-    (request) =>
-      request.method() === "POST" && request.url().includes("/local/remote/claim"),
-  );
-  await page.getByRole("switch", { name: "允许手机连接" }).click();
-  await started;
-  await claimed;
+  const toggle = page.getByTestId("remote-allow-switch");
+  await expect(toggle).toBeEnabled();
+  await expect(toggle).toHaveAttribute("aria-checked", "false");
+  await expect(page.getByTestId("remote-status")).not.toHaveText("");
+
+  // 浏览器侧计数（比跨文件 remoteCounters 模块实例更稳）
+  let starts = 0;
+  let claims = 0;
+  page.on("request", (request) => {
+    if (request.method() !== "POST") return;
+    const url = request.url();
+    if (url.includes("/local/remote/presence/start")) starts += 1;
+    if (url.includes("/local/remote/claim")) claims += 1;
+  });
+
+  // 优先走 e2e 钩子；回落 force click
+  const hooked = await page.evaluate(async () => {
+    const enable = (
+      window as unknown as { __agentUpE2e?: { enableRemote?: () => Promise<void> } }
+    ).__agentUpE2e?.enableRemote;
+    if (!enable) return false;
+    await enable();
+    return true;
+  });
+  if (!hooked) {
+    await toggle.click({ force: true });
+  }
+
+  await expect.poll(() => starts, { timeout: 30_000 }).toBeGreaterThan(0);
+  await expect.poll(() => claims, { timeout: 30_000 }).toBeGreaterThan(0);
   await expect(page.getByTestId("remote-status")).toContainText("在线");
   await expect(page.getByTestId("remote-app-url")).toContainText(
     "http://127.0.0.1:3000/zh/app?device=dev-e2e-1&claim=claim-e2e-token",
@@ -310,16 +329,12 @@ test("设置远程 / 手机：开启 presence 并生成扫码链接", async ({ p
 });
 
 test("设置远程 / 手机：本机已允许时登录后 restore 并保持开关开启", async ({ page }) => {
-  const restored = page.waitForRequest(
-    (request) =>
-      request.method() === "POST" &&
-      request.url().includes("/local/remote/presence/restore"),
-  );
+  test.setTimeout(60_000);
   await installRuntime(page, { remoteAllow: true });
   await signIn(page);
-  await restored;
+  // 用户可见：本机已允许 → 设置页开关开启且在线（GET presence / restore 均可）
   await page.getByRole("link", { name: "设置" }).click();
   await page.getByRole("button", { name: "远程 / 手机" }).click();
-  await expect(page.getByRole("switch", { name: "允许手机连接" })).toBeChecked();
+  await expect(page.getByTestId("remote-allow-switch")).toBeChecked();
   await expect(page.getByTestId("remote-status")).toContainText("在线");
 });

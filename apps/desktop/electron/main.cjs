@@ -40,6 +40,11 @@ const { createSessionVault } = require("./auth/session-vault.cjs");
 const { mergeShellEnv, resolveUserShellEnv } = require("./runtime/shell-env.cjs");
 const { childAlive, stopChildProcess } = require("./runtime/stop-child.cjs");
 const {
+  reclaimRuntimePort,
+  startRuntimeGuarded,
+  waitUntilPortFree,
+} = require("./runtime/ensure-runtime-port.cjs");
+const {
   runtimeReadyDeadlineMs,
   waitForOwnRuntime: waitRuntimeHealth,
 } = require("./runtime/wait-runtime-ready.cjs");
@@ -361,6 +366,13 @@ app.whenReady().then(async () => {
     }
   }
 
+  // 先回收残留端口再 spawn，与后续 IPC 初始化并行加载；秒退重试见下方 startRuntimeGuarded
+  const runtimePortNumber = Number(runtimePort);
+  await reclaimRuntimePort(runtimePortNumber, {
+    excludePids: [process.pid],
+    logInfo,
+    logError,
+  });
   runtime = spawnRuntime(packagedRuntimeRoot);
   runtime.on("exit", (code, signal) => {
     logError(`runtime 退出：code=${code ?? "null"} signal=${signal ?? "null"}`);
@@ -626,8 +638,32 @@ app.whenReady().then(async () => {
     ),
   );
   const readyMs = runtimeReadyDeadlineMs({ platform: process.platform, packaged: app.isPackaged });
-  logInfo(`等待 runtime 就绪 ${runtimeUrl}（最长 ${readyMs}ms）`);
-  const healthy = await waitForOwnRuntime();
+  logInfo(`等待 runtime 就绪 ${runtimeUrl}（最长 ${readyMs}ms；已预回收端口，失败且秒退会再试）`);
+  const guarded = await startRuntimeGuarded({
+    port: runtimePortNumber,
+    maxAttempts: 2,
+    existingChild: runtime,
+    reclaimPort: async (port) => {
+      await reclaimRuntimePort(port, {
+        excludePids: [process.pid],
+        logInfo,
+        logError,
+      });
+    },
+    spawnRuntime: () => {
+      const child = spawnRuntime(packagedRuntimeRoot);
+      child.on("exit", (code, signal) => {
+        logError(`runtime 退出：code=${code ?? "null"} signal=${signal ?? "null"}`);
+      });
+      runtime = child;
+      return child;
+    },
+    waitReady: () => waitForOwnRuntime(),
+    isProcessExited: (child) => child.exitCode !== null || child.signalCode !== null,
+    logInfo,
+  });
+  runtime = guarded.child;
+  const healthy = guarded.ready;
   if (!healthy) {
     logError(
       `runtime 未就绪：${runtimeUrl}。常见原因：1) Win 冷启动仍超时 2) EADDRINUSE 旧 AgentUp/runtime 占 ${runtimeHost}:${runtimePort}。可查 runtime.log；或设 AGENTUP_RUNTIME_READY_MS 加大等待。`,
@@ -669,6 +705,21 @@ async function stopRuntime() {
   const child = runtime;
   runtime = null;
   await stopChildProcess(child, { logInfo, logError });
+  // 退出契约：进程停掉后还要等固定端口空闲，否则快速重开会撞 EADDRINUSE
+  const portNumber = Number(runtimePort);
+  if (Number.isInteger(portNumber) && portNumber > 0) {
+    const free = await waitUntilPortFree(portNumber, { timeoutMs: 5_000 });
+    if (!free) {
+      logError(`runtime 停止后端口 ${portNumber} 仍被占用，尝试再回收一次`);
+      await reclaimRuntimePort(portNumber, {
+        excludePids: [process.pid],
+        logInfo,
+        logError,
+      });
+    } else {
+      logInfo(`runtime 端口 ${portNumber} 已空闲`);
+    }
+  }
 }
 
 async function confirmAndEraseLocalData() {

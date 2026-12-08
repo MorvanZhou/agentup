@@ -17,7 +17,7 @@ import {
 } from "../../../local/user/state.js";
 import { addProjectRoot } from "../../workspace/project-roots.js";
 import { readHitlPending, writeHitlApprovals } from "../pending.js";
-import { hasDanglingToolCall, repairOrphanApproval } from "../repair.js";
+import { hasDanglingToolCall, hasSettledToolCall, repairOrphanApproval } from "../repair.js";
 import {
   writeComputerTakeoverFlag,
 } from "../../mcp/computer-theater/ensure-assets.js";
@@ -43,14 +43,27 @@ import {
 } from "./tools.js";
 import type { ApprovalRequest, ApprovalScope } from "./types.js";
 
+/** Desktop HTTP / Relay RPC / abort / sweep 共用：任一 settle 都通知订户（远程扇出清 Dock）。 */
+export type ApprovalResolved = {
+  request: ApprovalRequest;
+  /** true=放行；false=拒绝 / abort / sweep（永不把 undefined 当放行） */
+  allowed: boolean;
+  via: "decide" | "abort" | "sweep";
+};
+
 export class ApprovalBroker {
   private readonly pending = new Map<
     string,
-    { request: ApprovalRequest; resolve: (allowed: boolean) => void; cleanup: () => void }
+    {
+      request: ApprovalRequest;
+      resolve: (allowed: boolean | undefined) => void;
+      cleanup: () => void;
+    }
   >();
   /** 进程重启后仍挂在盘上、且会话里 toolCall 仍悬空的请求（无 Promise）。 */
   private readonly orphans = new Map<string, ApprovalRequest>();
   private readonly listeners = new Set<(request: ApprovalRequest) => void>();
+  private readonly resolvedListeners = new Set<(event: ApprovalResolved) => void>();
   /** 无持久化目录时的进程内回退（单测用）。 */
   private readonly memoryAllow = new Map<string, "session" | "agent">();
   private readonly memoryDelegationAllow = new Map<string, "session" | "agent">();
@@ -79,14 +92,16 @@ export class ApprovalBroker {
     const value = { ...request, id: randomUUID() };
     this.restoredUsers.add(value.userId);
     return new Promise((resolve) => {
+      // abort ≠ 放行：解析 false，extension 会 block（旧语义 undefined 曾被当成继续执行）。
       const abort = () => {
         this.pending.delete(value.id);
         this.persistUser(value.userId);
-        resolve(undefined);
+        resolve(false);
+        this.emitResolved(value, false, "abort");
       };
       const cleanup = () => signal?.removeEventListener("abort", abort);
       if (signal?.aborted) {
-        resolve(undefined);
+        resolve(false);
         return;
       }
       signal?.addEventListener("abort", abort, { once: true });
@@ -113,6 +128,7 @@ export class ApprovalBroker {
       }
       pending.resolve(allowed);
       this.persistUser(pending.request.userId);
+      this.emitResolved(pending.request, allowed, "decide");
       return true;
     }
     const orphan = this.orphans.get(id);
@@ -125,6 +141,7 @@ export class ApprovalBroker {
       this.applyBrowserEngineChoice(orphan, options?.browserEngine);
     }
     this.persistUser(orphan.userId);
+    this.emitResolved(orphan, allowed, "decide");
     // 修不上也清掉（A：不可闭合的不留假 blocked）；对 UI 仍算「已处理」。
     return true;
   }
@@ -135,6 +152,7 @@ export class ApprovalBroker {
 
   listPending(userId: string): ApprovalRequest[] {
     if (this.userDataRoot) this.restoreUser(userId);
+    this.sweepSettled(userId);
     const byId = new Map<string, ApprovalRequest>();
     for (const { request } of this.pending.values()) {
       if (request.userId === userId) byId.set(request.id, request);
@@ -143,6 +161,51 @@ export class ApprovalBroker {
       if (request.userId === userId) byId.set(request.id, request);
     }
     return [...byId.values()];
+  }
+
+  /**
+   * 会话里 toolCall 已有结果（不再悬空）的审批丢掉。
+   * 避免回合/委托已写完结果后 Dock 与侧栏仍「等待批准」。
+   */
+  sweepSettled(userId: string): void {
+    if (!this.userDataRoot || !userId) return;
+    let changed = false;
+    for (const [id, entry] of [...this.pending.entries()]) {
+      if (entry.request.userId !== userId) continue;
+      if (
+        !hasSettledToolCall(
+          this.userDataRoot,
+          entry.request.userId,
+          entry.request.agentId,
+          entry.request.toolCallId,
+        )
+      ) {
+        continue;
+      }
+      // 工具已有结果：清掉悬空 Dock；解析 false 而非 undefined，避免 extension 误放行。
+      this.pending.delete(id);
+      entry.cleanup();
+      entry.resolve(false);
+      this.emitResolved(entry.request, false, "sweep");
+      changed = true;
+    }
+    for (const [id, request] of [...this.orphans.entries()]) {
+      if (request.userId !== userId) continue;
+      if (
+        !hasSettledToolCall(
+          this.userDataRoot,
+          request.userId,
+          request.agentId,
+          request.toolCallId,
+        )
+      ) {
+        continue;
+      }
+      this.orphans.delete(id);
+      this.emitResolved(request, false, "sweep");
+      changed = true;
+    }
+    if (changed) this.persistUser(userId);
   }
 
   /** 打开会话愈合时跳过：仍在等用户拍板的 toolCall。 */
@@ -227,6 +290,22 @@ export class ApprovalBroker {
   subscribe(listener: (request: ApprovalRequest) => void): () => void {
     this.listeners.add(listener);
     return () => this.listeners.delete(listener);
+  }
+
+  /** HTTP decide / RPC approve / abort / sweep 共用扇出入口。 */
+  subscribeResolved(listener: (event: ApprovalResolved) => void): () => void {
+    this.resolvedListeners.add(listener);
+    return () => this.resolvedListeners.delete(listener);
+  }
+
+  private emitResolved(
+    request: ApprovalRequest,
+    allowed: boolean,
+    via: ApprovalResolved["via"],
+  ): void {
+    if (this.resolvedListeners.size === 0) return;
+    const event: ApprovalResolved = { request, allowed, via };
+    for (const listener of this.resolvedListeners) listener(event);
   }
 
   private persistUser(userId: string): void {

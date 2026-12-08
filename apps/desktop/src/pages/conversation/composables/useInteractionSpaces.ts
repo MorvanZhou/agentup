@@ -1,33 +1,99 @@
-import { computed, ref, type Ref } from "vue";
+import {
+  computed,
+  getCurrentInstance,
+  onBeforeUnmount,
+  onMounted,
+  ref,
+  watch,
+  type Ref,
+} from "vue";
 
+import {
+  readInteractionSpaceSnapshot,
+  writeInteractionSpaceSnapshot,
+} from "../model/space/interaction-spaces-store";
 import {
   AGENT_GUEST_BROWSER_ID,
   createSpaceTabId,
+  guestIdForSpaceTab,
   humanBrowserGuestId,
-  isAgentBrowserGuestId,
+  isSidebarBrowserGuestId,
+  withGuestPageTitle,
   type SpaceKind,
   type SpaceTab,
 } from "../model/space/space-kinds";
+import { reclaimGuestBrowserOwner } from "../model/guest-browser-owner";
 
 export type OpenSpaceOpts = {
   recipeId?: string;
   /** 为 true 时即使已有同 kind 也再开一页（经新建选择器）。 */
   forceNew?: boolean;
+  /** 人工 browser：picker omnibox 解析后的种子 URL。 */
+  initialUrl?: string;
 };
+
+function persistKey(visitId: Ref<string> | string | undefined): string {
+  if (!visitId) return "";
+  return typeof visitId === "string" ? visitId.trim() : visitId.value.trim();
+}
 
 /**
  * 单聊 / 群聊各持一份：互动列多 Tab（工作区 / 预览 / 日常任务 / 浏览器）。
- * workspace、routines、Agent browser 默认同 kind 单例；人工 browser（forceNew）独立空页；
+ * workspace、routines、Agent browser 默认同 kind 单例；人工 browser（forceNew）独立页（可带 initialUrl）；
  * preview 按 recipeId 复用。
  * 关列 = collapse（保留 tabs），不是清空；再开可还原。
+ * 传入 visitId 时按 visit 落快照：线程卸载 / 群切走再进仍恢复右侧 Tab。
  */
-export function useInteractionSpaces() {
-  const tabs: Ref<SpaceTab[]> = ref([]);
-  const activeTabId = ref<string | null>(null);
+export function useInteractionSpaces(visitId?: Ref<string> | string) {
+  const initial = readInteractionSpaceSnapshot(persistKey(visitId));
+  const tabs: Ref<SpaceTab[]> = ref(initial?.tabs ?? []);
+  const activeTabId = ref<string | null>(initial?.activeTabId ?? null);
   /** 空态时展示「新建类型」落地页，而非立刻关列。 */
-  const pickerOpen = ref(false);
+  const pickerOpen = ref(initial?.pickerOpen ?? false);
   /** 用户关掉互动列：只藏列，tabs 仍在（会话内持久）。 */
-  const collapsed = ref(false);
+  const collapsed = ref(initial?.collapsed ?? false);
+
+  // 还原时把 guest 认领回本 visit，避免被其它线程的 owner 表挡住
+  if (initial?.tabs.length) {
+    const vid = persistKey(visitId);
+    for (const tab of initial.tabs) {
+      const gid = guestIdForSpaceTab(tab);
+      if (gid && vid) reclaimGuestBrowserOwner(gid, vid);
+    }
+  }
+
+  function save(): void {
+    const vid = persistKey(visitId);
+    if (!vid) return;
+    writeInteractionSpaceSnapshot(vid, {
+      tabs: tabs.value,
+      activeTabId: activeTabId.value,
+      pickerOpen: pickerOpen.value,
+      collapsed: collapsed.value,
+    });
+  }
+
+  // sync：卸载再挂时必须立刻落盘，不能等微任务
+  watch([tabs, activeTabId, pickerOpen, collapsed], save, { deep: true, flush: "sync" });
+
+  // visitId 变化（少见）：换成该 visit 的快照
+  if (visitId && typeof visitId !== "string") {
+    watch(
+      () => visitId.value.trim(),
+      (next, prev) => {
+        if (!next || next === prev) return;
+        const snap = readInteractionSpaceSnapshot(next);
+        tabs.value = snap?.tabs ?? [];
+        activeTabId.value = snap?.activeTabId ?? null;
+        pickerOpen.value = snap?.pickerOpen ?? false;
+        collapsed.value = snap?.collapsed ?? false;
+        for (const tab of tabs.value) {
+          const gid = guestIdForSpaceTab(tab);
+          if (gid) reclaimGuestBrowserOwner(gid, next);
+        }
+      },
+    );
+  }
 
   const spaceOpen = computed(
     () => !collapsed.value && (tabs.value.length > 0 || pickerOpen.value),
@@ -55,23 +121,31 @@ export function useInteractionSpaces() {
 
   function addTab(kind: SpaceKind, opts?: OpenSpaceOpts): SpaceTab {
     const id = createSpaceTabId(kind);
-    /** 选择器新建 browser → 独立 guest + 空页；Agent openOrFocus → agent-active */
+    /** 选择器新建 browser → 独立 guest（可带 omnibox 种子）；Agent openOrFocus → agent-active */
     const guestId =
       kind === "browser"
         ? opts?.forceNew
           ? humanBrowserGuestId(id)
           : AGENT_GUEST_BROWSER_ID
         : undefined;
+    const seed =
+      kind === "browser" && typeof opts?.initialUrl === "string"
+        ? opts.initialUrl.trim()
+        : "";
     const tab: SpaceTab = {
       id,
       kind,
       recipeId: opts?.recipeId,
       guestId,
+      ...(seed ? { initialUrl: seed } : {}),
     };
     tabs.value = [...tabs.value, tab];
     activeTabId.value = tab.id;
     pickerOpen.value = false;
     expand();
+    const vid = persistKey(visitId);
+    const gid = guestIdForSpaceTab(tab);
+    if (vid && gid) reclaimGuestBrowserOwner(gid, vid);
     return tab;
   }
 
@@ -116,7 +190,8 @@ export function useInteractionSpaces() {
    */
   function openOrFocusAgentGuest(guestId: string): SpaceTab {
     const id = guestId.trim();
-    if (!id || !isAgentBrowserGuestId(id)) {
+    // Agent 池或人工 browser-*：侧栏同一套，focus 时复用 / 新建 Space Tab
+    if (!id || !isSidebarBrowserGuestId(id)) {
       return openOrFocus("browser");
     }
     const existing = tabs.value.find(
@@ -134,6 +209,8 @@ export function useInteractionSpaces() {
     activeTabId.value = tab.id;
     pickerOpen.value = false;
     expand();
+    const vid = persistKey(visitId);
+    if (vid) reclaimGuestBrowserOwner(id, vid);
     return tab;
   }
 
@@ -179,6 +256,28 @@ export function useInteractionSpaces() {
     return closed;
   }
 
+  /** guest page-title-updated → 对应 browser/preview Tab 条文案 */
+  function applyGuestPageTitle(guestId: string, title: string | undefined | null): void {
+    const next = withGuestPageTitle(tabs.value, guestId, title);
+    if (next !== tabs.value) tabs.value = next;
+  }
+
+  // 仅在组件 setup 内绑 IPC；单测直接调 useInteractionSpaces 时无实例，跳过
+  if (getCurrentInstance()) {
+    let unsubGuestState: (() => void) | null = null;
+    onMounted(() => {
+      unsubGuestState =
+        window.agentUp?.onGuestBrowserState?.((state) => {
+          if (!state?.id) return;
+          applyGuestPageTitle(state.id, state.title);
+        }) ?? null;
+    });
+    onBeforeUnmount(() => {
+      unsubGuestState?.();
+      unsubGuestState = null;
+    });
+  }
+
   return {
     tabs,
     activeTabId,
@@ -196,6 +295,7 @@ export function useInteractionSpaces() {
     collapse,
     expand,
     closeAll,
+    applyGuestPageTitle,
   };
 }
 

@@ -19,6 +19,7 @@ const { childAlive, stopChildProcess } = createRequire(import.meta.url)(
       platform?: NodeJS.Platform;
       setTimeoutFn?: typeof setTimeout;
       clearTimeoutFn?: typeof clearTimeout;
+      sleepFn?: (ms: number) => Promise<void>;
       logInfo?: (msg: string) => void;
       logError?: (msg: string) => void;
       execFileFn?: (
@@ -123,7 +124,7 @@ it("stopChildProcess escalates to SIGKILL after forceMs", async () => {
   expect(signals).toEqual(["SIGTERM", "SIGKILL"]);
 });
 
-it("stopChildProcess on win32 uses taskkill /F /T immediately for the process tree", async () => {
+it("stopChildProcess on win32 uses taskkill /F /T and waits for its callback", async () => {
   // 无 /F 的 /T 对 Chromium/MCP 孙子几乎总失败；打包态 runtime 也是 AgentUp.exe，须整树强杀
   const child = new EventEmitter() as EventEmitter & {
     pid: number;
@@ -137,12 +138,7 @@ it("stopChildProcess on win32 uses taskkill /F /T immediately for the process tr
   child.kill = vi.fn();
 
   const calls: Array<{ file: string; args: readonly string[] }> = [];
-  const timers: Array<{ ms: number; fn: () => void }> = [];
-  const setTimeoutFn = ((fn: () => void, ms: number) => {
-    timers.push({ ms, fn });
-    return timers.length as unknown as ReturnType<typeof setTimeout>;
-  }) as typeof setTimeout;
-  const clearTimeoutFn = vi.fn() as unknown as typeof clearTimeout;
+  let taskkillCallback: ((error: Error | null) => void) | null = null;
 
   const execFileFn = (
     file: string,
@@ -151,28 +147,85 @@ it("stopChildProcess on win32 uses taskkill /F /T immediately for the process tr
     callback: (error: Error | null) => void,
   ) => {
     calls.push({ file, args });
-    callback(null);
-    if (args.includes("/F")) {
-      child.exitCode = 1;
-      queueMicrotask(() => child.emit("exit", 1, null));
-    }
+    taskkillCallback = callback;
   };
 
+  let finished = false;
   const done = stopChildProcess(child, {
-    // 默认 win32 forceMs=0：经 setTimeout(0) 直接 /F /T
     platform: "win32",
-    setTimeoutFn,
-    clearTimeoutFn,
+    hardMs: 30_000,
+    sleepFn: async () => undefined,
     execFileFn,
+  }).then(() => {
+    finished = true;
   });
 
+  await Promise.resolve();
   expect(child.kill).not.toHaveBeenCalled();
-  expect(calls).toEqual([]);
-
-  const force = timers.find((t) => t.ms === 0);
-  expect(force).toBeTruthy();
-  force!.fn();
-  await done;
-
   expect(calls).toEqual([{ file: "taskkill", args: ["/F", "/T", "/PID", "4242"] }]);
+  expect(taskkillCallback).toBeTruthy();
+  expect(finished).toBe(false);
+
+  // taskkill 完成前不得因其它路径提前结束（hardMs 很大）
+  await Promise.resolve();
+  expect(finished).toBe(false);
+
+  child.exitCode = 1;
+  queueMicrotask(() => child.emit("exit", 1, null));
+  taskkillCallback!(null);
+  await done;
+  expect(finished).toBe(true);
+});
+
+it("stopChildProcess on win32 does not resolve on hardMs before taskkill returns", async () => {
+  const child = new EventEmitter() as EventEmitter & {
+    pid: number;
+    exitCode: number | null;
+    signalCode: NodeJS.Signals | null;
+    kill: (signal?: string) => boolean;
+  };
+  child.pid = 5150;
+  child.exitCode = null;
+  child.signalCode = null;
+  child.kill = vi.fn();
+
+  let taskkillCallback: ((error: Error | null) => void) | null = null;
+  const sleeps: number[] = [];
+
+  const execFileFn = (
+    _file: string,
+    _args: readonly string[],
+    _options: { windowsHide?: boolean; timeout?: number },
+    callback: (error: Error | null) => void,
+  ) => {
+    taskkillCallback = callback;
+  };
+
+  let finished = false;
+  const done = stopChildProcess(child, {
+    platform: "win32",
+    hardMs: 10,
+    sleepFn: async (ms) => {
+      sleeps.push(ms);
+      // hardMs race 的 sleep 立刻完成；若旧逻辑会在 taskkill 前 finish，此处会变绿成假阳性
+    },
+    execFileFn,
+  }).then(() => {
+    finished = true;
+  });
+
+  await Promise.resolve();
+  expect(taskkillCallback).toBeTruthy();
+  expect(finished).toBe(false);
+  expect(sleeps).toEqual([]);
+
+  taskkillCallback!(null);
+  // taskkill 返回后才会进入 hardMs/exit 竞态
+  await Promise.resolve();
+  expect(sleeps).toContain(10);
+
+  child.exitCode = 1;
+  child.emit("exit", 1, null);
+  await done;
+  expect(finished).toBe(true);
 });

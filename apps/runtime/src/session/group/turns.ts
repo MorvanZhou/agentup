@@ -4,8 +4,13 @@ import path from "node:path";
 
 import type { UIMessage, UIMessageChunk } from "ai";
 
-import { onRuntimeProviderSecrets, ProviderSecretPendingError } from "../../config/provider/index.js";
+import {
+  onRuntimeProviderSecrets,
+  ProviderSecretPendingError,
+  type ModelRef,
+} from "../../config/provider/index.js";
 import { t } from "../../i18n/index.js";
+import type { ModelAssignmentMode } from "../model/assignment.js";
 import { isUserCancelError } from "../model/unavailable.js";
 import { TRANSCRIPT_PAGE_SIZE } from "../transcript-page.js";
 import { TurnStreamHub } from "../turn/turn-stream-hub.js";
@@ -128,13 +133,26 @@ export class GroupTurns {
     return room;
   }
 
+  /** 远程 / Desktop 写本群统一模型（不改分配方式）。 */
+  setModel(userId: string, groupId: string, ref: ModelRef): GroupRoom {
+    return this.rooms.setModel(userId, groupId, ref);
+  }
+
+  /** 只改本群统一 / 单配，不改成员一对一模型。 */
+  setModelMode(userId: string, groupId: string, mode: ModelAssignmentMode): GroupRoom {
+    return this.rooms.setModelMode(userId, groupId, mode);
+  }
+
   post(userId: string, groupId: string, text: string): GroupRoom {
     const result = this.rooms.post(userId, groupId, text);
     this.deliver(result.room, result.effect);
     return result.room;
   }
 
-  /** 从这条用户消息改发：截掉它和之后的记录，停掉正在跑的回合，再按新文本开口。 */
+  /**
+   * 从这条用户消息改发：截掉它和之后的记录，停掉正在跑的回合，再按新文本开口。
+   * wave 侧改发固定 `start_holder`，本轮会清掉 holders/ 私有会话再全量投影。
+   */
   async edit(userId: string, groupId: string, messageId: string, text: string): Promise<GroupRoom> {
     const current = this.live.get(roomKey(userId, groupId));
     if (current) {

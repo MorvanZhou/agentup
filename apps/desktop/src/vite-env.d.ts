@@ -60,6 +60,7 @@ interface Window {
       id?: string;
       url?: string;
       role?: string;
+      scope?: string;
     }): Promise<GuestBrowserState | null>;
     guestBrowserDestroy?(id: string): Promise<void>;
     guestBrowserNavigate?(id: string, url: string): Promise<GuestBrowserState | null>;

@@ -413,11 +413,32 @@ it("keeps earlier lines when a later user line is edited", () => {
   });
   expect(edited.room.lines.map((line) => line.id)).toEqual(["u1", "a1", "u3"]);
   expect(edited.room.holderId).toBe("pm");
-  expect(edited.effect.type).toBe("resume_holder");
-  if (edited.effect.type !== "resume_holder") return;
+  // 改发后公开权威已变：必须 start_holder（清私有会话 + 全量投影），不能 resume 带着被丢掉的旧回答
+  expect(edited.effect.type).toBe("start_holder");
+  if (edited.effect.type !== "start_holder") return;
   expect(edited.effect.prompt).toContain("登录做好了");
   expect(edited.effect.prompt).toContain("改成蓝色");
   expect(edited.effect.prompt).not.toContain("再改颜色");
+});
+
+it("regenerate-style edit (same text) still restarts holder instead of resume", () => {
+  let current = createGroupRoom({ id: "g1", userId: "u1", title: "组", members });
+  current = postUserMessage(current, { id: "u1", text: "@产品经理 做登录", now: 1 }).room;
+  current = finishHolderTurn(current, { id: "a1", text: "登录 v1", now: 2 }).room;
+  current = postUserMessage(current, { id: "u2", text: "再画一张图", now: 3 }).room;
+  current = finishHolderTurn(current, { id: "a2", text: "图 v1 草稿", now: 4 }).room;
+  const edited = replaceUserMessage(current, {
+    messageId: "u2",
+    id: "u3",
+    text: "再画一张图",
+    now: 5,
+  });
+  expect(edited.room.lines.map((line) => line.id)).toEqual(["u1", "a1", "u3"]);
+  expect(edited.effect.type).toBe("start_holder");
+  if (edited.effect.type !== "start_holder") return;
+  expect(edited.effect.prompt).toContain("登录 v1");
+  expect(edited.effect.prompt).toContain("再画一张图");
+  expect(edited.effect.prompt).not.toContain("图 v1 草稿");
 });
 
 it("restarts the default holder when an edited first message mentions nobody", () => {
@@ -463,7 +484,7 @@ it("keeps a task started before the edited line and drops that line's queue card
   expect(edited.room.queue).toEqual([]);
   expect(edited.room.holderId).toBe("pm");
   expect(edited.room.lines.some((line) => line.id === "u2")).toBe(false);
-  expect(edited.effect.type).toBe("resume_holder");
+  expect(edited.effect.type).toBe("start_holder");
 });
 
 it("cancels a task that was started by the discarded turn", () => {

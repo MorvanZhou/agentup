@@ -36,8 +36,17 @@ import {
   staleVisitHitlAgentIds,
   visitHitlLiveIds,
 } from "./model/thread/visit-hitl-sync";
-import { mountedThreads, pruneVisited, rememberVisited } from "./model/thread/visited-threads";
-import { shouldBumpEpochForTurnProgress } from "./model/thread/remote-history-sync";
+import {
+  evictIdleVisited,
+  mountedThreads,
+  pruneVisited,
+  touchVisited,
+} from "./model/thread/visited-threads";
+import {
+  agentIdsFreedFromBusy,
+  shouldBumpEpochForTurnProgress,
+  shouldForceHistoryLoadOnSelect,
+} from "./model/thread/remote-history-sync";
 import { useProviderSettings } from "../settings/composables/useProviderSettings";
 
 defineOptions({ name: "ConversationPage" });
@@ -173,6 +182,47 @@ const visitedAgentIds = ref<string[]>([]);
 /** 各已挂载线程的 isRunning；与 runtime busy / 页级 Fleet 合并进侧栏。 */
 const workingAgents = ref<Record<string, true>>({});
 
+/** 一对一 HITL 占位：LRU 不得卸掉仍有 Dock 待办的线程。 */
+function visitHitlAgentIdsForLru(): Set<string> {
+  const ids = new Set<string>();
+  for (const id of Object.keys(chat.approvals.value)) {
+    if (id) ids.add(id);
+  }
+  for (const id of Object.keys(chat.askUsers.value)) {
+    if (id) ids.add(id);
+  }
+  for (const id of Object.keys(chat.shellHangs.value)) {
+    if (id) ids.add(id);
+  }
+  for (const item of attention.value.approvals) {
+    if (!item.groupId && item.agentId) ids.add(item.agentId);
+  }
+  for (const item of attention.value.askUsers) {
+    if (!item.groupId && item.agentId) ids.add(item.agentId);
+  }
+  for (const item of attention.value.shellHangs) {
+    if (!item.groupId && item.agentId) ids.add(item.agentId);
+  }
+  return ids;
+}
+
+/** 空闲超额才卸；非选中 busy 可卸（Hub 再挂流）。不 forget。 */
+function applyVisitedLru(seed?: readonly string[]): void {
+  const visited = seed ? [...seed] : visitedAgentIds.value;
+  const next = evictIdleVisited({
+    visited,
+    selectedId: selected.value?.agentId,
+    hitlAgentIds: visitHitlAgentIdsForLru(),
+  });
+  if (
+    next.length === visitedAgentIds.value.length &&
+    next.every((id, index) => id === visitedAgentIds.value[index])
+  ) {
+    return;
+  }
+  visitedAgentIds.value = next;
+}
+
 const rows = computed(() => {
   // 群 HITL 挂群 Dock，不点亮一对一 Agent 侧栏角标。
   const visitApprovals = attention.value.approvals.filter((item) => !item.groupId);
@@ -232,6 +282,7 @@ watch(
       if (!ids.has(agentId)) chat.forget(agentId);
     }
     visitedAgentIds.value = pruneVisited(visitedAgentIds.value, ids);
+    applyVisitedLru();
     const nextWorking = { ...workingAgents.value };
     let changed = false;
     for (const agentId of Object.keys(nextWorking)) {
@@ -281,12 +332,72 @@ watch(
       kind === "personal" || kind === "local" || recruited === true;
     if (!token || !userId || !agentId || !usable) return;
     chat.watchDelegations(agentId, token, userId);
+    // force：Web/旁路可能已写盘；非 force 会命中 loaded 短路，桌面仍显示旧空页
+    const force = shouldForceHistoryLoadOnSelect();
     // 无论历史是否读成功都挂线程：失败时 toast，勿留空白主区（去对话后像没打开）。
-    void chat.load(agentId, token, userId).finally(() => {
-      visitedAgentIds.value = rememberVisited(visitedAgentIds.value, agentId);
+    void chat.load(agentId, token, userId, force).finally(() => {
+      // touch 再 LRU：超额空闲卸 Vue 树，histories / HITL 缓存仍留在 useAgentChat
+      applyVisitedLru(touchVisited(visitedAgentIds.value, agentId));
     });
   },
   { immediate: true },
+);
+
+// 远程回合结束：未挂载线程订不到 turn-progress 时，靠 busy 消失兜底重拉；
+// 顺手清「流内挂过、attention 从未认领」的幽灵 Dock（比每帧 idle 误杀安全）。
+watch(
+  () => [...(attention.value.busyAgentIds ?? [])],
+  (next, prev) => {
+    if (!session.value || !prev) return;
+    const freed = agentIdsFreedFromBusy(prev, next);
+    if (freed.length === 0) return;
+    const idleAgentIds = new Set(freed);
+    const snap = attention.value;
+    for (const agentId of staleVisitHitlAgentIds(
+      chat.approvals.value,
+      snap.approvals,
+      seenVisitApprovalIds,
+      { idleAgentIds },
+    )) {
+      chat.setApproval(agentId, undefined);
+    }
+    for (const agentId of staleVisitHitlAgentIds(
+      chat.askUsers.value,
+      snap.askUsers,
+      seenVisitAskUserIds,
+      { idleAgentIds },
+    )) {
+      chat.setAskUser(agentId, undefined);
+    }
+    for (const agentId of staleVisitHitlAgentIds(
+      chat.shellHangs.value,
+      snap.shellHangs,
+      seenVisitShellHangIds,
+      { idleAgentIds },
+    )) {
+      chat.setShellHang(agentId, undefined);
+    }
+    for (const agentId of freed) {
+      void chat.load(agentId, session.value.token, session.value.userId, true);
+    }
+  },
+);
+
+// HITL / 选中变化时重算：保护集缩小后才能卸更多线程
+watch(
+  [
+    () => selected.value?.agentId,
+    () => attention.value.approvals,
+    () => attention.value.askUsers,
+    () => attention.value.shellHangs,
+    () => chat.approvals.value,
+    () => chat.askUsers.value,
+    () => chat.shellHangs.value,
+  ],
+  () => {
+    applyVisitedLru();
+  },
+  { deep: true },
 );
 
 function extrasFor(agentId: string): ThreadExtras {
@@ -363,8 +474,9 @@ let seenVisitShellHangIds = new Set<string>();
 watch(
   attention,
   (snap) => {
-    // Web 远程已决：上一帧 attention 有、这一帧没了 → 清本机 Dock。
-    // 流式本机刚挂上、尚未进 attention 的条目不能误杀（脉冲空窗 / e2e 空快照）。
+    // 只清「上一帧 attention 见过、这一帧没了」——远程已决。
+    // 勿对从未进 attention 的流内 Dock 按 idle 误杀：慢机上空 pulse 会晚到，把刚挂上的审批/问卷拆掉。
+    // 流内幽灵改在 busy 下降沿清（见下方 busyAgentIds watch）。
     for (const agentId of staleVisitHitlAgentIds(
       chat.approvals.value,
       snap.approvals,

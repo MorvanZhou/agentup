@@ -36,11 +36,16 @@ export default defineConfig({
     host: "127.0.0.1",
     port: 5173,
     strictPort: true,
-    proxy: {
-      "/runtime": {
-        target: process.env.AGENTUP_RUNTIME_URL ?? "http://127.0.0.1:47391",
-        rewrite: (path) => path.replace(/^\/runtime/, ""),
-      },
-    },
+    // e2e：禁代理。漏拦时勿落到 47391 真 runtime（Win UTM 常有残留），否则 mock 态永远等不到。
+    ...(process.env.AGENTUP_E2E === "1"
+      ? {}
+      : {
+          proxy: {
+            "/runtime": {
+              target: process.env.AGENTUP_RUNTIME_URL ?? "http://127.0.0.1:47391",
+              rewrite: (path) => path.replace(/^\/runtime/, ""),
+            },
+          },
+        }),
   },
 });

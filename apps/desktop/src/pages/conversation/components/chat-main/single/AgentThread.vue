@@ -23,10 +23,13 @@ import {
   AGENT_GUEST_BROWSER_ID,
   guestCleanupForClosedSpaceTab,
   guestIdForSpaceTab,
-  isAgentBrowserGuestId,
   type SpaceKind,
   type SpaceTab,
 } from "../../../model/space/space-kinds";
+import {
+  releaseGuestBrowserOwner,
+  shouldApplyGuestBrowserIpc,
+} from "../../../model/guest-browser-owner";
 
 import { useDesktop } from "../../../../../app/desktop";
 import { createAgentUpTransport } from "../../../../../shared/api/agent-transport";
@@ -55,6 +58,7 @@ import { useWakeTurnStream } from "../../../composables/useWakeTurnStream";
 import { useWorkspacePaneWidth } from "../../../composables/usePaneWidth";
 import { useSpaceFullView } from "../../../composables/useSpaceFullView";
 import { clearProcessFoldState } from "../../../model/message/process-fold-state";
+import { shouldAttachBypassTurnStream } from "../../../model/thread/bypass-turn-stream";
 import {
   shouldReloadHistoryFromTurnProgress,
   TURN_PROGRESS_DIRTY_RELOAD_DEBOUNCE_MS,
@@ -240,10 +244,15 @@ const {
   runningJobs,
 });
 
-const wakeEnabled = computed(
-  () => Boolean(props.active && props.busyTurn?.phase === "wake"),
-);
 const streamRunning = ref(false);
+/** wake / 远程 prompt / 卸后再挂：订 `/turn-stream`，与本机 `/prompt` 互斥。 */
+const bypassTurnStreamEnabled = computed(() =>
+  shouldAttachBypassTurnStream({
+    active: props.active,
+    busyTurn: props.busyTurn,
+    streamRunning: streamRunning.value,
+  }),
+);
 /** 本轮 /prompt 流里成功走过 steer：收口后要重拉历史，不能只用流内 messages 覆盖。 */
 const steeredDuringTurn = ref(false);
 /** 入队成功后递增，驱动 FollowUpQueueStrip 立刻刷新。 */
@@ -302,7 +311,7 @@ const { streaming: wakeStreaming, liveMessage: wakeLiveMessage } = useWakeTurnSt
   token: toRef(props, "token"),
   userId: toRef(props, "userId"),
   agentId: toRef(props, "agentId"),
-  enabled: wakeEnabled,
+  enabled: bypassTurnStreamEnabled,
   handlers: {
     onApproval: (data) => emit("approval", data),
     onAskUser: (data) => emit("askUser", data),
@@ -320,9 +329,9 @@ const { streaming: wakeStreaming, liveMessage: wakeLiveMessage } = useWakeTurnSt
   },
 });
 
-// 新一轮 wake 开始就撤掉上一条直播用户气泡：避免和历史里的同一条重复占位；
+// 新一轮旁路开始就撤掉上一条直播用户气泡：避免和历史里的同一条重复占位；
 // 生产里 busyTurn 也会在同一时间解开，live 区块整体让位给权威历史。
-watch(wakeEnabled, (on) => {
+watch(bypassTurnStreamEnabled, (on) => {
   if (on) wakeUserText.value = "";
 });
 
@@ -331,14 +340,15 @@ provide(
   computed(() => ({
     streaming: wakeStreaming.value,
     message:
-      wakeEnabled.value || wakeStreaming.value ? wakeLiveMessage.value : null,
-    userText: wakeEnabled.value || wakeStreaming.value ? wakeUserText.value : "",
+      bypassTurnStreamEnabled.value || wakeStreaming.value ? wakeLiveMessage.value : null,
+    userText:
+      bypassTurnStreamEnabled.value || wakeStreaming.value ? wakeUserText.value : "",
   })),
 );
 
 const orchestrating = computed(
   () =>
-    wakeEnabled.value ||
+    bypassTurnStreamEnabled.value ||
     wakeStreaming.value ||
     fleetItems.value.length > 0 ||
     streamRunning.value,
@@ -471,8 +481,8 @@ async function clearPendingFollowUps(): Promise<void> {
 }
 provide(threadActionsKey, threadActions);
 
-/** 互动列多 Tab；对话设置单独盖在对话列内，不占业务槽。 */
-const spaces = useInteractionSpaces();
+/** 互动列多 Tab（按 agentId 保活）；对话设置单独盖在对话列内，不占业务槽。 */
+const spaces = useInteractionSpaces(toRef(props, "agentId"));
 provide(interactionSpacesKey, spaces);
 const chatSettingsOpen = ref(false);
 const workspaceGeneration = ref(0);
@@ -496,6 +506,12 @@ const spaceOpen = computed(() => spaces.spaceOpen.value);
 const spaceTabs = computed(() => spaces.tabs.value);
 const spaceActiveTabId = computed(() => spaces.activeTabId.value);
 const spacePickerOpen = computed(() => spaces.pickerOpen.value);
+/** 人工 browser Tab 的 omnibox 种子；Agent 单例无此字段 */
+const activeBrowserInitialUrl = computed(() => {
+  const tab = spaces.activeTab.value;
+  if (!tab || tab.kind !== "browser") return undefined;
+  return tab.initialUrl;
+});
 /** 顶栏侧栏钮按下态：互动列开着（含仅新建选择页） */
 const workspaceOpen = spaceOpen;
 
@@ -559,15 +575,32 @@ function onCollapseSpace(): void {
 
 /** Runtime 真 Browser Use 工具才 focus：打开/聚焦对应 guest 的 browser 空间（预热 /ensure 不发） */
 const unsubAgentFocus = window.agentUp?.onGuestBrowserAgentFocus?.((payload) => {
-  if (!props.active) return;
   const id = payload && typeof payload.id === "string" ? payload.id : "";
+  // 按 visit 归属：禁止群聊开的 guest 被当前 Agent 吞掉
+  if (
+    !shouldApplyGuestBrowserIpc({
+      threadVisitId: props.agentId,
+      active: props.active,
+      guestId: id || AGENT_GUEST_BROWSER_ID,
+    })
+  ) {
+    return;
+  }
   if (id) spaces.openOrFocusAgentGuest(id);
   else spaces.openOrFocus("browser");
 });
 /** window.open / browser_tabs new → 侧栏多开一页（复用 Space browser Tab） */
 const unsubTabOpened = window.agentUp?.onGuestBrowserTabOpened?.((payload) => {
-  if (!props.active) return;
   const id = payload && typeof payload.id === "string" ? payload.id : "";
+  if (
+    !shouldApplyGuestBrowserIpc({
+      threadVisitId: props.agentId,
+      active: props.active,
+      guestId: id,
+    })
+  ) {
+    return;
+  }
   if (id) spaces.openOrFocusAgentGuest(id);
 });
 const unsubTabClosed = window.agentUp?.onGuestBrowserTabClosed?.((payload) => {
@@ -577,7 +610,10 @@ const unsubTabClosed = window.agentUp?.onGuestBrowserTabClosed?.((payload) => {
   const match = spaces.tabs.value.find(
     (tab) => tab.kind === "browser" && guestIdForSpaceTab(tab) === id,
   );
-  if (match) spaces.closeTab(match.id);
+  if (match) {
+    spaces.closeTab(match.id);
+    releaseGuestBrowserOwner(id, props.agentId);
+  }
 });
 onBeforeUnmount(() => {
   unsubAgentFocus?.();
@@ -591,11 +627,7 @@ const activeGuestId = computed(() => {
   if (!tab || spaces.pickerOpen.value) return null;
   return guestIdForSpaceTab(tab);
 });
-// 用户点侧栏 Agent Tab → 与 browser_tabs select 同步当前操作页
-watch(activeGuestId, (id) => {
-  if (!props.active || !id || !isAgentBrowserGuestId(id)) return;
-  void window.agentUp?.guestBrowserSelectAgent?.(id);
-});
+// 人眼切 Tab 只靠 surface create/bounds；接管只走 Agent 工具 adopt（勿再 watch→selectAgent）
 const previewGuestId = computed(() => {
   const tab = spaces.activeTab.value;
   if (!tab || tab.kind !== "preview") return `preview-${previewActive.value?.id ?? "idle"}`;
@@ -605,6 +637,13 @@ const previewGuestId = computed(() => {
 function onPickSpaceKind(kind: SpaceKind): void {
   // Picker 不含 preview；预览 Tab 只由 threadPreview.open 自动 openOrFocus
   spaces.addTab(kind, { forceNew: true });
+}
+
+/** picker omnibox：解析后的 URL / Bing 搜索页作种子开人工 browser */
+function onOpenBrowserFromPicker(url: string): void {
+  const seed = url.trim();
+  if (!seed) return;
+  spaces.addTab("browser", { forceNew: true, initialUrl: seed });
 }
 
 // 启动预览 → 打开/聚焦 preview Tab；停预览时若当前是该 recipe 的 Tab 则关掉
@@ -826,6 +865,7 @@ const config = AuiConfig({
           @toggle-full-view="toggleSpaceFullView"
           @close-space="onCollapseSpace"
           @pick="onPickSpaceKind"
+          @open-browser="onOpenBrowserFromPicker"
           @overlay-click="onCollapseSpace"
         >
           <WorkspacePanel
@@ -851,6 +891,8 @@ const config = AuiConfig({
             v-else-if="activeSpaceKind === 'browser'"
             class="h-full w-full"
             :guest-id="activeGuestId || AGENT_GUEST_BROWSER_ID"
+            :browser-scope="agentId"
+            :initial-url="activeBrowserInitialUrl"
             :active="Boolean(active) && activeSpaceKind === 'browser' && !spacePickerOpen"
           />
           <RoutinesPanel

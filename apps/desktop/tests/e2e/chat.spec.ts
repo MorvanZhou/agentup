@@ -393,6 +393,22 @@ test("修改备注名后顶栏与侧栏显示备注名，原名仍可见", async
   await expect(page.getByRole("button", { name: /^小天气/ })).toBeVisible();
 });
 
+test("会话顶栏⋯菜单可打开当前 Agent 资料卡片", async ({ page }) => {
+  await installRuntime(page, {
+    recruited: ["weather"],
+    localVersions: { weather: 1 },
+  });
+  await signIn(page);
+  await conversationItem(page, "Weaty").click();
+  await expect(page.getByRole("heading", { name: "Weaty" })).toBeVisible();
+
+  await page.getByRole("button", { name: "会话菜单" }).click();
+  await page.getByRole("menuitem", { name: "查看资料" }).click();
+  const dialog = page.getByRole("dialog", { name: "Weaty" });
+  await expect(dialog).toBeVisible();
+  await expect(dialog.getByRole("button", { name: "去对话" })).toBeVisible();
+});
+
 test("会话顶栏解雇后侧栏移除该对话", async ({ page }) => {
   await installRuntime(page, {
     recruited: ["weather", "respiratory-doctor"],
@@ -635,6 +651,8 @@ test("输出中发送新要求走插话（steer）：不停止当前轮，并在
 });
 
 test("stream 中切换会话或页面再回来，仍接回同一轮回复", async ({ page }) => {
+  // Win UTM：切页 + poll「你好」接近默认 30s 墙钟
+  test.setTimeout(60_000);
   await installRuntime(page, {
     prompt: "slow-stream",
     recruited: ["respiratory-doctor", "weather"],
@@ -659,7 +677,11 @@ test("stream 中切换会话或页面再回来，仍接回同一轮回复", asyn
   await openMarket(page);
   await messagesNav(page).click();
   await conversationItem(page, "呼吸科医生").click();
+  await expect(page.getByRole("heading", { name: "呼吸科医生", exact: true })).toBeVisible();
 
-  await expect(page.getByRole("list").getByText("你好", { exact: true })).toBeVisible({ timeout: 10_000 });
+  // 旁路 / 历史任一处出现「你好」即可；不绑 role=list。Win 切回后偶发晚一拍，用 poll。
+  await expect
+    .poll(async () => page.getByText("你好", { exact: true }).count(), { timeout: 25_000 })
+    .toBeGreaterThan(0);
   expect(prompts).toBe(1);
 });

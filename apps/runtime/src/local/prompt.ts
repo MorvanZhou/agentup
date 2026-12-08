@@ -1,6 +1,6 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 
-import { pipeUIMessageStreamToResponse } from "ai";
+import { createUIMessageStream, pipeUIMessageStreamToResponse, type UIMessageChunk } from "ai";
 
 import { ConfigError, type ModelConfig } from "../config/load.js";
 import type { UiLocale } from "../i18n/locale.js";
@@ -28,6 +28,7 @@ export async function streamPrompt(
     ? resolveVisitModelConfig(userDataRoot, visit)
     : readModel();
   const cancel = new AbortController();
+  // 客户端断开只停 HTTP 扇出，不 abort 回合（显式 /abort 才杀）。
   const onClientGone = () => {
     if (res.writableFinished) return;
     cancel.abort();
@@ -50,16 +51,90 @@ export async function streamPrompt(
       });
       return;
     }
+    // 不把 HTTP cancel 传进 promptStream：回合跟 VisitChats.abort / turnAbort。
     const stream = await chats.promptStream(
       visit,
       model,
       text,
-      cancel.signal,
+      undefined,
       rewind,
       attachments,
       locale,
     );
-    await pipeUIMessageStreamToResponse({ response: res, stream });
+    // 后台排空驱动 execute；chunk 已双写 TurnStreamHub。
+    const drained = (async () => {
+      const reader = stream.getReader();
+      try {
+        while (true) {
+          const { done } = await reader.read();
+          if (done) break;
+        }
+      } catch {
+        /* 排空失败不回抛 */
+      } finally {
+        try {
+          reader.releaseLock();
+        } catch {
+          /* ignore */
+        }
+      }
+    })();
+
+    const deadline = Date.now() + 3_000;
+    while (
+      !chats.hasTurnStream(visit.userId, visit.agentId) &&
+      Date.now() < deadline &&
+      !cancel.signal.aborted
+    ) {
+      if (!chats.busy(visit.userId, visit.agentId, visit.kind)) break;
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+
+    const outStream = createUIMessageStream({
+      execute: async ({ writer }) => {
+        if (!chats.hasTurnStream(visit.userId, visit.agentId)) return;
+        await new Promise<void>((resolve, reject) => {
+          const { unsubscribe, closed } = chats.subscribeTurnStream(
+            visit.userId,
+            visit.agentId,
+            (chunk: UIMessageChunk) => {
+              try {
+                writer.write(chunk);
+              } catch (error) {
+                unsubscribe();
+                reject(error);
+              }
+            },
+          );
+          if (closed) {
+            resolve();
+            return;
+          }
+          const onAbort = () => {
+            unsubscribe();
+            reject(cancel.signal.reason ?? new Error("aborted"));
+          };
+          if (cancel.signal.aborted) {
+            onAbort();
+            return;
+          }
+          cancel.signal.addEventListener("abort", onAbort, { once: true });
+          const timer = setInterval(() => {
+            if (!chats.isTurnStreamOpen(visit.userId, visit.agentId)) {
+              clearInterval(timer);
+              cancel.signal.removeEventListener("abort", onAbort);
+              unsubscribe();
+              resolve();
+            }
+          }, 50);
+        });
+      },
+    });
+    try {
+      await pipeUIMessageStreamToResponse({ response: res, stream: outStream });
+    } finally {
+      await drained;
+    }
   } catch (error) {
     if (res.headersSent) {
       res.end();
@@ -75,6 +150,11 @@ export async function streamPrompt(
     }
     if (error instanceof FollowUpQueueFull) {
       sendNodeJson(res, 409, { error: "队列已满", code: "follow_up_queue_full" });
+      return;
+    }
+    // 客户端断开导致的 abort：管道已拆，回合仍可能在跑。
+    if (cancel.signal.aborted && res.headersSent) {
+      res.end();
       return;
     }
     const message = error instanceof Error && error.message ? error.message : "对话失败";

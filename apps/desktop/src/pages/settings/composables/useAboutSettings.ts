@@ -9,10 +9,15 @@ import {
   type AboutUpdateStatus,
 } from "../model/about-links";
 
+/** 关于页公开联系邮箱（与官网页脚一致） */
+export const ABOUT_CONTACT_EMAIL = "agentup@mofanx.com";
+
 export function useAboutSettings() {
   const productName = ref("AgentUp");
   const version = ref("");
   const webBase = ref("");
+  const contactEmail = ABOUT_CONTACT_EMAIL;
+  const contactMailto = `mailto:${ABOUT_CONTACT_EMAIL}`;
   const updateStatus = ref<AboutUpdateStatus>({ kind: "idle" });
   const cmdCopied = ref(false);
   let copiedTimer: ReturnType<typeof setTimeout> | undefined;
@@ -87,6 +92,10 @@ export function useAboutSettings() {
     return openLink(downloadPageUrl.value);
   }
 
+  function openContactEmail(): Promise<void> {
+    return openLink(contactMailto);
+  }
+
   async function checkForUpdates(): Promise<void> {
     if (!canCheckUpdates.value || checking.value) return;
     const check = window.agentUp?.checkForUpdates;
@@ -136,6 +145,7 @@ export function useAboutSettings() {
     version,
     websiteUrl,
     downloadPageUrl,
+    contactEmail,
     updateStatus,
     isMac,
     canCheckUpdates,
@@ -144,6 +154,7 @@ export function useAboutSettings() {
     cmdCopied,
     openWebsite,
     openDownloadPage,
+    openContactEmail,
     checkForUpdates,
     downloadUpdate,
     copyMacCmd,

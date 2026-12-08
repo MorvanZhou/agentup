@@ -30,6 +30,12 @@ it("steers models toward dedicated search/read tools instead of the command shel
   // 关窗后仍走 browser 重拉 profile，禁止回落无头 playwright
   expect(text).toContain("relaunch");
   expect(text).toContain("Never switch to `mcp__playwright__*`");
+  // 群成员默认各一页；browser_tabs share/private 切换协作页
+  expect(text).toContain('action: "share"');
+  expect(text).toContain('action: "private"');
+  // browser 截图只认 tool_result inline image；勿满盘搜；非排障别调 console_messages
+  expect(text).toContain("do not search disk for PNGs");
+  expect(text).toContain("browser_console_messages");
   // 本机桌面 Computer Use：读屏只认 inline image，禁 OS 截屏旁路
   expect(text).toContain("`computer`");
   expect(text).toContain("mcp__computer__*");

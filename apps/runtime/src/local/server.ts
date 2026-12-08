@@ -11,6 +11,7 @@ import {
   ScheduleService,
   type ScheduleRunExecutionInput,
   type ScheduleRunExecutionResult,
+  type ScheduleThreadExecutionInput,
 } from "../session/schedule/index.js";
 import { ApprovalBroker } from "../session/hitl/approval/index.js";
 import { ShellHangBroker } from "../session/hitl/shell-hang/index.js";
@@ -37,6 +38,10 @@ export interface LocalServerOptions {
   openPrompt?: (visit: Visit, model: ModelConfig) => Promise<PromptSession>;
   readModel?: () => ModelConfig;
   scheduleExecuteRun?: (input: ScheduleRunExecutionInput) => Promise<ScheduleRunExecutionResult>;
+  /** 测试替身：手动 launch_target=thread 的投递实现。 */
+  scheduleExecuteThreadRun?: (
+    input: ScheduleThreadExecutionInput,
+  ) => Promise<ScheduleRunExecutionResult>;
 }
 
 function resolveWakeVisit(
@@ -89,11 +94,6 @@ export function startLocalServer(config: LocalConfig, options: LocalServerOption
     },
   });
   const preview = new PreviewService(backgroundJobs);
-  const schedules = new ScheduleService({
-    userDataRoot: config.userDataRoot,
-    backendUrl: config.backendUrl,
-    ...(options.scheduleExecuteRun ? { executeRun: options.scheduleExecuteRun } : {}),
-  });
   const groupTurns = new GroupTurns(
     groups,
     createHolderTurnDriver({
@@ -142,6 +142,30 @@ export function startLocalServer(config: LocalConfig, options: LocalServerOption
     },
     shellHang,
   );
+  // 与 bindAuth 共用同一 tokens：thread 解析市场 Agent 时要带上用户票
+  const scheduleTokens = new Map<string, string>();
+  // 任务服务放在 chats/groupTurns 之后：thread 落点要投递所属会话
+  const schedules = new ScheduleService({
+    userDataRoot: config.userDataRoot,
+    backendUrl: config.backendUrl,
+    tokens: scheduleTokens,
+    groupStore: groups.store,
+    ...(options.scheduleExecuteRun ? { executeRun: options.scheduleExecuteRun } : {}),
+    ...(options.scheduleExecuteThreadRun
+      ? { executeThreadRun: options.scheduleExecuteThreadRun }
+      : {
+          threadRunDeps: {
+            chats,
+            groupTurns,
+            resolverDeps: {
+              userDataRoot: config.userDataRoot,
+              backendUrl: config.backendUrl,
+              tokens: scheduleTokens,
+              groupStore: groups.store,
+            },
+          },
+        }),
+  });
   // 监听前收尾：上次退出留下的 running 没有执行体，避免编排条一直转；定时任务同步执行漏跑 skip。
   delegation.recoverInterrupted();
   backgroundJobs.recoverInterrupted();

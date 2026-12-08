@@ -73,8 +73,11 @@ export function createApprovalExtension(
         },
         context.signal,
       );
-      if (allowed === undefined) return undefined;
-      return allowed ? undefined : { block: true, reason: "用户拒绝了这次工具调用" };
+      // abort / sweepSettled 解析为 undefined|false：绝不能当放行，否则未点 Approve 也会跑工具。
+      if (allowed !== true) {
+        return { block: true, reason: "用户拒绝了这次工具调用" };
+      }
+      return undefined;
     });
   };
 }

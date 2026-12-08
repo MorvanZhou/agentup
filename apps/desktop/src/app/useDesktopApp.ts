@@ -31,6 +31,7 @@ import {
   isAccountSession,
   isGuestSession,
 } from "../shared/model/session/session";
+import { applySessionModelEpoch } from "../shared/model/runtime/session-model-epoch";
 import {
   applyUiLocale,
   readDeviceLocale,
@@ -335,6 +336,8 @@ export function useDesktopApp(api = new DesktopApi()) {
     }
     session.value = next;
     await saveSession(next);
+    // 换票后显式 restore：不单靠 session watch（慢机上 flush/竞态可能丢一拍）
+    void restoreRemotePresence();
     // 仅登录换票：可做一次出厂 zh → 本机 en 补写；日常 refresh 不再做
     await refresh({ alignLocaleOnLogin: true });
   }
@@ -857,6 +860,8 @@ export function useDesktopApp(api = new DesktopApi()) {
         unseenJobs: snap.unseenJobs,
       };
       pulseGroups.value = snap.groups;
+      // 远程改模型后 epoch 上涨 → Composer / 群房间对照重拉
+      applySessionModelEpoch(snap.sessionModelEpoch);
       const prevRunningKey = runningScheduleIds.value.slice().sort().join(",");
       const nextRunningKey = snap.runningScheduleIds.slice().sort().join(",");
       runningScheduleIds.value = snap.runningScheduleIds;

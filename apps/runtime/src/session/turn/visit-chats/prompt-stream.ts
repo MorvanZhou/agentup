@@ -19,6 +19,7 @@ import { maybeCompactApiSession } from "../../model/agent-sdk.js";
 import { userDataRootFromVisit } from "../../context/user-data-root.js";
 import { customMessageDelivery } from "../custom-message-delivery.js";
 import { rewindSession, visitKind } from "../helpers.js";
+import { TurnStreamHub } from "../turn-stream-hub.js";
 import { runObservedTurn } from "../turn-runner.js";
 import type { PromptRewind } from "../types.js";
 import { runExternalSessionTurn } from "./external-session-turn.js";
@@ -43,6 +44,9 @@ export async function runPromptStream(
 ) {
   const { key, slot } = await acquireOrOpenSlot(host, visit, model);
   beginBusyTurn(slot, "prompt");
+  const streamKey = TurnStreamHub.key(visit.userId, visit.agentId);
+  // 与 wake 对齐：先开 Hub，供 /turn-stream 与 HTTP 消费者晚订阅；回合寿命不绑单一 SSE。
+  host.turnStreams.begin(streamKey);
   host.emitTurnProgress(visit.userId, {
     type: "dirty",
     agentId: visit.agentId,
@@ -51,6 +55,7 @@ export async function runPromptStream(
   return createUIMessageStream({
     execute: async ({ writer }) => {
       const write = (chunks: UIMessageChunk[]) => {
+        host.turnStreams.write(streamKey, chunks);
         for (const chunk of chunks) writer.write(chunk);
       };
       const acceptsHitl = buildAcceptsHitl(visit.userId, visit.agentId, host.delegation);
@@ -162,8 +167,9 @@ export async function runPromptStream(
         host.delegation?.clearDelegationDisposition(visit.userId, visit.agentId);
         // 用户排队的话优先于异步结果：先记下来，等 busy 解开后拼成一条再开一轮（§12.8.1）
         const pendingFollowUps = slot.followUps.size;
-        // busy 跟 Pi prompt 对齐，不跟 HTTP 消费者断开（onEnd/cancel）对齐；
-        // 停止时由 signal / VisitChats.abort 调用 session.abort()，再在这里清 busy。
+        // busy 跟 Pi prompt 对齐，不跟 HTTP 消费者断开对齐；
+        // 停止时由 VisitChats.abort（turnAbort / session.abort）清 busy。
+        host.turnStreams.finish(streamKey);
         releaseBusyTurn(slot);
         host.emitTurnProgress(visit.userId, { type: "done", agentId: visit.agentId });
         if (slot.stale) host.disposeKey(key);

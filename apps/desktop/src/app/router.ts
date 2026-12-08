@@ -94,17 +94,34 @@ export const router = createRouter({
           component: TeamEditorPage,
           meta: { requiresAccount: true },
         },
-        { path: "schedules", name: "schedules", component: SchedulesPage },
-        { path: "schedules/new", name: "schedules-new", component: ScheduleCreatePage },
+        // Tasks 权威路径；旧 /schedules* redirect 保留 deep link
+        { path: "tasks", name: "schedules", component: SchedulesPage },
+        { path: "tasks/new", name: "schedules-new", component: ScheduleCreatePage },
         {
-          path: "schedules/:scheduleId/edit",
+          path: "tasks/:scheduleId/edit",
           name: "schedules-edit",
           component: ScheduleCreatePage,
         },
         {
-          path: "schedules/:scheduleId",
+          path: "tasks/:scheduleId",
           name: "schedules-detail",
           component: ScheduleDetailPage,
+        },
+        { path: "schedules", redirect: { name: "schedules" } },
+        { path: "schedules/new", redirect: { name: "schedules-new" } },
+        {
+          path: "schedules/:scheduleId/edit",
+          redirect: (to) => ({
+            name: "schedules-edit",
+            params: { scheduleId: to.params.scheduleId },
+          }),
+        },
+        {
+          path: "schedules/:scheduleId",
+          redirect: (to) => ({
+            name: "schedules-detail",
+            params: { scheduleId: to.params.scheduleId },
+          }),
         },
         { path: "settings", name: "settings", component: SettingsPage },
       ],

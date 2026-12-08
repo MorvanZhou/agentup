@@ -5,6 +5,7 @@ import {
   WORKSPACE_MIN_WIDTH,
   clampPaneWidth,
   clampWorkspaceWidth,
+  isSpaceOverlayLayout,
   loadSidebarCollapsed,
   loadSidebarWidth,
   loadWorkspaceRatio,
@@ -52,15 +53,20 @@ export function useWorkspacePaneWidth() {
   const pane = usePaneWidth({
     width: workspaceWidth,
     min: WORKSPACE_MIN_WIDTH,
-    maxFor: maxWorkspaceWidth,
+    maxFor: (containerWidth) =>
+      maxWorkspaceWidth(containerWidth, {
+        overlay: isSpaceOverlayLayout(window.innerWidth),
+      }),
     persist: rememberWorkspaceLayout,
   });
   /**
-   * 打开 / 改窗宽：有占比则按占比还原；拖拽中不改（避免 ResizeObserver 用旧占比抢宽）。
-   * 无占比（旧安装）只夹紧当前内存宽，行为与改前一致。
+   * 打开 / 改窗宽：并排按占比/像素夹紧；叠层由壳 CSS 拉满，勿用 THREAD_MIN 改记忆宽。
+   * 拖拽中不改（避免 ResizeObserver 用旧占比抢宽）。
    */
   function fitToContainer(containerWidth: number): void {
     if (pane.dragging.value) return;
+    // 窄窗叠层：宽度跟容器走（壳 w-full），保留并排记忆供回到 ≥730
+    if (isSpaceOverlayLayout(window.innerWidth)) return;
     if (loadWorkspaceRatio() != null) {
       workspaceWidth.value = resolveWorkspaceWidth(containerWidth);
       return;

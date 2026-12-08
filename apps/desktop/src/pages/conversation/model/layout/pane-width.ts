@@ -6,6 +6,21 @@ export const WORKSPACE_DEFAULT_WIDTH = 320;
 export const WORKSPACE_MIN_WIDTH = 224;
 /** 对话主列最小宽度，避免消息区被右侧栏拖到无法阅读。 */
 export const THREAD_MIN_WIDTH = 320;
+/**
+ * 与 Tailwind `min-[730px]` 对齐：低于此视口宽，互动列为叠层（盖住对话），
+ * 可吃满容器；≥ 此宽为并排，须给对话列留 THREAD_MIN。
+ */
+export const SPACE_SPLIT_MIN_VIEWPORT = 730;
+
+/** 窄窗叠层：不按并排给对话列留宽。 */
+export function isSpaceOverlayLayout(viewportWidth: number): boolean {
+  return Number.isFinite(viewportWidth) && viewportWidth < SPACE_SPLIT_MIN_VIEWPORT;
+}
+
+export type WorkspaceWidthOpts = {
+  /** 叠层时可吃满 container；默认并排 */
+  overlay?: boolean;
+};
 
 const SIDEBAR_KEY = "agentup.conversation.sidebarWidth";
 const SIDEBAR_COLLAPSED_KEY = "agentup.conversation.sidebarCollapsed";
@@ -22,15 +37,25 @@ export function maxSidebarWidth(containerWidth: number): number {
   return Math.max(SIDEBAR_MIN_WIDTH, Math.floor(containerWidth * 0.45));
 }
 
-export function maxWorkspaceWidth(containerWidth: number): number {
+export function maxWorkspaceWidth(
+  containerWidth: number,
+  opts?: WorkspaceWidthOpts,
+): number {
+  if (!(containerWidth > 0)) return 0;
+  // 叠层盖住对话：上限即容器全宽（壳 CSS 拉满），勿再扣 THREAD_MIN
+  if (opts?.overlay) return Math.floor(containerWidth);
   const byRatio = Math.floor(containerWidth * 0.55);
   const leaveForThread = containerWidth - THREAD_MIN_WIDTH;
   return Math.max(0, Math.min(byRatio, leaveForThread));
 }
 
-/** 按容器夹紧工作空间宽度；空间不足时优先保住对话区 min。 */
-export function clampWorkspaceWidth(width: number, containerWidth: number): number {
-  const max = maxWorkspaceWidth(containerWidth);
+/** 按容器夹紧工作空间宽度；并排时优先保住对话区 min；叠层可吃满。 */
+export function clampWorkspaceWidth(
+  width: number,
+  containerWidth: number,
+  opts?: WorkspaceWidthOpts,
+): number {
+  const max = maxWorkspaceWidth(containerWidth, opts);
   const min = Math.min(WORKSPACE_MIN_WIDTH, max);
   return clampPaneWidth(width, min, max);
 }
@@ -60,12 +85,15 @@ export function loadWorkspaceRatio(): number | null {
  * 按当前对话行宽还原互动列宽：优先占比，否则旧像素键，再否则默认。
  * 关栏再开、窗口变宽变窄都走这里，保证记住的是空间占比。
  */
-export function resolveWorkspaceWidth(containerWidth: number): number {
+export function resolveWorkspaceWidth(
+  containerWidth: number,
+  opts?: WorkspaceWidthOpts,
+): number {
   const ratio = loadWorkspaceRatio();
   if (ratio != null) {
-    return clampWorkspaceWidth(ratio * containerWidth, containerWidth);
+    return clampWorkspaceWidth(ratio * containerWidth, containerWidth, opts);
   }
-  return clampWorkspaceWidth(loadWorkspaceWidth(), containerWidth);
+  return clampWorkspaceWidth(loadWorkspaceWidth(), containerWidth, opts);
 }
 
 export function loadSidebarCollapsed(): boolean {

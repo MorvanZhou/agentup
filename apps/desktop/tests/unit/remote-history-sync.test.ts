@@ -1,7 +1,9 @@
 import { expect, it } from "vitest";
 
 import {
+  agentIdsFreedFromBusy,
   shouldBumpEpochForTurnProgress,
+  shouldForceHistoryLoadOnSelect,
   shouldReloadHistoryFromTurnProgress,
   TURN_PROGRESS_DIRTY_RELOAD_DEBOUNCE_MS,
 } from "../../src/pages/conversation/model/thread/remote-history-sync";
@@ -29,4 +31,13 @@ it("done always bumps epoch to merge authoritative history", () => {
 
 it("dirty reload debounce is long enough to coalesce tool-loop dirty bursts", () => {
   expect(TURN_PROGRESS_DIRTY_RELOAD_DEBOUNCE_MS).toBeGreaterThanOrEqual(400);
+});
+
+it("selecting a thread always force-loads history so Web writes are not masked by cache", () => {
+  expect(shouldForceHistoryLoadOnSelect()).toBe(true);
+});
+
+it("busy clear lists agents that need a history refresh fallback", () => {
+  expect(agentIdsFreedFromBusy(["weather", "browser"], ["weather"])).toEqual(["browser"]);
+  expect(agentIdsFreedFromBusy(["a"], ["a", "b"])).toEqual([]);
 });

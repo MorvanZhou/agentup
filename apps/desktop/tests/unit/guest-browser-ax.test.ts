@@ -50,7 +50,7 @@ describe("guest-ax CAPTURE_AX_SOURCE", () => {
     expect(win.document.querySelectorAll("[data-agentup-ref]").length).toBe(result.refCount);
   });
 
-  it("buildActSource click 命中上一次 snapshot 的 ref", () => {
+  it("buildActSource click/hover 只回中心坐标（pointer），不合成点击——宿主走真指针", () => {
     win = new Window({ url: "https://example.test/" });
     win.document.write(`<!doctype html><html><body>
       <button type="button" id="btn">Press</button>
@@ -67,9 +67,22 @@ describe("guest-ax CAPTURE_AX_SOURCE", () => {
       ok: boolean;
       op: string;
       ref: string;
+      pointer?: boolean;
+      x?: number;
+      y?: number;
+      url: string;
     };
-    expect(acted).toEqual({ ok: true, op: "click", ref: refMatch![1], url: "https://example.test/" });
-    expect(clicked).toBe(true);
+    expect(acted.ok).toBe(true);
+    expect(acted.pointer).toBe(true);
+    expect(acted.op).toBe("click");
+    expect(acted.ref).toBe(refMatch![1]);
+    expect(typeof acted.x).toBe("number");
+    expect(typeof acted.y).toBe("number");
+    expect(clicked).toBe(false);
+    const hovered = win.eval(buildActSource({ op: "hover", ref: refMatch![1] })) as {
+      pointer?: boolean;
+    };
+    expect(hovered.pointer).toBe(true);
   });
 
   it("fill 写入 input value", () => {
@@ -110,6 +123,15 @@ describe("guest-ax CAPTURE_AX_SOURCE", () => {
     };
     expect(acted.ok).toBe(true);
     expect((win.document.getElementById("s") as unknown as HTMLSelectElement).value).toBe("b");
+  });
+
+  it("无名关闭类按钮在 snapshot 里标成「关闭」", () => {
+    win = new Window({ url: "https://example.test/" });
+    win.document.write(`<!doctype html><html><body>
+      <button type="button" class="login-close-btn"></button>
+    </body></html>`);
+    const shot = win.eval(CAPTURE_AX_SOURCE) as { yaml: string };
+    expect(shot.yaml).toMatch(/button "关闭" \[ref=e\d+\]/);
   });
 
   it("press Enter 可 requestSubmit", () => {

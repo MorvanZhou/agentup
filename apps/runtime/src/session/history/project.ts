@@ -22,7 +22,7 @@ import {
   AGENTUP_SCHEDULE_PROPOSAL_CUSTOM_TYPE,
   parseScheduleProposalEntryData,
 } from "../tools/propose-schedule.js";
-import { healInterruptedSessionTools, settleInterruptedToolParts } from "./heal.js";
+import { settleInterruptedToolParts } from "./heal.js";
 import {
   AGENTUP_REPLY_MODEL_CUSTOM_TYPE,
   parseReplyModelEntryData,
@@ -355,7 +355,12 @@ export function projectHistory(
   return result;
 }
 
-/** 打开会话文件并投影；退出留下的悬空 toolCall 先愈合。 */
+/**
+ * 只读打开会话并投影。
+ * 禁止在此落盘愈合：pull_history / 刷新会边等 Approve 边读历史，若把悬空 bash 写成
+ * interrupted，ApprovalBroker.sweepSettled 会误关 pending，旧语义下还会自动放行工具。
+ * 真愈合只在 session-factory 开回合时带 skipToolCallIds；投影层用 settleInterruptedToolParts。
+ */
 export function projectSession(
   cwd: string,
   sessionDir: string,
@@ -363,8 +368,6 @@ export function projectSession(
 ): UIMessage[] {
   if (!fs.existsSync(info.path)) return [];
   const manager = SessionManager.open(info.path, sessionDir, cwd);
-  // 退出时可能留下无结果的 toolCall（ask_user / 审批中命令等）；先写入中断结果再投影。
-  healInterruptedSessionTools(manager);
   return projectHistoryFromManager(manager, info.id);
 }
 

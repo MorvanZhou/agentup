@@ -91,6 +91,26 @@ export function setAgentSdkModels(
   syncAgentSdkCatalog(userDataRoot, id, normalized);
 }
 
+/**
+ * 设置页面板常驻错误（刷新模型失败等）。传 null / 空串清掉。
+ * 与 setAgentSdkState 分开：刷目录失败不该改登录态。
+ */
+export function setAgentSdkLastError(
+  userDataRoot: string,
+  templateId: string,
+  message: string | null,
+): void {
+  const id = clean(templateId);
+  if (!id) return;
+  const text = typeof message === "string" ? clean(message) : "";
+  mutateAgentSdkRecords(userDataRoot, id, (item) => {
+    const next: AgentSdkRecord = { ...item };
+    delete next.lastError;
+    if (text) next.lastError = text;
+    return next;
+  });
+}
+
 /** 本地接入的本机状态；没记录（未装过）就是 null。开会话前先看它，别白跑一趟。 */
 export function agentSdkStateOf(userDataRoot: string, templateId: string): AgentSdkState | null {
   const record = readStored(userDataRoot).agentSdks.find((item) => item.templateId === templateId);

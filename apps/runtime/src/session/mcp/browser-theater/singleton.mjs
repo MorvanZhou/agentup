@@ -246,6 +246,14 @@ export async function runClient(opts) {
     throw new Error("Browser Use host connection failed");
   }
 
+  // 先声明本客户端的 Browser Use scope，再转发工具调用（多会话各绑 guest tab）
+  const browserScope = (process.env.AGENTUP_BROWSER_SCOPE || "").trim();
+  writeMessage(socket, {
+    jsonrpc: "2.0",
+    method: "agentup/browserScope",
+    params: { scope: browserScope },
+  });
+
   /** @type {Buffer} */
   let fromHost = Buffer.alloc(0);
 
@@ -320,6 +328,11 @@ export function runHost(opts) {
     /** @type {Buffer} */
     let buf = Buffer.alloc(0);
     let connChain = Promise.resolve();
+    /**
+     * 本 TCP 客户端 Browser Use scope（握手 agentup/browserScope）。
+     * privateDefault = 入连时的成员键（群为 groupId:agentId）；share/private 只改 current。
+     */
+    const scopeRef = { current: "", privateDefault: "" };
 
     const reply = (message) => writeMessage(socket, message);
 
@@ -328,8 +341,22 @@ export function runHost(opts) {
       const parsed = parseMessages(buf);
       buf = parsed.rest;
       for (const message of parsed.messages) {
+        if (
+          message &&
+          typeof message === "object" &&
+          message.method === "agentup/browserScope"
+        ) {
+          const params =
+            message.params && typeof message.params === "object" ? message.params : {};
+          const next =
+            typeof params.scope === "string" ? params.scope.trim() : "";
+          scopeRef.current = next;
+          // 首次握手钉死 private 默认，后续 share/private 可切回
+          if (!scopeRef.privateDefault) scopeRef.privateDefault = next;
+          continue;
+        }
         connChain = connChain
-          .then(() => hub.handleClientMessage(message, reply))
+          .then(() => hub.handleClientMessage(message, reply, { scopeRef }))
           .catch((error) => {
             console.error("browser mcp host client handler failed", error);
           });

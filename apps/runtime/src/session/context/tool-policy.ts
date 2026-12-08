@@ -32,6 +32,8 @@ export type PolicyToolName =
   | "complete_group_task"
   | "present_artifacts"
   | "present_preview"
+  | "list_tasks"
+  | "propose_task"
   | "list_schedules"
   | "propose_schedule";
 
@@ -73,6 +75,8 @@ export const TOOL_POLICY: Record<ExecutionMode, readonly PolicyToolName[]> = {
     ...ROOM_DELEGATION_TOOLS,
     "present_artifacts",
     "present_preview",
+    "list_tasks",
+    "propose_task",
     "list_schedules",
     "propose_schedule",
   ],
@@ -84,6 +88,8 @@ export const TOOL_POLICY: Record<ExecutionMode, readonly PolicyToolName[]> = {
     ...ROOM_DELEGATION_TOOLS,
     "present_artifacts",
     "present_preview",
+    "list_tasks",
+    "propose_task",
     "list_schedules",
     "propose_schedule",
   ],

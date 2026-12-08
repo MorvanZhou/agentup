@@ -225,12 +225,40 @@ function displayPrompt(item: ProposedScheduleItem): string {
   return findTargetSchedule(item.scheduleId)?.prompt ?? "";
 }
 
-function displayTrigger(item: ProposedScheduleItem): ScheduleTriggerDto {
+/** 确认/调整配置时带上 OR 触发器列表 */
+function displayTriggers(item: ProposedScheduleItem): ScheduleTriggerDto[] {
   if (item.hasExplicitTrigger === false) {
     const existing = findTargetSchedule(item.scheduleId);
-    if (existing) return existing.trigger;
+    if (existing) {
+      return Array.isArray(existing.triggers) && existing.triggers.length > 0
+        ? existing.triggers
+        : [existing.trigger];
+    }
   }
-  return item.trigger;
+  if (Array.isArray(item.triggers) && item.triggers.length > 0) return item.triggers;
+  return [item.trigger];
+}
+
+/** 顶栏频率摘要：多触发器用 · 连接；条件不含探针命令正文 */
+function displayTriggerSummary(item: ProposedScheduleItem): string {
+  const list = displayTriggers(item);
+  if (list.length === 0) return formatScheduleTrigger(item.trigger);
+  if (list.length === 1) return formatScheduleTrigger(list[0]!);
+  return list.map((tr) => formatScheduleTrigger(tr)).join(" · ");
+}
+
+/** 条件探针命令列表（与执行 command 分开展示，避免顶栏溢出） */
+function displayConditionCommands(item: ProposedScheduleItem): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const tr of displayTriggers(item)) {
+    if (tr.kind !== "condition") continue;
+    const cmd = tr.command?.trim();
+    if (!cmd || seen.has(cmd)) continue;
+    seen.add(cmd);
+    out.push(cmd);
+  }
+  return out;
 }
 
 // 超过 3 行或较长文本时展示「展开完整指令 / 收起指令」按钮
@@ -283,13 +311,14 @@ function onCustomize(item: ProposedScheduleItem): void {
   const execMode = effectiveExecutionMode(item);
   const cmdText = displayCommand(item);
   const promptText = displayPrompt(item);
-  const triggerVal = displayTrigger(item);
+  const triggerList = displayTriggers(item);
   setPendingScheduleDraft({
     title: item.title,
     executionMode: execMode,
     ...(cmdText ? { command: cmdText } : {}),
     prompt: promptText,
-    trigger: triggerVal,
+    trigger: triggerList[0]!,
+    ...(triggerList.length > 1 ? { triggers: triggerList } : {}),
     ...(typeof item.enabled === "boolean" ? { enabled: item.enabled } : {}),
     scope,
     proposalKey: proposalKeyOf(item),
@@ -326,9 +355,9 @@ async function onConfirmCreateOrUpdate(item: ProposedScheduleItem): Promise<void
     const scope = resolveScope(item);
     const execMode = effectiveExecutionMode(item);
     const cmdText = displayCommand(item);
+    const triggerList = displayTriggers(item);
     if (item.action === "update" && item.scheduleId) {
       const promptText = displayPrompt(item);
-      const triggerVal = displayTrigger(item);
       const updated = await api.updateSchedule(
         cur.token,
         cur.userId,
@@ -338,7 +367,8 @@ async function onConfirmCreateOrUpdate(item: ProposedScheduleItem): Promise<void
           ...(item.executionMode ? { executionMode: item.executionMode } : {}),
           ...(cmdText ? { command: cmdText } : {}),
           ...(promptText ? { prompt: promptText } : {}),
-          trigger: triggerVal,
+          trigger: triggerList[0]!,
+          ...(triggerList.length > 1 ? { triggers: triggerList } : {}),
           ...(typeof item.enabled === "boolean" ? { enabled: item.enabled } : {}),
           ...(item.executorAgentId && scope.type === "group" ? { scope } : {}),
           proposalKey: pKey,
@@ -369,7 +399,8 @@ async function onConfirmCreateOrUpdate(item: ProposedScheduleItem): Promise<void
           executionMode: execMode,
           ...(cmdText ? { command: cmdText } : {}),
           prompt: item.prompt,
-          trigger: item.trigger,
+          trigger: triggerList[0]!,
+          ...(triggerList.length > 1 ? { triggers: triggerList } : {}),
           unattendedAck: true,
           proposalKey: pKey,
           ...(item.files.length > 0
@@ -444,10 +475,10 @@ function onViewSchedule(scheduleId: string): void {
         v-for="item in proposal.proposals"
         :key="item.id"
         data-testid="schedule-proposal-card"
-        class="flex min-w-0 flex-col gap-2.5 rounded-xl border border-rule bg-bubble p-3.5"
+        class="flex min-w-0 flex-col gap-2.5 overflow-hidden rounded-xl border border-rule bg-bubble p-3.5"
       >
-        <!-- 顶栏：动作标签 + 任务标题 + 频率摘要 -->
-        <div class="flex flex-wrap items-center justify-between gap-2">
+        <!-- 顶栏：动作标签 + 任务标题；频率摘要单独一行，避免长文挤爆 -->
+        <div class="flex min-w-0 flex-col gap-1.5">
           <div class="flex min-w-0 items-center gap-2">
             <span
               class="grid size-6 shrink-0 place-items-center rounded-md"
@@ -483,12 +514,16 @@ function onViewSchedule(scheduleId: string): void {
             >
               {{ t("schedulesModeScriptBadge") }}
             </span>
-            <span class="truncate text-xs font-semibold text-foreground">
+            <span class="min-w-0 truncate text-xs font-semibold text-foreground">
               {{ item.title }}
             </span>
           </div>
-          <span class="rounded-md bg-paper px-2 py-0.5 text-[11px] font-medium text-muted-foreground">
-            {{ formatScheduleTrigger(displayTrigger(item)) }}
+          <span
+            data-testid="schedule-proposal-trigger"
+            class="max-w-full self-start truncate rounded-md bg-paper px-2 py-0.5 text-[11px] font-medium text-muted-foreground"
+            :title="displayTriggerSummary(item)"
+          >
+            {{ displayTriggerSummary(item) }}
           </span>
         </div>
 
@@ -504,17 +539,34 @@ function onViewSchedule(scheduleId: string): void {
           }}
         </div>
 
+        <!-- 条件探针命令（与顶栏摘要分离；长路径 break-all） -->
+        <div
+          v-for="(probeCmd, probeIdx) in displayConditionCommands(item)"
+          :key="`probe-${probeIdx}-${probeCmd.slice(0, 24)}`"
+          class="flex min-w-0 flex-col gap-1 rounded-lg border border-rule/70 bg-paper px-2.5 py-2"
+        >
+          <span class="text-[11px] font-medium text-muted-foreground">
+            {{ t("schedulesConditionCommand") }}
+          </span>
+          <code
+            data-testid="schedule-proposal-condition-command"
+            class="block min-w-0 overflow-x-auto whitespace-pre-wrap break-all font-mono text-xs text-foreground select-text"
+          >
+            {{ probeCmd }}
+          </code>
+        </div>
+
         <!-- 纯脚本直跑模式命令预览（确认前清晰展示实际执行的 Shell 命令） -->
         <div
           v-if="item.action !== 'delete' && effectiveExecutionMode(item) === 'script' && displayCommand(item)"
-          class="flex flex-col gap-1 rounded-lg border border-rule/70 bg-paper px-2.5 py-2"
+          class="flex min-w-0 flex-col gap-1 rounded-lg border border-rule/70 bg-paper px-2.5 py-2"
         >
           <span class="text-[11px] font-medium text-muted-foreground">
             {{ t("schedulesFieldCommand") }}
           </span>
           <code
             data-testid="schedule-proposal-command"
-            class="block whitespace-pre-wrap break-all font-mono text-xs text-foreground select-text"
+            class="block min-w-0 overflow-x-auto whitespace-pre-wrap break-all font-mono text-xs text-foreground select-text"
           >
             {{ displayCommand(item) }}
           </code>
@@ -523,11 +575,11 @@ function onViewSchedule(scheduleId: string): void {
         <!-- 提议指令预览（外层留 padding 避免 line-clamp 露半截字，长指令可展开阅读全文） -->
         <div
           v-if="displayPrompt(item)"
-          class="flex flex-col gap-1.5 rounded-lg border border-rule/70 bg-paper px-2.5 py-2"
+          class="flex min-w-0 flex-col gap-1.5 rounded-lg border border-rule/70 bg-paper px-2.5 py-2"
         >
           <p
             data-testid="schedule-proposal-prompt"
-            class="m-0 text-xs leading-relaxed text-foreground/90 whitespace-pre-wrap select-text"
+            class="m-0 min-w-0 break-words text-xs leading-relaxed text-foreground/90 whitespace-pre-wrap select-text"
             :class="
               stateFor(item.id).expanded
                 ? 'max-h-72 overflow-y-auto'
@@ -561,32 +613,32 @@ function onViewSchedule(scheduleId: string): void {
         </div>
 
         <!-- 携带或更新的任务依赖文件列表 -->
-        <div v-if="item.files.length > 0" class="flex flex-wrap items-center gap-1.5">
-          <span class="text-[11px] text-muted-foreground">
+        <div v-if="item.files.length > 0" class="flex min-w-0 flex-wrap items-center gap-1.5">
+          <span class="shrink-0 text-[11px] text-muted-foreground">
             {{ t("schedulesProposalFilesLabel") }}:
           </span>
           <span
             v-for="file in item.files"
             :key="file.sourcePath"
             data-testid="schedule-proposal-file-chip"
-            class="inline-flex items-center gap-1 rounded-md border border-rule bg-paper px-2 py-0.5 font-mono text-[11px] text-foreground"
+            class="inline-flex max-w-full min-w-0 items-center gap-1 rounded-md border border-rule bg-paper px-2 py-0.5 font-mono text-[11px] text-foreground"
           >
-            <FileCode2Icon class="size-3 text-muted-foreground" aria-hidden="true" />
-            <span>ATTACHMENTS/{{ file.bundlePath }}</span>
+            <FileCode2Icon class="size-3 shrink-0 text-muted-foreground" aria-hidden="true" />
+            <span class="min-w-0 break-all">ATTACHMENTS/{{ file.bundlePath }}</span>
           </span>
         </div>
 
         <!-- 待移除的依赖文件芯片（update） -->
-        <div v-if="item.removeFiles?.length" class="flex flex-wrap items-center gap-1.5">
-          <span class="text-[11px] text-muted-foreground">
+        <div v-if="item.removeFiles?.length" class="flex min-w-0 flex-wrap items-center gap-1.5">
+          <span class="shrink-0 text-[11px] text-muted-foreground">
             {{ t("schedulesProposalRemoveFilesLabel") }}:
           </span>
           <span
             v-for="rmName in item.removeFiles"
             :key="rmName"
-            class="inline-flex items-center gap-1 rounded-md border border-destructive/30 bg-destructive/10 px-2 py-0.5 font-mono text-[11px] text-destructive line-through"
+            class="inline-flex max-w-full min-w-0 items-center gap-1 rounded-md border border-destructive/30 bg-destructive/10 px-2 py-0.5 font-mono text-[11px] text-destructive line-through"
           >
-            ATTACHMENTS/{{ rmName }}
+            <span class="min-w-0 break-all">ATTACHMENTS/{{ rmName }}</span>
           </span>
         </div>
 
@@ -596,7 +648,7 @@ function onViewSchedule(scheduleId: string): void {
             item.action !== 'delete' &&
             isPendingPhase(resolveCardPhase(item))
           "
-          class="flex cursor-pointer items-start gap-2 rounded-lg bg-paper/70 px-2.5 py-2 text-xs text-muted-foreground transition hover:text-foreground"
+          class="flex min-w-0 cursor-pointer items-start gap-2 rounded-lg bg-paper/70 px-2.5 py-2 text-xs text-muted-foreground transition hover:text-foreground"
         >
           <input
             v-model="stateFor(item.id).acked"
@@ -605,11 +657,11 @@ function onViewSchedule(scheduleId: string): void {
             :disabled="stateFor(item.id).submitting"
             class="mt-0.5 size-3.5 shrink-0 rounded border-rule accent-accent"
           />
-          <span class="leading-snug">{{ t("schedulesProposalAckLabel") }}</span>
+          <span class="min-w-0 leading-snug">{{ t("schedulesProposalAckLabel") }}</span>
         </label>
 
-        <!-- 底部状态与操作栏 -->
-        <div class="flex flex-wrap items-center justify-end gap-2 pt-0.5">
+        <!-- 底部状态与操作栏（shrink-0：不被上方长内容挤压叠层） -->
+        <div class="flex shrink-0 flex-wrap items-center justify-end gap-2 pt-0.5">
           <!-- 已创建持久态 -->
           <template v-if="resolveCardPhase(item).kind === 'created'">
             <span

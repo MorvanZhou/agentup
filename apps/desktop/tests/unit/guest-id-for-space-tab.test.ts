@@ -47,6 +47,17 @@ describe("guestCleanupForClosedSpaceTab", () => {
     ).toEqual({ hideId: AGENT_GUEST_BROWSER_ID });
   });
 
+  it("关闭 agent-scope 主 Tab 只藏起，不销毁", () => {
+    expect(isAgentBrowserGuestId("agent-scope-weather-abcd1234")).toBe(true);
+    expect(
+      guestCleanupForClosedSpaceTab({
+        id: "browser-scope",
+        kind: "browser",
+        guestId: "agent-scope-weather-abcd1234",
+      }),
+    ).toEqual({ hideId: "agent-scope-weather-abcd1234" });
+  });
+
   it("关闭 agent-tab popup 销毁该 guest；isAgentBrowserGuestId 认前缀", () => {
     expect(isAgentBrowserGuestId("agent-tab-xyz")).toBe(true);
     expect(

@@ -94,7 +94,7 @@ export async function openInteractionSpace(
   kind: "workspace" | "routines" | "browser",
 ): Promise<void> {
   const kindLabel =
-    kind === "workspace" ? "工作区" : kind === "routines" ? "日常任务" : "浏览器";
+    kind === "workspace" ? "工作区" : kind === "routines" ? "任务" : "浏览器";
   const headerOpen = page.getByRole("button", { name: "工作空间", exact: true });
   if ((await headerOpen.count()) > 0) {
     await headerOpen.click();

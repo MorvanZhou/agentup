@@ -6,6 +6,8 @@ export {
   loadAgentSdkModule,
   installedCliPath,
   withTimeout,
+  withDeadline,
+  DeadlineError,
   type CodebuddyModule,
   type AgentSdkModule,
   type AgentSdkQuery,
@@ -25,5 +27,7 @@ export {
   syncAgentSdkModelsAfterLogin,
   normalizeCodebuddyModels,
   creditRateOf,
+  modelCatalogErrorFrom,
   type AgentSdkModel,
+  type FetchCodebuddyModelsOptions,
 } from "./models-impl.js";

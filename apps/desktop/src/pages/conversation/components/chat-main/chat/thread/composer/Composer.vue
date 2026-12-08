@@ -14,8 +14,9 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue"
 
 import { useDesktop } from "../../../../../../../app/desktop";
 import { DesktopApi, DesktopApiError } from "../../../../../../../shared/api/runtime";
-import { readUiLocale, t } from "../../../../../../../shared/model/ui/ui-locale";
+import { sessionModelEpoch } from "../../../../../../../shared/model/runtime/session-model-epoch";
 import type { ModelAssignmentMode, SessionModelOption } from "../../../../../../../shared/model/runtime/runtime";
+import { readUiLocale, t } from "../../../../../../../shared/model/ui/ui-locale";
 import { useComposerFiles, isImageFile } from "../../../../../composables/useComposerFiles";
 import { useComposerInputHeight } from "../../../../../composables/useComposerHeight";
 import { addComposerImage } from "../../../../../model/composer/add-composer-image";
@@ -218,6 +219,12 @@ watch(
   },
   { immediate: true },
 );
+// 远程改成员一对一模型后，pulse epoch 上涨再刷成员列表
+watch(sessionModelEpoch, () => {
+  if (assignmentMode.value === "perAgent" && surface.value.groupId) {
+    void loadMemberModels();
+  }
+});
 
 async function onSetModelMode(mode: ModelAssignmentMode): Promise<void> {
   if (surface.value.groupId) {

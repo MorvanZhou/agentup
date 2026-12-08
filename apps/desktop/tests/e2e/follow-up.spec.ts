@@ -214,6 +214,8 @@ test("队列被消费时：先出 user message，assistant 才在它下面流式
 });
 
 test("消费轮进行中还能继续排队：发送按钮可见，消息进队列", async ({ page }) => {
+  // Win UTM 慢机：多步 20s expect 会打满默认 30s
+  test.setTimeout(60_000);
   await installRuntime(page, {
     prompt: "follow-up-drain",
     recruited: ["weather"],
@@ -239,13 +241,15 @@ test("消费轮进行中还能继续排队：发送按钮可见，消息进队�
   await page.getByRole("button", { name: "发送" }).click();
   await firstQueued;
 
-  // 等第一轮收完：历史里出现「旧回复」，队列被消费后进入 wake 消费轮（编排条）。
-  // 勿等瞬时助手正文——SSE 窗口短，并发行下重连易漏；本例只关心「仍在消费轮」。
+  // 等第一轮收完：历史里出现「旧回复」，队列清空；drain 场景 pulse 整段 wake。
   await expect(page.getByText("旧回复").last()).toBeVisible({ timeout: 20_000 });
   await expect(page.getByRole("status", { name: /已排队/ })).toHaveCount(0, { timeout: 20_000 });
-  await expect(page.getByRole("region", { name: /编排进行中/ })).toBeVisible({
-    timeout: 20_000,
-  });
+  // wake → 编排进行中；prompt 无 fleet 时产品也亮编排 aria（见 OrchestrationBar）
+  await expect(
+    page
+      .getByRole("region", { name: /编排进行中/ })
+      .or(page.getByRole("region", { name: /进行中的异步任务/ })),
+  ).toBeVisible({ timeout: 20_000 });
 
   // 消费轮跑过之后 wake busy 仍持续（desktop-pulse 保持 busy_turns）：composer 处于第二轮状态。
   // 此时 composer 只亮「停止」是 bug——SDK 接入下发送仍是入队语义，应能继续排队。

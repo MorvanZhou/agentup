@@ -372,7 +372,7 @@ it("VisitChats.abort waits until busy clears so context reset can proceed", asyn
   expect(chats.busy(visit.userId, visit.agentId)).toBe(false);
 });
 
-it("aborts Pi on client disconnect so the next prompt and context reset both work", async () => {
+it("HTTP disconnect does not abort; explicit /abort unlocks next prompt and context reset", async () => {
   let releasePrompt: () => void = () => undefined;
   let turnStarted: () => void = () => undefined;
   const promptGate = new Promise<void>((resolve) => {
@@ -419,19 +419,29 @@ it("aborts Pi on client disconnect so the next prompt and context reset both wor
     await started;
     controller.abort();
     await promptPromise.catch(() => undefined);
-    // 等 disconnect → session.abort 解开 busy（不依赖清上下文）
-    for (let i = 0; i < 50; i += 1) {
-      const again = await fetch(`${local.url}/agents/respiratory-doctor/prompt`, {
-        method: "POST",
-        headers: { "content-type": "application/json", authorization: `Bearer ${account.token}` },
-        body: JSON.stringify({ user_id: account.user_id, text: "第二轮" }),
-      });
-      if (again.status !== 409) {
-        await again.text();
-        break;
-      }
-      await new Promise((resolve) => setTimeout(resolve, 10));
-    }
+    // close≠abort：断连后 busy 仍在，重发应 409。
+    const stillBusy = await fetch(`${local.url}/agents/respiratory-doctor/prompt`, {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${account.token}` },
+      body: JSON.stringify({ user_id: account.user_id, text: "第二轮" }),
+    });
+    expect(stillBusy.status).toBe(409);
+    expect(seen).toEqual(["第一轮"]);
+    // 显式 /abort 才解开 busy，之后可重发与清上下文。
+    const aborted = await post(
+      local.url,
+      "/agents/respiratory-doctor/abort",
+      { user_id: account.user_id },
+      account.token as string,
+    );
+    expect(aborted).toMatchObject({ status: 200, aborted: true });
+    const again = await fetch(`${local.url}/agents/respiratory-doctor/prompt`, {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${account.token}` },
+      body: JSON.stringify({ user_id: account.user_id, text: "第二轮" }),
+    });
+    expect(again.status).toBe(200);
+    await again.text();
     expect(seen).toEqual(["第一轮", "第二轮"]);
     const cleared = await post(
       local.url,

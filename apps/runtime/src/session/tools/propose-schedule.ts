@@ -10,6 +10,8 @@ import {
   MAX_SCHEDULE_FILES,
   MAX_SCHEDULE_SINGLE_FILE_BYTES,
   MAX_SCHEDULE_TOTAL_FILES_BYTES,
+  formatTriggerBrief,
+  isTimeTrigger,
   type ScheduleExecutionMode,
   type ScheduleRecord,
   type ScheduleTrigger,
@@ -19,9 +21,17 @@ import { isBlockedPath, isInside } from "../workspace/project-roots.js";
 /** 会话 custom entry：本回合提议的定时任务草稿（气泡脚确认卡）。 */
 export const AGENTUP_SCHEDULE_PROPOSAL_CUSTOM_TYPE = "agentup-schedule-proposal";
 
+/** 权威工具名（S7）：Tasks；旧 schedules 名一期作 alias。 */
+export const LIST_TASKS_TOOL = "list_tasks";
+export const LIST_TASKS_MCP_TOOL = `mcp__agentup__${LIST_TASKS_TOOL}`;
+export const PROPOSE_TASK_TOOL = "propose_task";
+export const PROPOSE_TASK_MCP_TOOL = `mcp__agentup__${PROPOSE_TASK_TOOL}`;
+
+/** @deprecated 一期 alias → list_tasks */
 export const LIST_SCHEDULES_TOOL = "list_schedules";
 export const LIST_SCHEDULES_MCP_TOOL = `mcp__agentup__${LIST_SCHEDULES_TOOL}`;
 
+/** @deprecated 一期 alias → propose_task */
 export const PROPOSE_SCHEDULE_TOOL = "propose_schedule";
 /** SDK 侧模型全名（AgentUp MCP 前缀）。 */
 export const PROPOSE_SCHEDULE_MCP_TOOL = `mcp__agentup__${PROPOSE_SCHEDULE_TOOL}`;
@@ -48,7 +58,10 @@ export type ProposedSchedule = {
   executionMode?: ScheduleExecutionMode;
   command?: string;
   prompt: string;
+  /** 兼容视图：首个触发器（与 triggers[0] 对齐）。 */
   trigger: ScheduleTrigger;
+  /** 全部触发器（OR）；缺省视为 `[trigger]`。 */
+  triggers?: ScheduleTrigger[];
   enabled?: boolean;
   executorAgentId?: string;
   files: ProposedScheduleFile[];
@@ -79,7 +92,13 @@ const ProposeScheduleParams = Type.Object({
   schedule_id: Type.Optional(
     Type.String({
       description:
-        "Target schedule ID from `list_schedules` when `action` is 'update' or 'delete'.",
+        "Target task ID from `list_tasks` (alias: `list_schedules`) when `action` is 'update' or 'delete'. Prefer `task_id`.",
+    }),
+  ),
+  task_id: Type.Optional(
+    Type.String({
+      description:
+        "Target task ID from `list_tasks` when `action` is 'update' or 'delete'. Alias of `schedule_id`.",
     }),
   ),
   id: Type.Optional(
@@ -113,10 +132,16 @@ const ProposeScheduleParams = Type.Object({
   ),
   preset: Type.Optional(
     Type.Union(
-      [Type.Literal("daily"), Type.Literal("weekly"), Type.Literal("interval")],
+      [
+        Type.Literal("daily"),
+        Type.Literal("weekly"),
+        Type.Literal("interval"),
+        Type.Literal("cron"),
+        Type.Literal("condition"),
+      ],
       {
         description:
-          "Schedule frequency mode: 'daily', 'weekly', or 'interval'. Required for 'create'; optional for 'update'.",
+          "Single-trigger shortcut: 'daily' / 'weekly' / 'interval' / 'cron' (custom 5-field expr) / 'condition' (local probe). For multiple OR triggers use `triggers` instead. Required for 'create' unless `triggers` is set.",
       },
     ),
   ),
@@ -127,7 +152,14 @@ const ProposeScheduleParams = Type.Object({
   ),
   weekday: Type.Optional(
     Type.Number({
-      description: "Day of week for 'weekly': 0=Sun, 1=Mon, ..., 6=Sat. Default: 1.",
+      description:
+        "Legacy single day for 'weekly': 0=Sun … 6=Sat. Prefer `weekdays` for multi-day OR schedules.",
+    }),
+  ),
+  weekdays: Type.Optional(
+    Type.Array(Type.Number(), {
+      description:
+        "Days of week for 'weekly' (0=Sun … 6=Sat). Example: [1,3,5] = Mon/Wed/Fri. Overrides `weekday` when both set.",
     }),
   ),
   interval_value: Type.Optional(
@@ -139,6 +171,40 @@ const ProposeScheduleParams = Type.Object({
     Type.Union([Type.Literal("m"), Type.Literal("h"), Type.Literal("d")], {
       description: "Interval unit for 'interval' preset: 'm' (minutes), 'h' (hours), or 'd' (days).",
     }),
+  ),
+  cron_expr: Type.Optional(
+    Type.String({
+      description:
+        "Standard 5-field cron expression when `preset='cron'` (minute hour day-of-month month day-of-week), e.g. '0 9 * * 1-5'.",
+    }),
+  ),
+  condition_command: Type.Optional(
+    Type.String({
+      description:
+        "Local shell probe when `preset='condition'` (or a condition entry in `triggers`). Exit 0 fires the executor; non-zero / timeout skips. Distinct from script `command`.",
+    }),
+  ),
+  condition_interval: Type.Optional(
+    Type.String({
+      description:
+        "Probe poll interval for condition triggers (same syntax as interval expr: '1m', '5m', '1h'). Default '1m'.",
+    }),
+  ),
+  triggers: Type.Optional(
+    Type.Array(
+      Type.Object(
+        {},
+        {
+          additionalProperties: true,
+          description:
+            "One OR trigger: either raw `{kind:'cron'|'interval'|'condition', …}` or flat fields (`preset`/`time`/`weekdays`/`cron_expr`/`condition_command`/…).",
+        },
+      ),
+      {
+        description:
+          "Optional list of triggers combined with OR (any one fires the task). When set, top-level `preset` is ignored.",
+      },
+    ),
   ),
   timezone: Type.Optional(
     Type.String({
@@ -191,11 +257,30 @@ export type ProposeScheduleResult =
   | { ok: false; error: string; text: string };
 
 export function isProposeScheduleToolName(name: unknown): boolean {
-  return name === PROPOSE_SCHEDULE_TOOL || name === PROPOSE_SCHEDULE_MCP_TOOL;
+  return (
+    name === PROPOSE_TASK_TOOL ||
+    name === PROPOSE_TASK_MCP_TOOL ||
+    name === PROPOSE_SCHEDULE_TOOL ||
+    name === PROPOSE_SCHEDULE_MCP_TOOL
+  );
 }
 
 export function isListSchedulesToolName(name: unknown): boolean {
-  return name === LIST_SCHEDULES_TOOL || name === LIST_SCHEDULES_MCP_TOOL;
+  return (
+    name === LIST_TASKS_TOOL ||
+    name === LIST_TASKS_MCP_TOOL ||
+    name === LIST_SCHEDULES_TOOL ||
+    name === LIST_SCHEDULES_MCP_TOOL
+  );
+}
+
+/** 从工具入参解析任务 id：task_id 优先，兼容 schedule_id。 */
+export function resolveTaskIdParam(params: Record<string, unknown>): string {
+  for (const key of ["task_id", "taskId", "schedule_id", "scheduleId"] as const) {
+    const raw = params[key];
+    if (typeof raw === "string" && raw.trim()) return raw.trim();
+  }
+  return "";
 }
 
 export function slugifyProposalId(input: string): string {
@@ -227,6 +312,7 @@ export function listScopedSchedules(ctx: ScheduleToolScopeContext): {
     executionMode: ScheduleExecutionMode;
     command?: string;
     trigger: ScheduleTrigger;
+    triggers: ScheduleTrigger[];
     prompt: string;
     executorAgentId?: string;
     files: Array<{ path: string; size: number }>;
@@ -258,13 +344,18 @@ export function listScopedSchedules(ctx: ScheduleToolScopeContext): {
       .map((f) => ({ path: f.path, size: f.size }));
     const executionMode: ScheduleExecutionMode =
       rec.executionMode === "script" ? "script" : "agent";
+    const triggers =
+      Array.isArray(rec.triggers) && rec.triggers.length > 0
+        ? rec.triggers
+        : [rec.trigger];
     return {
       id: rec.id,
       title: rec.title,
       enabled: rec.enabled,
       executionMode,
       ...(rec.command ? { command: rec.command } : {}),
-      trigger: rec.trigger,
+      trigger: triggers[0]!,
+      triggers,
       prompt: rec.prompt,
       ...(rec.scope.type === "group" ? { executorAgentId: rec.scope.executorAgentId } : {}),
       files,
@@ -272,11 +363,15 @@ export function listScopedSchedules(ctx: ScheduleToolScopeContext): {
   });
 
   const blocks = items.map((item, idx) => {
+    const triggerLine =
+      item.triggers.length > 1
+        ? `   - triggers (OR): ${item.triggers.map((tr) => formatTriggerBrief(tr)).join(" | ")}`
+        : `   - trigger: ${formatTriggerBrief(item.trigger)}`;
     const lines = [
-      `${idx + 1}. [${item.id}] ${item.title}`,
+      `${idx + 1}. [task_id=${item.id}] ${item.title}`,
       `   - status: ${item.enabled ? "enabled" : "paused"}`,
       `   - mode: ${item.executionMode}`,
-      `   - trigger: ${item.trigger.kind} "${item.trigger.expr}" (${item.trigger.timezone})`,
+      triggerLine,
       ...(item.executorAgentId ? [`   - executor_agent_id: ${item.executorAgentId}`] : []),
       ...(item.command ? [`   - command: ${JSON.stringify(item.command)}`] : []),
       `   - bundled_files: ${
@@ -291,7 +386,7 @@ export function listScopedSchedules(ctx: ScheduleToolScopeContext): {
 
   return {
     items,
-    text: `Scheduled tasks in this conversation (${items.length}):\n\n${blocks.join("\n\n")}`,
+    text: `Tasks in this conversation (${items.length}):\n\n${blocks.join("\n\n")}`,
   };
 }
 
@@ -309,12 +404,93 @@ function parseClockTime(raw: unknown): { hour: number; minute: number } {
   return { hour, minute };
 }
 
+function resolveProposalTimezone(
+  params: Record<string, unknown>,
+  fallbackTimezone?: string,
+): string {
+  return typeof params.timezone === "string" && params.timezone.trim()
+    ? params.timezone.trim()
+    : fallbackTimezone || defaultLocalTimezone();
+}
+
+/** weekly：`weekdays` 多选优先，兼容单个 `weekday`。 */
+function resolveProposalWeekdays(params: Record<string, unknown>): number[] {
+  const fromList: number[] = [];
+  if (Array.isArray(params.weekdays)) {
+    for (const raw of params.weekdays) {
+      const n = Number(raw);
+      if (!Number.isInteger(n) || n < 0 || n > 6) {
+        throw new Error("weekdays entries must be integers 0..6 (0=Sun … 6=Sat)");
+      }
+      if (!fromList.includes(n)) fromList.push(n);
+    }
+  }
+  if (fromList.length > 0) return fromList.sort((a, b) => a - b);
+  const dowRaw = params.weekday === undefined ? 1 : Number(params.weekday);
+  if (!Number.isInteger(dowRaw) || dowRaw < 0 || dowRaw > 6) {
+    throw new Error("weekday must be an integer 0..6 (0=Sun, 1=Mon, ..., 6=Sat)");
+  }
+  return [dowRaw];
+}
+
+/**
+ * 条件探针命令字段。
+ * - raw `{kind:'condition'}`：优先 `command`，再回落 `condition_command`（模型混搭）
+ * - flat / 顶层：优先 `condition_command`——顶层 `command` 是脚本执行命令，不是探针
+ */
+function resolveConditionCommand(
+  rec: Record<string, unknown>,
+  mode: "raw" | "flat",
+): string {
+  const keys =
+    mode === "flat"
+      ? (["condition_command", "conditionCommand", "command"] as const)
+      : (["command", "condition_command", "conditionCommand"] as const);
+  for (const key of keys) {
+    const v = rec[key];
+    if (typeof v === "string" && v.trim()) return v.trim();
+  }
+  return "";
+}
+
+/** 条件探针间隔：兼容 `interval` / `condition_interval`。 */
+function resolveConditionInterval(
+  rec: Record<string, unknown>,
+  mode: "raw" | "flat",
+): string {
+  const keys =
+    mode === "flat"
+      ? (["condition_interval", "conditionInterval", "interval"] as const)
+      : (["interval", "condition_interval", "conditionInterval"] as const);
+  for (const key of keys) {
+    const v = rec[key];
+    if (typeof v === "string" && v.trim()) return v.trim();
+  }
+  return "1m";
+}
+
+function hasFlatConditionCommand(rec: Record<string, unknown>): boolean {
+  for (const key of ["condition_command", "conditionCommand"] as const) {
+    const v = rec[key];
+    if (typeof v === "string" && v.trim()) return true;
+  }
+  return false;
+}
+
 export function triggerFromProposalParams(
   params: Record<string, unknown>,
   fallbackTimezone?: string,
 ): ScheduleTrigger {
   if (params.trigger && typeof params.trigger === "object") {
     const tr = params.trigger as Record<string, unknown>;
+    if (tr.kind === "condition") {
+      // 模型常发 {kind:'condition', condition_command}（无 command）；勿当空命令拒绝
+      return validateScheduleTrigger({
+        kind: "condition",
+        command: resolveConditionCommand(tr, "raw"),
+        interval: resolveConditionInterval(tr, "raw"),
+      });
+    }
     if (
       (tr.kind === "cron" || tr.kind === "interval") &&
       typeof tr.expr === "string"
@@ -330,11 +506,13 @@ export function triggerFromProposalParams(
     }
   }
 
-  const preset = String(params.preset ?? params.frequency ?? "daily").trim();
-  const timezone =
-    typeof params.timezone === "string" && params.timezone.trim()
-      ? params.timezone.trim()
-      : fallbackTimezone || defaultLocalTimezone();
+  // 仅有 condition_command、未写 preset 时推断为条件探针（勿默成 daily）
+  const preset = String(
+    params.preset ??
+      params.frequency ??
+      (hasFlatConditionCommand(params) ? "condition" : "daily"),
+  ).trim();
+  const timezone = resolveProposalTimezone(params, fallbackTimezone);
 
   if (preset === "daily") {
     const { hour, minute } = parseClockTime(params.time);
@@ -346,13 +524,10 @@ export function triggerFromProposalParams(
   }
   if (preset === "weekly") {
     const { hour, minute } = parseClockTime(params.time);
-    const dowRaw = params.weekday === undefined ? 1 : Number(params.weekday);
-    if (!Number.isInteger(dowRaw) || dowRaw < 0 || dowRaw > 6) {
-      throw new Error("weekday must be an integer 0..6 (0=Sun, 1=Mon, ..., 6=Sat)");
-    }
+    const days = resolveProposalWeekdays(params);
     return validateScheduleTrigger({
       kind: "cron",
-      expr: `${minute} ${hour} * * ${dowRaw}`,
+      expr: `${minute} ${hour} * * ${days.join(",")}`,
       timezone,
     });
   }
@@ -371,7 +546,72 @@ export function triggerFromProposalParams(
       timezone,
     });
   }
-  throw new Error("preset must be 'daily', 'weekly', or 'interval'");
+  if (preset === "cron") {
+    const expr = String(params.cron_expr ?? params.cronExpr ?? "").trim();
+    if (!expr) throw new Error("cron_expr is required when preset is 'cron'");
+    return validateScheduleTrigger({
+      kind: "cron",
+      expr,
+      timezone,
+    });
+  }
+  if (preset === "condition") {
+    const command = resolveConditionCommand(params, "flat");
+    if (!command) {
+      throw new Error("condition_command is required when preset is 'condition'");
+    }
+    return validateScheduleTrigger({
+      kind: "condition",
+      command,
+      interval: resolveConditionInterval(params, "flat"),
+    });
+  }
+  throw new Error(
+    "preset must be 'daily', 'weekly', 'interval', 'cron', or 'condition'",
+  );
+}
+
+/** 解析 OR 触发器列表；无 `triggers` 时回落顶层单触发字段。 */
+export function triggersFromProposalParams(
+  params: Record<string, unknown>,
+  fallbackTimezone?: string,
+): ScheduleTrigger[] {
+  if (Array.isArray(params.triggers) && params.triggers.length > 0) {
+    return params.triggers.map((item, index) => {
+      if (!item || typeof item !== "object") {
+        throw new Error(`triggers[${index}] must be an object`);
+      }
+      const rec = item as Record<string, unknown>;
+      if (
+        rec.kind === "condition" ||
+        rec.kind === "cron" ||
+        rec.kind === "interval"
+      ) {
+        return triggerFromProposalParams({ trigger: rec }, fallbackTimezone);
+      }
+      return triggerFromProposalParams(rec, fallbackTimezone);
+    });
+  }
+  return [triggerFromProposalParams(params, fallbackTimezone)];
+}
+
+function hasExplicitTriggerParams(params: Record<string, unknown>): boolean {
+  return (
+    params.preset !== undefined ||
+    params.frequency !== undefined ||
+    params.trigger !== undefined ||
+    params.triggers !== undefined ||
+    params.time !== undefined ||
+    params.weekday !== undefined ||
+    params.weekdays !== undefined ||
+    params.interval_value !== undefined ||
+    params.interval_unit !== undefined ||
+    params.cron_expr !== undefined ||
+    params.cronExpr !== undefined ||
+    params.condition_command !== undefined ||
+    params.conditionCommand !== undefined ||
+    params.condition_interval !== undefined
+  );
 }
 
 function inspectWorkspaceBundleFiles(
@@ -508,7 +748,7 @@ function lookupScopedExistingSchedule(
     record = store.get(options.userId, scheduleId, "en");
   } catch {
     throw new Error(
-      `scheduled task '${scheduleId}' does not exist. Call list_schedules first to verify active IDs.`,
+      `task '${scheduleId}' does not exist. Call list_tasks first to verify active IDs.`,
     );
   }
   if (!matchesConversationScope(record, options.conversationScope)) {
@@ -522,16 +762,11 @@ export function buildProposedSchedule(
   params: Record<string, unknown>,
 ): ProposeScheduleResult {
   try {
-    const scheduleId =
-      typeof params.schedule_id === "string"
-        ? params.schedule_id.trim()
-        : typeof params.scheduleId === "string"
-          ? params.scheduleId.trim()
-          : "";
+    const scheduleId = resolveTaskIdParam(params);
     const action = resolveAction(params, scheduleId);
 
     if ((action === "update" || action === "delete") && !scheduleId) {
-      throw new Error(`schedule_id is required when action is '${action}'`);
+      throw new Error(`task_id (or schedule_id) is required when action is '${action}'`);
     }
 
     const existing =
@@ -566,8 +801,8 @@ export function buildProposedSchedule(
         files: [],
       };
       const lines = [
-        `Scheduled task delete proposal prepared (${proposal.id}) [schedule_id=${scheduleId}]: ${proposal.title}`,
-        `trigger: ${proposal.trigger.kind} ${proposal.trigger.expr} (${proposal.trigger.timezone})`,
+        `Task delete proposal prepared (${proposal.id}) [task_id=${scheduleId}]: ${proposal.title}`,
+        `trigger: ${formatTriggerBrief(proposal.trigger)}`,
         "A confirmation card has been displayed in chat. The task will be deleted once the user clicks confirm.",
       ];
       return { ok: true, proposal, text: lines.join("\n") };
@@ -612,27 +847,35 @@ export function buildProposedSchedule(
       if (prompt.length > 20_000) throw new Error("prompt cannot exceed 20000 characters");
     }
 
-    const hasExplicitTrigger =
-      params.preset !== undefined ||
-      params.frequency !== undefined ||
-      params.trigger !== undefined ||
-      params.time !== undefined ||
-      params.weekday !== undefined ||
-      params.interval_value !== undefined ||
-      params.interval_unit !== undefined;
+    const hasExplicitTrigger = hasExplicitTriggerParams(params);
 
-    let trigger: ScheduleTrigger;
+    let triggers: ScheduleTrigger[];
     if (action === "update" && existing && !hasExplicitTrigger) {
-      trigger =
-        typeof params.timezone === "string" && params.timezone.trim()
-          ? validateScheduleTrigger({
-              ...existing.trigger,
-              timezone: params.timezone.trim(),
-            })
-          : existing.trigger;
+      const existingTriggers =
+        Array.isArray(existing.triggers) && existing.triggers.length > 0
+          ? existing.triggers
+          : [existing.trigger];
+      if (
+        typeof params.timezone === "string" &&
+        params.timezone.trim()
+      ) {
+        const tz = params.timezone.trim();
+        triggers = existingTriggers.map((item) =>
+          isTimeTrigger(item)
+            ? validateScheduleTrigger({ ...item, timezone: tz })
+            : validateScheduleTrigger(item),
+        );
+      } else {
+        triggers = existingTriggers.map((item) => validateScheduleTrigger(item));
+      }
     } else {
-      trigger = triggerFromProposalParams(params, existing?.trigger.timezone);
+      const fallbackTz =
+        existing?.trigger && isTimeTrigger(existing.trigger)
+          ? existing.trigger.timezone
+          : undefined;
+      triggers = triggersFromProposalParams(params, fallbackTz);
     }
+    const trigger = triggers[0]!;
 
     const executorRaw =
       typeof params.executor_agent_id === "string"
@@ -673,6 +916,7 @@ export function buildProposedSchedule(
         : {}),
       prompt,
       trigger,
+      ...(triggers.length > 1 ? { triggers } : {}),
       ...(enabled !== undefined ? { enabled } : {}),
       ...(executorRaw ? { executorAgentId: executorRaw } : {}),
       files,
@@ -681,12 +925,14 @@ export function buildProposedSchedule(
 
     const header =
       action === "update"
-        ? `Scheduled task update proposal prepared (${proposal.id}) [schedule_id=${scheduleId}]: ${proposal.title}`
-        : `Scheduled task proposal prepared (${proposal.id}): ${proposal.title}`;
+        ? `Task update proposal prepared (${proposal.id}) [task_id=${scheduleId}]: ${proposal.title}`
+        : `Task proposal prepared (${proposal.id}): ${proposal.title}`;
     const lines = [
       header,
       `mode: ${executionMode}`,
-      `trigger: ${proposal.trigger.kind} ${proposal.trigger.expr} (${proposal.trigger.timezone})`,
+      triggers.length > 1
+        ? `triggers (${triggers.length}, OR): ${triggers.map((item) => formatTriggerBrief(item)).join(" | ")}`
+        : `trigger: ${formatTriggerBrief(proposal.trigger)}`,
     ];
     if (executionMode === "script" && command) {
       lines.push(`command: ${command}`);
@@ -755,12 +1001,17 @@ export function parseScheduleProposalEntryData(
     }
     if ((action === "update" || action === "delete") && !scheduleId) continue;
 
-    let trigger: ScheduleTrigger;
+    let triggers: ScheduleTrigger[];
     try {
-      trigger = triggerFromProposalParams({ trigger: rec.trigger });
+      if (Array.isArray(rec.triggers) && rec.triggers.length > 0) {
+        triggers = triggersFromProposalParams({ triggers: rec.triggers });
+      } else {
+        triggers = [triggerFromProposalParams({ trigger: rec.trigger })];
+      }
     } catch {
       continue;
     }
+    const trigger = triggers[0]!;
     const files: ProposedScheduleFile[] = [];
     if (Array.isArray(rec.files)) {
       for (const f of rec.files) {
@@ -790,6 +1041,7 @@ export function parseScheduleProposalEntryData(
       ...(command ? { command } : {}),
       prompt,
       trigger,
+      ...(triggers.length > 1 ? { triggers } : {}),
       ...(typeof rec.enabled === "boolean" ? { enabled: rec.enabled } : {}),
       ...(executorAgentId ? { executorAgentId } : {}),
       files,
@@ -800,6 +1052,20 @@ export function parseScheduleProposalEntryData(
 }
 
 function parseTriggerLineFromOutput(outText: string): ScheduleTrigger | null {
+  const conditionMatch = outText.match(
+    /^trigger:\s*condition\s+"(.+?)"\s+every\s+(\S+)\s*$/m,
+  );
+  if (conditionMatch) {
+    try {
+      return validateScheduleTrigger({
+        kind: "condition",
+        command: conditionMatch[1]!.trim(),
+        interval: conditionMatch[2]!.trim(),
+      });
+    } catch {
+      return null;
+    }
+  }
   const match = outText.match(/^trigger:\s*(cron|interval)\s+(.+?)\s+\(([^)]+)\)$/m);
   if (!match) return null;
   try {
@@ -830,7 +1096,13 @@ export function scheduleProposalsFromParts(
       state?: unknown;
     };
     if (!isProposeScheduleToolName(record.toolName)) continue;
-    if (record.type !== "dynamic-tool" && record.type !== "tool-propose_schedule") continue;
+    if (
+      record.type !== "dynamic-tool" &&
+      record.type !== "tool-propose_schedule" &&
+      record.type !== "tool-propose_task"
+    ) {
+      continue;
+    }
     const outText =
       typeof record.output === "string"
         ? record.output
@@ -844,14 +1116,11 @@ export function scheduleProposalsFromParts(
         : null;
     if (!input) continue;
 
+    // 兼容新旧头：Task / Scheduled task；task_id / schedule_id
     const headerMatch = outText.match(
-      /^Scheduled task(?: (update|delete))? proposal prepared \(([^)]+)\)(?: \[schedule_id=([^\]]+)\])?:\s*(.+)$/m,
+      /^(?:Task|Scheduled task)(?: (update|delete))? proposal prepared \(([^)]+)\)(?: \[(?:task_id|schedule_id)=([^\]]+)\])?:\s*(.+)$/m,
     );
-    const scheduleId =
-      (typeof input.schedule_id === "string" && input.schedule_id.trim()) ||
-      (typeof input.scheduleId === "string" && input.scheduleId.trim()) ||
-      headerMatch?.[3]?.trim() ||
-      "";
+    const scheduleId = resolveTaskIdParam(input) || headerMatch?.[3]?.trim() || "";
     const action = resolveAction(
       {
         ...input,
@@ -945,8 +1214,8 @@ export function scheduleProposalsFromParts(
 }
 
 /**
- * 在父会话（单聊 / 群执掌）注册 `list_schedules` 与 `propose_schedule` 工具：
- * 支持查询本会话已创建的定时任务，并在对话流渲染新建 / 编辑 / 启停 / 删除确认卡片。
+ * 在父会话（单聊 / 群执掌）注册任务工具：
+ * 权威 `list_tasks` / `propose_task`，一期 alias `list_schedules` / `propose_schedule`。
  */
 export function createProposeScheduleExtension(
   options: ProposeScheduleBuildOptions,
@@ -955,60 +1224,93 @@ export function createProposeScheduleExtension(
     let started = false;
     const proposed = new Map<string, ProposedSchedule>();
 
+    const listDesc =
+      "List tasks already created in the current conversation (single-chat agent or group room), including their `task_id`, frequency, enabled status, bundled `ATTACHMENTS/` files, and prompt.";
+    const proposeDesc =
+      "Prepare a task confirmation card in chat to create a new recurring task (`action='create'`), update/pause/resume an existing task (`action='update'` + `task_id`), or delete an existing task (`action='delete'` + `task_id`).";
+    const proposeGuidelines = [
+      "When the user wants to create a recurring task, call `propose_task` with `action='create'`, `preset`, and optional workspace `files` (alias: `propose_schedule`).",
+      "Choose `execution_mode='script'` + `command` (e.g. `python3 ATTACHMENTS/job.py`, zero LLM cost per run) when running a deterministic script and displaying its clean stdout / `ARTIFACT/` output already satisfies the goal; choose `execution_mode='agent'` + `prompt` when each run needs LLM reasoning, summarization, web search, or MCP tools.",
+      "When the user wants to edit, reschedule, update scripts for, pause/resume, or delete an existing task, call `list_tasks` first to find its `task_id`, then call `propose_task` with `action='update'` (or `action='delete'`) and `task_id` (aliases: `list_schedules` / `propose_schedule` / `schedule_id`).",
+      "Never claim a task change is already live before the user clicks confirm on the card.",
+    ];
+
+    async function executeList() {
+      const res = listScopedSchedules(options);
+      return {
+        content: [{ type: "text" as const, text: res.text }],
+        details: { count: res.items.length },
+      };
+    }
+
+    async function executePropose(_toolCallId: string, params: unknown) {
+      const result = buildProposedSchedule(
+        {
+          ...options,
+          allowedRoots: options.getAllowedRoots?.() ?? [],
+        } as ProposeScheduleBuildOptions,
+        params as Record<string, unknown>,
+      );
+      if (result.ok) {
+        proposed.set(result.proposal.id, result.proposal);
+        return {
+          content: [{ type: "text" as const, text: result.text }],
+          details: { proposal: result.proposal },
+        };
+      }
+      return {
+        content: [{ type: "text" as const, text: result.text }],
+        details: { error: result.error },
+      };
+    }
+
+    // 权威名
+    pi.registerTool(
+      defineTool<typeof ListSchedulesParams, { count: number }>({
+        name: LIST_TASKS_TOOL,
+        label: "List tasks",
+        description: listDesc,
+        promptSnippet: "List existing tasks in this conversation before updating or deleting them",
+        parameters: ListSchedulesParams,
+        executionMode: "sequential",
+        execute: executeList,
+      }),
+    );
+    pi.registerTool(
+      defineTool<typeof ProposeScheduleParams, ProposeScheduleDetails>({
+        name: PROPOSE_TASK_TOOL,
+        label: "Propose task",
+        description: proposeDesc,
+        promptSnippet: "Create, update, pause/resume, or delete a task via a user confirmation card",
+        promptGuidelines: proposeGuidelines,
+        parameters: ProposeScheduleParams,
+        executionMode: "sequential",
+        execute: executePropose,
+      }),
+    );
+
+    // 一期 alias（旧名）
     pi.registerTool(
       defineTool<typeof ListSchedulesParams, { count: number }>({
         name: LIST_SCHEDULES_TOOL,
         label: "List schedules",
-        description:
-          "List scheduled tasks already created in the current conversation (single-chat agent or group room), including their `schedule_id`, frequency, enabled status, bundled `ATTACHMENTS/` files, and prompt.",
-        promptSnippet: "List existing scheduled tasks in this conversation before updating or deleting them",
+        description: `${listDesc} Alias of \`list_tasks\`.`,
+        promptSnippet: "Alias of list_tasks",
         parameters: ListSchedulesParams,
         executionMode: "sequential",
-        async execute() {
-          const res = listScopedSchedules(options);
-          return {
-            content: [{ type: "text" as const, text: res.text }],
-            details: { count: res.items.length },
-          };
-        },
+        execute: executeList,
       }),
     );
-
     pi.registerTool(
       defineTool<typeof ProposeScheduleParams, ProposeScheduleDetails>({
         name: PROPOSE_SCHEDULE_TOOL,
         label: "Propose schedule",
-        description:
-          "Prepare a scheduled task confirmation card in chat to create a new recurring task (`action='create'`), update/pause/resume an existing task (`action='update'` + `schedule_id`), or delete an existing task (`action='delete'` + `schedule_id`).",
-        promptSnippet: "Create, update, pause/resume, or delete a scheduled task via a user confirmation card",
-        promptGuidelines: [
-          "When the user wants to create a recurring task, call `propose_schedule` with `action='create'`, `preset`, and optional workspace `files`.",
-          "Choose `execution_mode='script'` + `command` (e.g. `python3 ATTACHMENTS/job.py`, zero LLM cost per run) when running a deterministic script and displaying its clean stdout / `ARTIFACT/` output already satisfies the goal; choose `execution_mode='agent'` + `prompt` when each run needs LLM reasoning, summarization, web search, or MCP tools.",
-          "When the user wants to edit, reschedule, update scripts for, pause/resume, or delete an existing scheduled task, call `list_schedules` first to find its `schedule_id`, then call `propose_schedule` with `action='update'` (or `action='delete'`) and `schedule_id`.",
-          "Never claim a schedule change is already live before the user clicks confirm on the card.",
-        ],
+        description: `${proposeDesc} Alias of \`propose_task\`.`,
+        promptSnippet: "Alias of propose_task",
+        promptGuidelines: proposeGuidelines,
         parameters: ProposeScheduleParams,
         executionMode: "sequential",
-        async execute(_toolCallId, params) {
-          const result = buildProposedSchedule(
-            {
-              ...options,
-              allowedRoots: options.getAllowedRoots?.() ?? [],
-            } as ProposeScheduleBuildOptions,
-            params as Record<string, unknown>,
-          );
-          if (result.ok) {
-            proposed.set(result.proposal.id, result.proposal);
-            return {
-              content: [{ type: "text" as const, text: result.text }],
-              details: { proposal: result.proposal },
-            };
-          }
-          return {
-            content: [{ type: "text" as const, text: result.text }],
-            details: { error: result.error },
-          };
-        },
+        execute: executePropose,
       }),
     );
 

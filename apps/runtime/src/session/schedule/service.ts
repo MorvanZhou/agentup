@@ -6,7 +6,12 @@ import { PERSONAL_ASSISTANT_ID } from "../../local/assistant/personal-assistant.
 import { GroupStore } from "../group/store.js";
 import { groupDirPath, groupWorkspaceRoot } from "../group/workspace.js";
 import { isInside, readProjectRoots } from "../workspace/project-roots.js";
-import { computeNextRunAt } from "./cron.js";
+import { runConditionProbe } from "./condition-probe.js";
+import {
+  computeEarliestConditionNextAt,
+  computeEarliestNextRunAt,
+  conditionTriggersOf,
+} from "./cron.js";
 import {
   executeScheduledRun,
   executeScheduledScriptRun,
@@ -19,8 +24,15 @@ import {
 } from "./runner.js";
 import { ScheduleStore, type CreateScheduleInput, type UpdateScheduleInput } from "./store.js";
 import {
+  executeScheduledThreadRun,
+  type ScheduleThreadExecutionInput,
+  type ScheduleThreadRunDeps,
+} from "./thread-run.js";
+import {
   ScheduleError,
   type ScheduleFileEntry,
+  type ScheduleLaunchTarget,
+  type ScheduleProbeLog,
   type ScheduleRecord,
   type ScheduleRunMeta,
   type ScheduleScope,
@@ -41,6 +53,13 @@ export type ScheduleServiceOptions = {
   executeRun?: (input: ScheduleRunExecutionInput) => Promise<ScheduleRunExecutionResult>;
   /** 可选注入自定义纯脚本执行器（用于单元测试或替身）。 */
   executeScriptRun?: (input: ScheduleScriptExecutionInput) => Promise<ScheduleRunExecutionResult>;
+  /**
+   * 手动 launch_target=thread 的投递实现。
+   * 生产由 LocalServer 注入 VisitChats/GroupTurns；单测可替身。
+   */
+  executeThreadRun?: (input: ScheduleThreadExecutionInput) => Promise<ScheduleRunExecutionResult>;
+  /** 未注入 executeThreadRun 时，用 chats/groupTurns 装配默认 thread 执行器。 */
+  threadRunDeps?: ScheduleThreadRunDeps;
 };
 
 type ActiveRunSlot = {
@@ -61,6 +80,11 @@ export class ScheduleService {
   private readonly executeScriptFn: (
     input: ScheduleScriptExecutionInput,
   ) => Promise<ScheduleRunExecutionResult>;
+  private readonly executeThreadFn: (
+    input: ScheduleThreadExecutionInput,
+  ) => Promise<ScheduleRunExecutionResult>;
+  /** 进行中的条件探针（与 activeRuns 分开，避免和 executor 日志混在一起）。 */
+  private readonly activeProbes = new Map<string, Promise<void>>();
 
   constructor(options: ScheduleServiceOptions) {
     this.store = options.store ?? new ScheduleStore(options.userDataRoot);
@@ -78,6 +102,23 @@ export class ScheduleService {
       ((input) => executeScheduledRun({ userDataRoot: options.userDataRoot }, input));
     this.executeScriptFn =
       options.executeScriptRun ?? ((input) => executeScheduledScriptRun(input));
+    if (options.executeThreadRun) {
+      this.executeThreadFn = options.executeThreadRun;
+    } else if (options.threadRunDeps) {
+      const deps = options.threadRunDeps;
+      this.executeThreadFn = (input) => executeScheduledThreadRun(deps, input);
+    } else {
+      this.executeThreadFn = async () => {
+        throw new ScheduleError("thread launch is not configured", 500);
+      };
+    }
+  }
+
+  /** 解析/校验 launch_target；非法值抛 400。 */
+  static parseLaunchTarget(raw: unknown, locale: UiLocale = "zh"): ScheduleLaunchTarget | undefined {
+    if (raw === undefined || raw === null || raw === "") return undefined;
+    if (raw === "isolated" || raw === "thread") return raw;
+    throw new ScheduleError(t("schedule.invalidLaunchTarget", locale), 400);
   }
 
   bindAuth(userId: string, token: string): void {
@@ -96,7 +137,7 @@ export class ScheduleService {
     this.timer.unref?.();
   }
 
-  /** 停止后台轮询并中断仍在运行的定时任务。 */
+  /** 停止后台轮询并中断仍在运行的定时任务（探针会自然收尾）。 */
   async stop(): Promise<void> {
     if (this.timer) {
       clearInterval(this.timer);
@@ -109,10 +150,21 @@ export class ScheduleService {
   }
 
   async waitForIdle(): Promise<void> {
-    while (this.activeRuns.size > 0) {
-      const promises = [...this.activeRuns.values()].map((s) => s.promise);
-      await Promise.allSettled(promises);
+    while (this.activeRuns.size > 0 || this.activeProbes.size > 0) {
+      const runPromises = [...this.activeRuns.values()].map((s) => s.promise);
+      const probePromises = [...this.activeProbes.values()];
+      await Promise.allSettled([...runPromises, ...probePromises]);
     }
+  }
+
+  listProbes(
+    userId: string,
+    scheduleId: string,
+    limit = 50,
+    locale: UiLocale = "zh",
+  ): ScheduleProbeLog[] {
+    this.store.get(userId, scheduleId, locale);
+    return this.store.listProbes(userId, scheduleId, limit);
   }
 
   create(
@@ -330,11 +382,11 @@ export class ScheduleService {
     };
   }
 
-  /** 手动立即执行一次独立 run（不影响已有 cron 周期，除非原本过期）。 */
+  /** 手动立即执行一次（默认独立 workspace；可选 thread 投递所属会话）。 */
   runNow(
     userId: string,
     scheduleId: string,
-    options?: { now?: Date; locale?: UiLocale },
+    options?: { now?: Date; locale?: UiLocale; launchTarget?: ScheduleLaunchTarget },
   ): ScheduleRunMeta {
     const locale = options?.locale ?? "zh";
     const now = options?.now ?? new Date();
@@ -345,65 +397,172 @@ export class ScheduleService {
     if (this.isRunning(userId, scheduleId)) {
       throw new ScheduleError(t("schedule.alreadyRunning", locale), 409);
     }
-    return this.launchRun(schedule, "manual", now, locale);
+    const launchTarget = options?.launchTarget ?? "isolated";
+    // 代码型禁止进会话线程
+    if (launchTarget === "thread" && (schedule.executionMode ?? "agent") === "script") {
+      throw new ScheduleError(t("schedule.threadNotForScript", locale), 400);
+    }
+    return this.launchRun(schedule, "manual", now, locale, launchTarget);
   }
 
   /**
-   * 扫描所有已启用且到达 `nextRunAt` 的任务：
-   * - 若该任务上一轮仍在执行中，记录一条 `skipped_busy` 并推进 `nextRunAt`
-   * - 否则推进 `nextRunAt` 并异步拉起新 run
+   * 扫描已启用任务：
+   * - 定时到点 → 拉起 isolated executor（忙则 skipped_busy）
+   * - 条件探针到点 → 跑廉价探针；fire 才拉起 executor；日志进 probes/
    */
   async tick(now: Date = new Date()): Promise<void> {
     const nowMs = now.getTime();
     const nowIso = now.toISOString();
     for (const userId of this.store.listUserIds()) {
       for (const schedule of this.store.list(userId)) {
-        if (!schedule.enabled || !schedule.nextRunAt) continue;
-        if (!schedule.unattendedAckAt) continue;
-        const dueMs = Date.parse(schedule.nextRunAt);
-        if (!Number.isFinite(dueMs) || dueMs > nowMs) continue;
+        if (!schedule.enabled || !schedule.unattendedAckAt) continue;
+        const list =
+          Array.isArray(schedule.triggers) && schedule.triggers.length > 0
+            ? schedule.triggers
+            : [schedule.trigger];
 
-        let nextRunAt: string | null = null;
-        try {
-          nextRunAt = computeNextRunAt(schedule.trigger, now);
-        } catch {
-          nextRunAt = null;
+        let working = schedule;
+
+        // —— 定时触发 ——
+        if (working.nextRunAt) {
+          const dueMs = Date.parse(working.nextRunAt);
+          if (Number.isFinite(dueMs) && dueMs <= nowMs) {
+            let nextRunAt: string | null = null;
+            try {
+              nextRunAt = computeEarliestNextRunAt(list, now);
+            } catch {
+              nextRunAt = null;
+            }
+
+            if (this.isRunning(userId, working.id)) {
+              const runId = this.store.allocateRunId(userId, working.id);
+              const skipped: ScheduleRunMeta = {
+                id: runId,
+                scheduleId: working.id,
+                userId,
+                status: "skipped_busy",
+                triggerSource: "timer",
+                summary: null,
+                error: t("schedule.skippedBusy", "zh"),
+                modelRef: null,
+                artifacts: [],
+                notified: true,
+                startedAt: nowIso,
+                finishedAt: nowIso,
+              };
+              this.store.saveRun(skipped);
+              working = {
+                ...working,
+                nextRunAt,
+                updatedAt: nowIso,
+              };
+              this.store.save(working);
+            } else {
+              working = {
+                ...working,
+                nextRunAt,
+                lastRunAt: nowIso,
+                lastRunStatus: "running",
+                updatedAt: nowIso,
+              };
+              this.store.save(working);
+              // 自动触发固定独立 workspace
+              this.launchRun(working, "timer", now, "zh", "isolated");
+            }
+          }
         }
 
-        if (this.isRunning(userId, schedule.id)) {
-          const runId = this.store.allocateRunId(userId, schedule.id);
-          const skipped: ScheduleRunMeta = {
-            id: runId,
-            scheduleId: schedule.id,
-            userId,
-            status: "skipped_busy",
-            triggerSource: "timer",
-            summary: null,
-            error: t("schedule.skippedBusy", "zh"),
-            modelRef: null,
-            artifacts: [],
-            notified: true,
-            startedAt: nowIso,
-            finishedAt: nowIso,
-          };
-          this.store.saveRun(skipped);
-          this.store.save({
-            ...schedule,
-            nextRunAt,
+        // —— 条件探针 ——
+        const conditionNextAt = working.conditionNextAt ?? null;
+        if (!conditionNextAt) continue;
+        const probeDueMs = Date.parse(conditionNextAt);
+        if (!Number.isFinite(probeDueMs) || probeDueMs > nowMs) continue;
+
+        const conditions = conditionTriggersOf(list);
+        if (conditions.length === 0) continue;
+
+        // executor 运行中或探针已在飞：只推进下次探针，不叠跑
+        let nextConditionAt: string | null = null;
+        try {
+          nextConditionAt = computeEarliestConditionNextAt(list, now);
+        } catch {
+          nextConditionAt = null;
+        }
+
+        if (this.isRunning(userId, working.id) || this.activeProbes.has(this.slotKey(userId, working.id))) {
+          working = {
+            ...working,
+            conditionNextAt: nextConditionAt,
             updatedAt: nowIso,
-          });
+          };
+          this.store.save(working);
           continue;
         }
 
-        const advanced: ScheduleRecord = {
-          ...schedule,
-          nextRunAt,
-          lastRunAt: nowIso,
-          lastRunStatus: "running",
+        working = {
+          ...working,
+          conditionNextAt: nextConditionAt,
           updatedAt: nowIso,
         };
-        this.store.save(advanced);
-        this.launchRun(advanced, "timer", now, "zh");
+        this.store.save(working);
+
+        // OR：任一条件探针 fire 即跑；本轮顺序跑完所有到期条件（通常一个）
+        const key = this.slotKey(userId, working.id);
+        const probePromise = (async () => {
+          let fired = false;
+          for (const trigger of conditions) {
+            const probeId = this.store.allocateProbeId(userId, working.id);
+            try {
+              const result = await runConditionProbe(trigger);
+              const log: ScheduleProbeLog = {
+                id: probeId,
+                scheduleId: working.id,
+                userId,
+                command: trigger.command,
+                interval: trigger.interval,
+                fired: result.fired,
+                exitCode: result.exitCode,
+                stdout: result.stdout,
+                stderr: result.stderr,
+                error: result.error,
+                startedAt: result.startedAt,
+                finishedAt: result.finishedAt,
+              };
+              this.store.saveProbe(log);
+              if (result.fired) fired = true;
+            } catch (err) {
+              const finishedAt = new Date().toISOString();
+              this.store.saveProbe({
+                id: probeId,
+                scheduleId: working.id,
+                userId,
+                command: trigger.command,
+                interval: trigger.interval,
+                fired: false,
+                exitCode: null,
+                stdout: "",
+                stderr: "",
+                error: err instanceof Error ? err.message : "probe failed",
+                startedAt: nowIso,
+                finishedAt,
+              });
+            }
+          }
+          if (fired && !this.isRunning(userId, working.id)) {
+            const latest = this.store.get(userId, working.id, "zh");
+            const advanced: ScheduleRecord = {
+              ...latest,
+              lastRunAt: new Date().toISOString(),
+              lastRunStatus: "running",
+              updatedAt: new Date().toISOString(),
+            };
+            this.store.save(advanced);
+            this.launchRun(advanced, "timer", new Date(), "zh", "isolated");
+          }
+        })().finally(() => {
+          this.activeProbes.delete(key);
+        });
+        this.activeProbes.set(key, probePromise);
       }
     }
   }
@@ -413,12 +572,17 @@ export class ScheduleService {
     triggerSource: "timer" | "manual",
     now: Date,
     locale: UiLocale,
+    launchTarget: ScheduleLaunchTarget = "isolated",
   ): ScheduleRunMeta {
+    // 定时路径兜底：永不进 thread
+    const effectiveTarget: ScheduleLaunchTarget =
+      triggerSource === "timer" ? "isolated" : launchTarget;
     const meta = this.store.createRun({
       userId: schedule.userId,
       scheduleId: schedule.id,
       triggerSource,
       startedAt: now.toISOString(),
+      launchTarget: effectiveTarget,
     });
     const runId = meta.id;
 
@@ -441,7 +605,16 @@ export class ScheduleService {
       try {
         const isScript = (schedule.executionMode ?? "agent") === "script";
         let result: ScheduleRunExecutionResult;
-        if (isScript) {
+        if (effectiveTarget === "thread") {
+          // 会话投递：不建隔离 workspace；代码型已在 runNow 拦截
+          result = await this.executeThreadFn({
+            schedule,
+            runId,
+            signal: abortController.signal,
+            locale,
+          });
+          if (result.modelRef !== undefined) resolvedRef = result.modelRef;
+        } else if (isScript) {
           // 纯脚本直跑：仅校验归属群/Agent 合法性并准备隔离工作区，零模型解析、零 LLM 调用
           if (schedule.scope.type === "group") {
             this.assertGroupScopeValid(schedule.userId, schedule.scope, locale);

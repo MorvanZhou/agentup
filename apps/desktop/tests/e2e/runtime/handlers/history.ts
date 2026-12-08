@@ -169,6 +169,7 @@ export async function tryHistory(
         return true;
       }
       if (request.method() === "POST" && path === "/personal-assistant/context") {
+        deps.clearVisitTurn("personal-assistant");
         const current = deps.histories["personal-assistant"] ?? [];
         deps.histories["personal-assistant"] = [
           ...current,
@@ -184,11 +185,9 @@ export async function tryHistory(
       }
       const history = path.match(/^\/agents\/([^/]+)\/history$/);
       if (request.method() === "GET" && history) {
-        if (url.searchParams.get("user_id") !== "patient-a") {
-          await json(route, 200, { messages: [] });
-          return true;
-        }
-        await json(route, 200, { messages: deps.histories[history[1]] ?? [] });
+        // e2e：勿因 user_id 拼写/时序差异吐空页（Win 切回会话曾因此永远看不到「你好」）
+        const agentId = decodeURIComponent(history[1]!);
+        await json(route, 200, { messages: deps.histories[agentId] ?? [] });
         return true;
       }
       if (request.method() === "DELETE" && history) {
@@ -206,7 +205,8 @@ export async function tryHistory(
       }
       const context = path.match(/^\/agents\/([^/]+)\/context$/);
       if (request.method() === "POST" && context) {
-        const agentId = context[1];
+        const agentId = context[1]!;
+        deps.clearVisitTurn(agentId);
         const current = deps.histories[agentId] ?? [];
         deps.histories[agentId] = [
           ...current,

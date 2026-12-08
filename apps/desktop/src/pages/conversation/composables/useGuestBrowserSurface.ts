@@ -1,4 +1,6 @@
-import { onBeforeUnmount, onMounted, ref, watch, type Ref } from "vue";
+import { onBeforeUnmount, onMounted, ref, unref, watch, type MaybeRef, type Ref } from "vue";
+
+import { guestBrowserCreateInput } from "../model/guest-browser-create";
 
 export type GuestBrowserBounds = {
   x: number;
@@ -26,7 +28,10 @@ export function useGuestBrowserSurface(options: {
   guestId: Ref<string | null>;
   active: Ref<boolean>;
   initialUrl?: Ref<string | undefined>;
-  role?: string;
+  /** 单聊 agentId；群人工 Tab 用 groupId，便于 Agent list 看见 */
+  scope?: Ref<string | undefined>;
+  /** agent | human | preview；按 guestId 分辨，勿一律 human */
+  role?: MaybeRef<string | undefined>;
 }) {
   const surfaceEl = ref<HTMLElement | null>(null);
   const state = ref<GuestBrowserState | null>(null);
@@ -63,12 +68,15 @@ export function useGuestBrowserSurface(options: {
         return;
       }
       if (ensuredId !== id) {
-        // 首次（或换 id）：create；已存在时主进程 onlyIfChanged，不会反复 abort
-        await api.guestBrowserCreate({
-          id,
-          url: options.initialUrl?.value || "about:blank",
-          role: options.role || "human",
-        });
+        // ensure：有 seed 才带 url；切回已有 Tab 省略 url，避免占位 blank 冲真页
+        await api.guestBrowserCreate(
+          guestBrowserCreateInput({
+            id,
+            role: unref(options.role) || "human",
+            seedUrl: options.initialUrl?.value,
+            scope: options.scope?.value,
+          }),
+        );
         if (seq !== syncSeq) return;
         ensuredId = id;
       }
@@ -85,11 +93,15 @@ export function useGuestBrowserSurface(options: {
     if (!api?.guestBrowserNavigate || !id) return;
     try {
       if (ensuredId !== id) {
-        await api.guestBrowserCreate?.({
-          id,
-          url,
-          role: options.role || "human",
-        });
+        // 有意导航：带真实 url 作种子（或已有 View 时导航到该 url）
+        await api.guestBrowserCreate?.(
+          guestBrowserCreateInput({
+            id,
+            role: unref(options.role) || "human",
+            seedUrl: url,
+            scope: options.scope?.value,
+          }),
+        );
         ensuredId = id;
       } else {
         state.value = (await api.guestBrowserNavigate(id, url)) ?? null;

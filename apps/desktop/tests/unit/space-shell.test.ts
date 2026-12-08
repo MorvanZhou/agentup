@@ -19,4 +19,6 @@ it("full-view shell spans the conversation row without a fixed side width", () =
   expect(SPACE_SHELL_FULL_CLASS).toContain("inset-x-0");
   expect(SPACE_SHELL_FULL_CLASS).toContain("w-full");
   expect(SPACE_SHELL_FULL_CLASS).toContain("min-[730px]:flex-1");
+  // 窄窗叠层与 fullView 共用拉满类，断点与 SPACE_SPLIT_MIN_VIEWPORT 一致
+  expect(SPACE_SHELL_CLASS).toContain("min-[730px]:relative");
 });

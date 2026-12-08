@@ -1,10 +1,15 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 
 import { useInteractionSpaces } from "../../src/pages/conversation/composables/useInteractionSpaces";
+import { resetInteractionSpacesStore } from "../../src/pages/conversation/model/space/interaction-spaces-store";
 import {
   AGENT_GUEST_BROWSER_ID,
   humanBrowserGuestId,
 } from "../../src/pages/conversation/model/space/space-kinds";
+
+afterEach(() => {
+  resetInteractionSpacesStore();
+});
 
 describe("useInteractionSpaces", () => {
   it("opens workspace as a singleton and focuses existing tab", () => {
@@ -27,7 +32,16 @@ describe("useInteractionSpaces", () => {
     expect(first.guestId).toBe(AGENT_GUEST_BROWSER_ID);
   });
 
-  it("选择器新建 browser 是独立空页 guest，不抢 Agent 活动页", () => {
+  it("applyGuestPageTitle 写入 browser Tab 的页面名", () => {
+    const spaces = useInteractionSpaces();
+    spaces.openOrFocus("browser");
+    spaces.applyGuestPageTitle(AGENT_GUEST_BROWSER_ID, "小红书 - 你的生活兴趣社区");
+    expect(spaces.tabs.value[0]?.title).toBe("小红书 - 你的生活兴趣社区");
+    spaces.applyGuestPageTitle(AGENT_GUEST_BROWSER_ID, "about:blank");
+    expect(spaces.tabs.value[0]?.title).toBeUndefined();
+  });
+
+  it("选择器新建 browser 是独立 guest，不抢 Agent 活动页", () => {
     const spaces = useInteractionSpaces();
     const agentTab = spaces.openOrFocus("browser");
     const humanTab = spaces.addTab("browser", { forceNew: true });
@@ -35,10 +49,20 @@ describe("useInteractionSpaces", () => {
     expect(agentTab.guestId).toBe(AGENT_GUEST_BROWSER_ID);
     expect(humanTab.guestId).toBe(humanBrowserGuestId(humanTab.id));
     expect(humanTab.guestId).not.toBe(AGENT_GUEST_BROWSER_ID);
-    // Agent 再 focus 仍落回 agent-active，不聚焦人工空页
+    // Agent 再 focus 仍落回 agent-active，不聚焦人工页
     const again = spaces.openOrFocus("browser");
     expect(again.id).toBe(agentTab.id);
     expect(spaces.activeTabId.value).toBe(agentTab.id);
+  });
+
+  it("选择器 omnibox 开 browser 时写入 initialUrl 种子", () => {
+    const spaces = useInteractionSpaces();
+    const tab = spaces.addTab("browser", {
+      forceNew: true,
+      initialUrl: "https://www.bing.com/search?q=agentup",
+    });
+    expect(tab.initialUrl).toBe("https://www.bing.com/search?q=agentup");
+    expect(tab.guestId).toBe(humanBrowserGuestId(tab.id));
   });
 
   it("adds a forced-new tab from the type picker", () => {
@@ -109,5 +133,20 @@ describe("useInteractionSpaces", () => {
     expect(spaces.collapsed.value).toBe(false);
     expect(spaces.spaceOpen.value).toBe(true);
     expect(spaces.activeTabId.value).toBe(browser.id);
+  });
+
+  it("同 visitId 新实例还原 tabs（模拟线程卸载再挂）", () => {
+    const first = useInteractionSpaces("group-1");
+    first.openOrFocus("browser");
+    first.openOrFocusAgentGuest("agent-tab-keep");
+    expect(first.tabs.value).toHaveLength(2);
+
+    const second = useInteractionSpaces("group-1");
+    expect(second.tabs.value).toHaveLength(2);
+    expect(second.tabs.value.map((t) => t.guestId)).toEqual([
+      AGENT_GUEST_BROWSER_ID,
+      "agent-tab-keep",
+    ]);
+    expect(second.spaceOpen.value).toBe(true);
   });
 });

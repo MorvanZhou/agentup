@@ -1,10 +1,10 @@
 import type { Request, Route } from "@playwright/test";
 
-import { askUserChunks, makeFollowUp, sdkProcessChunks } from "../chunks";
+import { askUserChunks, askUserQuestions, makeFollowUp, sdkProcessChunks } from "../chunks";
 import { json, sse } from "../http";
 import type { RuntimeDeps } from "../deps";
 
-/** e2e runtime mock：follow-up / prompt / 审批 */
+/** e2e runtime mock：follow-up / prompt / 审批 / 旁路 turn-stream */
 export async function tryChat(
   deps: RuntimeDeps,
   route: Route,
@@ -60,12 +60,58 @@ export async function tryChat(
 
       // 队列被消费的那一轮：桌面连 /turn-stream 看直播（.cursor/skills/agentup-sdk-adapter/references/follow-up.md）。
       // runtime 的顺序是先 echo 拼好的用户那条，再出助手正文——错的那个版本反过来。
+      // slow-stream：切走再挂时旁路重放同一回合（close≠abort）。
       if (request.method() === "GET" && path === "/turn-stream") {
+        const turnAgentId = url.searchParams.get("agent_id") ?? "";
+        // HITL 等待：Hub 未闭合，旁路应挂住；404+onDone 会 reloadHistory 把停止/关闭按钮拆掉。
+        if (
+          turnAgentId &&
+          (deps.pendingApprovals.has(turnAgentId) || deps.pendingAskUsers.has(turnAgentId))
+        ) {
+          await deps.holdTurnStream(route);
+          return true;
+        }
+        if (deps.options?.prompt === "slow-stream" && turnAgentId) {
+          const hub = deps.turnHubs.get(turnAgentId);
+          if (!hub) {
+            await json(route, 404, { error: "本场景没有旁路流" });
+            return true;
+          }
+          const deadline = Date.now() + 5_000;
+          while (!hub.ready && Date.now() < deadline) {
+            await new Promise((resolve) => setTimeout(resolve, 40));
+          }
+          if (!hub.ready) {
+            await json(route, 404, { error: "旁路流尚未就绪" });
+            return true;
+          }
+          if (hub.replayCount >= 8) {
+            await deps.holdTurnStream(route);
+            return true;
+          }
+          hub.replayCount += 1;
+          try {
+            await route.fulfill({
+              status: 200,
+              headers: {
+                "content-type": "text/event-stream; charset=utf-8",
+                "x-vercel-ai-ui-message-stream": "v1",
+                "cache-control": "no-cache",
+              },
+              body: sse(hub.chunks),
+            });
+          } catch {
+            /* 页面关了 */
+          } finally {
+            // 旁路播完即闲：下一拍 pulse 不再 busy，历史可接棒。
+            deps.busyAgentIds.delete(turnAgentId);
+          }
+          return true;
+        }
         if (deps.options?.prompt !== "follow-up-drain") {
           await json(route, 404, { error: "本场景没有旁路流" });
           return true;
         }
-        const turnAgentId = url.searchParams.get("agent_id") ?? "";
         // 已播过：回放同一份（首轮常被 reload / wake 抖动掐断）。次数用尽再挂住。
         if (deps.drainedEcho !== null) {
           if (deps.drainReplayCount >= 8) {
@@ -119,6 +165,17 @@ export async function tryChat(
         return true;
       }
 
+      // 显式停止：解开 busy + 清 HITL（HTTP close 不会走到这里）。
+      const abortMatch =
+        path === "/personal-assistant/abort"
+          ? ["", "personal-assistant"]
+          : path.match(/^\/agents\/([^/]+)\/abort$/);
+      if (abortMatch && request.method() === "POST") {
+        deps.clearVisitTurn(decodeURIComponent(abortMatch[1]!));
+        await json(route, 200, { aborted: true });
+        return true;
+      }
+
       const promptMatch =
         path === "/personal-assistant/prompt"
           ? ["", "personal-assistant"]
@@ -133,9 +190,31 @@ export async function tryChat(
         if (deps.options?.prompt === "follow-up" || deps.options?.prompt === "follow-up-drain") {
           deps.followUpPrompts += 1;
           if (deps.followUpPrompts === 1) {
+            const agentId = decodeURIComponent(promptMatch[1]!);
+            const firstBody = request.postDataJSON() as { text?: string } | null;
+            const firstText =
+              typeof firstBody?.text === "string" && firstBody.text.trim()
+                ? firstBody.text.trim()
+                : "先查全国";
             await new Promise((resolve) =>
               setTimeout(resolve, deps.options?.prompt === "follow-up-drain" ? 2_500 : 20_000),
             );
+            // 先落盘再 fulfill：wake 旁路 onDone→reloadHistory 时不能把「旧回复」冲没。
+            const hist = deps.histories[agentId] ?? (deps.histories[agentId] = []);
+            hist.push(
+              {
+                id: "follow-up-old-user",
+                role: "user",
+                parts: [{ type: "text", text: firstText }],
+              },
+              {
+                id: "follow-up-old",
+                role: "assistant",
+                parts: [{ type: "text", text: "旧回复", state: "done" }],
+              },
+            );
+            deps.firstDrainTurnServed = true;
+            if (deps.options?.prompt === "follow-up-drain") deps.drainWake = true;
             try {
               await route.fulfill({
                 status: 200,
@@ -154,12 +233,10 @@ export async function tryChat(
                   { type: "finish" },
                 ]),
               });
-              return true;
             } catch {
-              return true;
-            } finally {
-              deps.firstDrainTurnServed = true;
+              /* 客户端已断 */
             }
+            return true;
           }
           const body = request.postDataJSON() as { text?: string } | null;
           const item = makeFollowUp(typeof body?.text === "string" ? body.text : "");
@@ -167,9 +244,52 @@ export async function tryChat(
           await json(route, 202, { queued: item, queue: deps.followUpQueue });
           return true;
         }
-        // 模拟长回复：先挂起再吐完整 SSE，便于测切走再接回。
+        // 模拟长回复：先挂起再吐完整 SSE；切走靠 hub + pulse busy 再挂旁路。
         if (deps.options?.prompt === "slow-stream") {
-          await new Promise((resolve) => setTimeout(resolve, 1500));
+          const agentId = decodeURIComponent(promptMatch[1]!);
+          const body = request.postDataJSON() as { text?: string; messages?: unknown } | null;
+          const userText =
+            typeof body?.text === "string" && body.text.trim()
+              ? body.text.trim()
+              : "咳嗽三天";
+          deps.busyAgentIds.add(agentId);
+          const turn = `live-${Date.now()}-${Math.random().toString(16).slice(2)}`;
+          const chunks = defaultReplyChunks(turn);
+          // 历史提前落盘：慢机切走再挂时 force load 不必等 1.5s / fulfill。
+          const list = deps.histories[agentId] ?? (deps.histories[agentId] = []);
+          // 历史只放 text：避免 dynamic-tool 解析差异导致整页 history 被丢弃。
+          list.push(
+            {
+              id: `${turn}-user`,
+              role: "user",
+              parts: [{ type: "text", text: userText }],
+            },
+            {
+              id: `${turn}-assistant`,
+              role: "assistant",
+              parts: [{ type: "text", text: "你好", state: "done" }],
+            },
+          );
+          const hub = { chunks, ready: false, replayCount: 0 };
+          deps.turnHubs.set(agentId, hub);
+          // Win 慢机：切走再挂常在 1.5s 内；过长延迟会让旁路 404，只剩空历史
+          await new Promise((resolve) => setTimeout(resolve, 400));
+          hub.ready = true;
+          try {
+            await route.fulfill({
+              status: 200,
+              headers: {
+                "content-type": "text/event-stream; charset=utf-8",
+                "x-vercel-ai-ui-message-stream": "v1",
+                "cache-control": "no-cache",
+              },
+              body: sse(chunks),
+            });
+          } catch {
+            /* 客户端已断 */
+          }
+          // 不论 fulfill 是否抛错都保留 busy+hub：旁路 /turn-stream 播完再清。
+          return true;
         }
         // 第一轮挂起，直到客户端中止或下一轮 prompt 到来；第二轮立刻返回新助手正文。
         // `interruptible-fallback` 同样挂起第一轮，只是 /steer 会回 false（见上）
@@ -223,10 +343,56 @@ export async function tryChat(
           });
           return true;
         }
-        const agentId = decodeURIComponent(promptMatch[1]);
+        const agentId = decodeURIComponent(promptMatch[1]!);
         const turn = `live-${Date.now()}-${Math.random().toString(16).slice(2)}`;
         const approvalId = `approval-${agentId}`;
         const askUserId = `ask-user-${agentId}`;
+        const toolCallId = `${turn}-call`;
+        const promptBody = request.postDataJSON() as { text?: string } | null;
+        const userText =
+          typeof promptBody?.text === "string" && promptBody.text.trim()
+            ? promptBody.text.trim()
+            : "你好";
+        // HITL：流可 finish，但 busy+pending 要留到显式决定/停止（防 idle 幽灵清理）。
+        // 同时写入 history：停止后 busy 消失会 force load，空历史会把现场消息刷没。
+        if (deps.options?.prompt === "approval") {
+          const args = { command: "node weather.mjs" };
+          deps.busyAgentIds.add(agentId);
+          deps.pendingApprovals.set(agentId, {
+            id: approvalId,
+            agent_id: agentId,
+            tool_call_id: toolCallId,
+            tool_name: "bash",
+            args,
+          });
+          seedHitlHistory(deps, agentId, turn, userText, {
+            type: "dynamic-tool",
+            toolCallId,
+            toolName: "bash",
+            state: "input-available",
+            input: args,
+          });
+        } else if (
+          deps.options?.prompt === "ask-user" ||
+          deps.options?.prompt === "ask-user-multi"
+        ) {
+          const multi = deps.options.prompt === "ask-user-multi";
+          const questions = askUserQuestions(multi);
+          deps.busyAgentIds.add(agentId);
+          deps.pendingAskUsers.set(agentId, {
+            id: askUserId,
+            agent_id: agentId,
+            tool_call_id: toolCallId,
+            questions,
+          });
+          seedHitlHistory(deps, agentId, turn, userText, {
+            type: "dynamic-tool",
+            toolCallId,
+            toolName: "ask_user",
+            state: "input-available",
+            input: { questions },
+          });
+        }
         const chunks =
           deps.options?.prompt === "approval"
             ? [
@@ -234,7 +400,7 @@ export async function tryChat(
                 { type: "start-step" },
                 {
                   type: "tool-input-available",
-                  toolCallId: `${turn}-call`,
+                  toolCallId,
                   toolName: "bash",
                   input: { command: "node weather.mjs" },
                   dynamic: true,
@@ -243,7 +409,7 @@ export async function tryChat(
                   type: "data-agentup-approval",
                   data: {
                     id: approvalId,
-                    toolCallId: `${turn}-call`,
+                    toolCallId,
                     toolName: "bash",
                     args: { command: "node weather.mjs" },
                   },
@@ -260,49 +426,7 @@ export async function tryChat(
                 ]
               : deps.options?.prompt === "sdk-process"
                 ? sdkProcessChunks(turn)
-                : [
-                    { type: "start", messageId: `${turn}-assistant` },
-                    { type: "start-step" },
-                    { type: "reasoning-start", id: `${turn}-reasoning` },
-                    { type: "reasoning-delta", id: `${turn}-reasoning`, delta: "先看" },
-                    { type: "reasoning-end", id: `${turn}-reasoning` },
-                    { type: "text-start", id: `${turn}-text` },
-                    { type: "text-delta", id: `${turn}-text`, delta: "你好" },
-                    { type: "text-end", id: `${turn}-text` },
-                    {
-                      type: "tool-input-start",
-                      toolCallId: `${turn}-call`,
-                      toolName: "read",
-                      dynamic: true,
-                    },
-                    {
-                      type: "tool-input-delta",
-                      toolCallId: `${turn}-call`,
-                      inputTextDelta: '{"path":"note"}',
-                    },
-                    {
-                      type: "tool-input-available",
-                      toolCallId: `${turn}-call`,
-                      toolName: "read",
-                      input: { path: "note" },
-                      dynamic: true,
-                    },
-                    {
-                      type: "tool-output-available",
-                      toolCallId: `${turn}-call`,
-                      output: "病历",
-                      dynamic: true,
-                      preliminary: true,
-                    },
-                    {
-                      type: "tool-output-available",
-                      toolCallId: `${turn}-call`,
-                      output: "病历",
-                      dynamic: true,
-                    },
-                    { type: "finish-step" },
-                    { type: "finish" },
-                  ];
+                : defaultReplyChunks(turn);
         await route.fulfill({
           status: 200,
           headers: {
@@ -315,12 +439,95 @@ export async function tryChat(
         return true;
       }
       if (request.method() === "POST" && /^\/approvals\/[^/]+$/.test(path)) {
+        const id = decodeURIComponent(path.slice("/approvals/".length));
+        for (const [agentId, row] of deps.pendingApprovals) {
+          if (row.id === id) {
+            deps.clearVisitTurn(agentId);
+            break;
+          }
+        }
         await json(route, 200, { decided: true });
         return true;
       }
       if (request.method() === "POST" && /^\/ask-user\/[^/]+$/.test(path)) {
+        const id = decodeURIComponent(path.slice("/ask-user/".length));
+        for (const [agentId, row] of deps.pendingAskUsers) {
+          if (row.id === id) {
+            deps.clearVisitTurn(agentId);
+            break;
+          }
+        }
         await json(route, 200, { answered: true });
         return true;
       }
   return false;
+}
+
+/** busy 解除后 ConversationPage 会 force load；HITL 现场必须已在 history。 */
+function seedHitlHistory(
+  deps: RuntimeDeps,
+  agentId: string,
+  turn: string,
+  userText: string,
+  toolPart: Record<string, unknown>,
+): void {
+  const list = deps.histories[agentId] ?? (deps.histories[agentId] = []);
+  list.push(
+    {
+      id: `${turn}-user`,
+      role: "user",
+      parts: [{ type: "text", text: userText }],
+    },
+    {
+      id: `${turn}-assistant`,
+      role: "assistant",
+      parts: [toolPart],
+    },
+  );
+}
+
+function defaultReplyChunks(turn: string): unknown[] {
+  return [
+    { type: "start", messageId: `${turn}-assistant` },
+    { type: "start-step" },
+    { type: "reasoning-start", id: `${turn}-reasoning` },
+    { type: "reasoning-delta", id: `${turn}-reasoning`, delta: "先看" },
+    { type: "reasoning-end", id: `${turn}-reasoning` },
+    { type: "text-start", id: `${turn}-text` },
+    { type: "text-delta", id: `${turn}-text`, delta: "你好" },
+    { type: "text-end", id: `${turn}-text` },
+    {
+      type: "tool-input-start",
+      toolCallId: `${turn}-call`,
+      toolName: "read",
+      dynamic: true,
+    },
+    {
+      type: "tool-input-delta",
+      toolCallId: `${turn}-call`,
+      inputTextDelta: '{"path":"note"}',
+    },
+    {
+      type: "tool-input-available",
+      toolCallId: `${turn}-call`,
+      toolName: "read",
+      input: { path: "note" },
+      dynamic: true,
+    },
+    {
+      type: "tool-output-available",
+      toolCallId: `${turn}-call`,
+      output: "病历",
+      dynamic: true,
+      preliminary: true,
+    },
+    {
+      type: "tool-output-available",
+      toolCallId: `${turn}-call`,
+      output: "病历",
+      dynamic: true,
+    },
+    { type: "finish-step" },
+    { type: "finish" },
+  ];
 }

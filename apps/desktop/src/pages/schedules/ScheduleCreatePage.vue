@@ -130,6 +130,7 @@ async function onSubmit(input: ScheduleFormSubmitPayload): Promise<void> {
           ...(input.command !== undefined ? { command: input.command } : {}),
           prompt: input.prompt,
           trigger: input.trigger,
+          ...(input.triggers?.length ? { triggers: input.triggers } : {}),
           model: input.model,
           ...(typeof draftEnabled === "boolean" ? { enabled: draftEnabled } : {}),
           ...(proposalKey ? { proposalKey } : {}),
@@ -283,10 +284,7 @@ function goBack(): void {
     </PageEditorHeader>
 
     <div class="min-h-0 flex-1 overflow-auto">
-      <div class="mx-auto w-full max-w-2xl px-4 py-5">
-        <p class="m-0 mb-4 text-sm leading-snug text-muted-foreground">
-          {{ t("schedulesCreateDesc") }}
-        </p>
+      <div class="mx-auto w-full max-w-3xl px-5 py-5">
 
         <!-- 表单资源加载骨架 -->
         <div

@@ -60,6 +60,22 @@ export function hasDanglingToolCall(
   return danglingToolCallIds(manager).has(toolCallId);
 }
 
+/**
+ * toolCall 已在会话出现且已有 toolResult（不再悬空）。
+ * 无会话 / 从未见过该 call → false（勿当「已结束」清 pending）。
+ */
+export function hasSettledToolCall(
+  userDataRoot: string,
+  userId: string,
+  agentId: string,
+  toolCallId: string,
+): boolean {
+  const manager = openRecentManager(userDataRoot, userId, agentId);
+  if (!manager) return false;
+  const { seen, dangling } = toolCallSets(manager);
+  return seen.has(toolCallId) && !dangling.has(toolCallId);
+}
+
 function appendDanglingToolResult(
   userDataRoot: string,
   userId: string,
@@ -109,8 +125,9 @@ function visitPaths(
   return { cwd: path.join(visitRoot, "cwd"), sessionDir: path.join(visitRoot, "sessions") };
 }
 
-function danglingToolCallIds(manager: SessionManager): Set<string> {
-  const pending = new Set<string>();
+function toolCallSets(manager: SessionManager): { seen: Set<string>; dangling: Set<string> } {
+  const seen = new Set<string>();
+  const dangling = new Set<string>();
   for (const message of buildSessionContext(manager.getEntries()).messages) {
     if (!message || typeof message !== "object") continue;
     const record = message as {
@@ -122,14 +139,21 @@ function danglingToolCallIds(manager: SessionManager): Set<string> {
       for (const part of record.content) {
         if (!part || typeof part !== "object") continue;
         const item = part as { type?: unknown; id?: unknown };
-        if (item.type === "toolCall" && typeof item.id === "string") pending.add(item.id);
+        if (item.type === "toolCall" && typeof item.id === "string") {
+          seen.add(item.id);
+          dangling.add(item.id);
+        }
       }
     }
     if (record.role === "toolResult" && typeof record.toolCallId === "string") {
-      pending.delete(record.toolCallId);
+      dangling.delete(record.toolCallId);
     }
   }
-  return pending;
+  return { seen, dangling };
+}
+
+function danglingToolCallIds(manager: SessionManager): Set<string> {
+  return toolCallSets(manager).dangling;
 }
 
 function formatOrphanAskUserResult(request: AskUserRequest, answer: AskUserAnswer): string {

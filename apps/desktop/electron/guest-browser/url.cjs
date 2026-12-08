@@ -94,17 +94,21 @@ function isIgnorableGuestLoadError(error) {
 }
 
 /**
- * Agent Tab 已在 http(s) 时，渲染侧再次 create(about:blank) 必须忽略，否则会抹掉页（snapshot 后 act 见 blank）。
+ * create 的 url 是「新 View 种子」；已有真页时再带占位 blank 永不冲掉
+ * （人工切 Space Tab / Agent ensure / 任意 role 同契约）。
  * @param {string} currentUrl
  * @param {string} nextUrl
  */
-function shouldSkipAgentBlankNavigate(currentUrl, nextUrl) {
+function shouldSkipPlaceholderBlankNavigate(currentUrl, nextUrl) {
   const current = typeof currentUrl === "string" ? currentUrl : "";
   const next = typeof nextUrl === "string" ? nextUrl.trim() : "";
   if (next !== "about:blank" && next !== "about:srcdoc") return false;
   if (!current || current === "about:blank" || current.startsWith("chrome-error:")) return false;
   return true;
 }
+
+/** @deprecated 旧名；请用 shouldSkipPlaceholderBlankNavigate */
+const shouldSkipAgentBlankNavigate = shouldSkipPlaceholderBlankNavigate;
 
 /**
  * Agent 未交还控制时，Guest 页内键盘应被挡住（避免与自动化竞态）。
@@ -121,6 +125,7 @@ module.exports = {
   normalizeGuestBrowserUrl,
   clampGuestBounds,
   isIgnorableGuestLoadError,
+  shouldSkipPlaceholderBlankNavigate,
   shouldSkipAgentBlankNavigate,
   shouldBlockGuestKeyInput,
 };

@@ -1,6 +1,8 @@
 /**
  * Guest 页内无障碍树 + ref 戳记 / 按 ref 操作。
  * 经 webContents.executeJavaScript 跑；不依赖 Playwright MCP（宿主导航后 PW snapshot 易空或卡死）。
+ * click/hover/drag 只回中心坐标（pointer:true），由宿主 guest-pointer CDP Input 真点；
+ * type/fill/select/press/fill_form 仍在此合成。
  */
 
 /** 采集可交互树并戳 data-agentup-ref=eN，返回 MCP 风格 Page state 文本。 */
@@ -68,6 +70,17 @@ const CAPTURE_AX_SOURCE = `(() => {
     if (text) return text.slice(0, 120);
     const title = el.getAttribute("title");
     if (title && title.trim()) return title.trim().slice(0, 120);
+    // 图标关闭钮常无障碍名：靠 class/id 标成「关闭」，避免 Agent 猜错邻近无名 button
+    const role = roleOf(el);
+    if (role === "button" || role === "link" || el.tagName === "BUTTON" || el.tagName === "A") {
+      const hint =
+        ((el.className && String(el.className)) || "") +
+        " " +
+        (el.id || "") +
+        " " +
+        (el.getAttribute("data-testid") || "");
+      if (/close|dismiss|关闭|icon-close|btn-close|login-close/i.test(hint)) return "关闭";
+    }
     return "";
   }
 
@@ -245,13 +258,30 @@ function buildActSource(input) {
         }
         return el;
       }
+      function isFixedLike(el) {
+        let n = el;
+        while (n && n.nodeType === 1) {
+          try {
+            const p = window.getComputedStyle(n).position;
+            if (p === "fixed" || p === "sticky") return true;
+          } catch (e) {}
+          n = n.parentElement;
+        }
+        return false;
+      }
       function center(el) {
-        try { el.scrollIntoView({ block: "center", inline: "nearest" }); } catch (e) {}
+        // fixed/sticky 弹层上的关闭钮：勿 scrollIntoView，否则会滚背后内容，假光标看起来「飞到别处」
+        if (!isFixedLike(el)) {
+          try { el.scrollIntoView({ block: "center", inline: "nearest" }); } catch (e) {}
+        }
         const rect = el.getBoundingClientRect();
-        return {
-          x: rect.left + Math.max(rect.width / 2, 1),
-          y: rect.top + Math.max(rect.height / 2, 1),
-        };
+        let x = rect.left + (rect.width > 0 ? rect.width / 2 : 1);
+        let y = rect.top + (rect.height > 0 ? rect.height / 2 : 1);
+        const vw = window.innerWidth || document.documentElement.clientWidth || 0;
+        const vh = window.innerHeight || document.documentElement.clientHeight || 0;
+        if (vw > 0) x = Math.min(Math.max(x, 1), vw - 1);
+        if (vh > 0) y = Math.min(Math.max(y, 1), vh - 1);
+        return { x, y };
       }
       function fireAt(el, type, opts) {
         const c = center(el);
@@ -336,6 +366,7 @@ function buildActSource(input) {
         return { ok: true, op, count: fields.length, url: location.href };
       }
 
+      // click/hover/drag：只解析中心坐标，由宿主 CDP Input 真指针完成（对齐系统窗）
       if (op === "drag") {
         const start = resolveRef(ref);
         const end = resolveRef(endRef);
@@ -343,10 +374,18 @@ function buildActSource(input) {
         if (!end) return { ok: false, error: "endRef not found: " + endRef };
         const a = center(start);
         const b = center(end);
-        start.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true, clientX: a.x, clientY: a.y, buttons: 1, view: window }));
-        end.dispatchEvent(new MouseEvent("mousemove", { bubbles: true, cancelable: true, clientX: b.x, clientY: b.y, buttons: 1, view: window }));
-        end.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, cancelable: true, clientX: b.x, clientY: b.y, buttons: 0, view: window }));
-        return { ok: true, op, ref, endRef, url: location.href };
+        return {
+          ok: true,
+          op,
+          ref,
+          endRef,
+          pointer: true,
+          x: a.x,
+          y: a.y,
+          start: a,
+          end: b,
+          url: location.href,
+        };
       }
 
       const el = resolveRef(ref);
@@ -360,18 +399,17 @@ function buildActSource(input) {
           error: "ref not found: " + ref + " (stamped=" + stamped + ", href=" + location.href + ", sample=" + sample + ")",
         };
       }
-      if (op === "hover") {
-        fireAt(el, "mouseover");
-        fireAt(el, "mouseenter");
-        fireAt(el, "mousemove");
-        return { ok: true, op, ref, url: location.href };
-      }
-      if (op === "click") {
-        fireAt(el, "mousedown", { button: 0 });
-        fireAt(el, "mouseup", { button: 0 });
-        fireAt(el, "click", { button: 0 });
-        if (typeof el.click === "function") el.click();
-        return { ok: true, op, ref, url: location.href };
+      if (op === "hover" || op === "click") {
+        const c = center(el);
+        return {
+          ok: true,
+          op,
+          ref,
+          pointer: true,
+          x: c.x,
+          y: c.y,
+          url: location.href,
+        };
       }
       if (op === "type" || op === "fill") {
         setValue(el, text, op === "fill");

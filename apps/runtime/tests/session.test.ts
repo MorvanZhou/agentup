@@ -196,6 +196,8 @@ it("makes builtin tools available for runtime approval", async () => {
     "resolve_delegation_update",
     "present_artifacts",
     "present_preview",
+    "list_tasks",
+    "propose_task",
     "list_schedules",
     "propose_schedule",
   ]);
@@ -274,6 +276,8 @@ it("passes the explicit session plan to the Pi SDK", async () => {
     "resolve_delegation_update",
     "present_artifacts",
     "present_preview",
+    "list_tasks",
+    "propose_task",
     "list_schedules",
     "propose_schedule",
   ]);

@@ -19,10 +19,11 @@ export const PLATFORM_MCP_NAMES = [
  */
 export function platformMcpServersOf(
   userDataRoot: string,
+  opts?: { browserScope?: string },
 ): Record<string, Record<string, unknown>> {
   return {
     [PLAYWRIGHT_MCP_NAME]: playwrightStdioConfig(userDataRoot),
-    [BROWSER_MCP_NAME]: browserStdioConfig(userDataRoot),
+    [BROWSER_MCP_NAME]: browserStdioConfig(userDataRoot, undefined, opts),
     [COMPUTER_MCP_NAME]: computerStdioConfig(userDataRoot),
   };
 }

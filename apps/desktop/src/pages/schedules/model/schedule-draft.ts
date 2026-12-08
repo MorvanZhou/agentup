@@ -15,6 +15,8 @@ export type PendingScheduleDraft = {
   command?: string;
   prompt: string;
   trigger: ScheduleTriggerDto;
+  /** OR 触发器列表；缺省回落 `[trigger]`。 */
+  triggers?: ScheduleTriggerDto[];
   enabled?: boolean;
   scope?: ScheduleScopeDto;
   proposalKey?: string;

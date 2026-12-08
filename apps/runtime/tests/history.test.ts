@@ -255,6 +255,47 @@ it("settles unfinished ask_user / tool calls after app exit", async () => {
   ]);
 });
 
+it("readHistory does not heal dangling toolCalls onto disk (live HITL must stay pending)", async () => {
+  // Web pull_history / Desktop 刷新若落盘 interrupted，会让 ApprovalBroker 误关审批并曾自动放行。
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "agentup-history-no-heal-"));
+  const { cwd, sessions } = visitDirs(root, "user-a");
+  const manager = SessionManager.create(cwd, sessions);
+  manager.appendMessage({
+    role: "user",
+    content: "成都天气",
+    timestamp: Date.now(),
+  } as never);
+  manager.appendMessage({
+    ...assistantBase,
+    role: "assistant",
+    stopReason: "toolUse",
+    content: [
+      {
+        type: "toolCall",
+        id: "bash-pending",
+        name: "bash",
+        arguments: { command: "node check-weather.mjs 成都" },
+      },
+    ],
+  } as never);
+
+  const sessionPath = fs.readdirSync(sessions).map((name) => path.join(sessions, name)).find((p) => p.endsWith(".jsonl"));
+  expect(sessionPath).toBeTruthy();
+  const before = fs.readFileSync(sessionPath!, "utf8");
+  const history = await readHistory(root, "user-a", "weather");
+  const after = fs.readFileSync(sessionPath!, "utf8");
+  expect(after).toBe(before);
+  expect(history[1]?.parts).toMatchObject([
+    {
+      type: "dynamic-tool",
+      toolCallId: "bash-pending",
+      toolName: "bash",
+      state: "output-available",
+      output: INTERRUPTED_TOOL_RESULT,
+    },
+  ]);
+});
+
 it("projectHistory maps user ImageContent to file parts", () => {
   const png = Buffer.from([0x89, 0x50]).toString("base64");
   const messages = projectHistory([

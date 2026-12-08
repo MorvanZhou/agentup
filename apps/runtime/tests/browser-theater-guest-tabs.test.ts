@@ -14,7 +14,7 @@ it("upstream-hub Guest browser_tabs 调用 desktopGuestTabs /tabs", () => {
   const src = fs.readFileSync(HUB, "utf8");
   expect(src).toContain("async function desktopGuestTabs");
   expect(src).toContain("`http://127.0.0.1:${port}/tabs`");
-  expect(src).toContain("await desktopGuestTabs(root, args)");
+  expect(src).toContain("await desktopGuestTabs(root, args, liveScope)");
   expect(src).not.toContain("guest single tab");
   expect(src).not.toContain("guest browser is single-tab");
 });

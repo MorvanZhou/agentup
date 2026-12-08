@@ -120,6 +120,35 @@ export function setAgentPreview(
   return writeState(userDataRoot, userId, { ...current, previews });
 }
 
+/** 侧栏 / 远程未读 +1；key 为 agentId 或 `group-<id>`。 */
+export function bumpUnread(
+  userDataRoot: string,
+  userId: string,
+  key: string,
+): UserState {
+  if (!AGENT_ID.test(key)) throw new StateError("本机状态无效");
+  const current = readState(userDataRoot, userId);
+  const next = (current.unread[key] ?? 0) + 1;
+  return writeState(userDataRoot, userId, {
+    ...current,
+    unread: { ...current.unread, [key]: next },
+  });
+}
+
+/** 打开会话时清未读；无该键则原样返回。 */
+export function clearUnread(
+  userDataRoot: string,
+  userId: string,
+  key: string,
+): UserState {
+  if (!AGENT_ID.test(key)) throw new StateError("本机状态无效");
+  const current = readState(userDataRoot, userId);
+  if (!current.unread[key]) return current;
+  const unread = { ...current.unread };
+  delete unread[key];
+  return writeState(userDataRoot, userId, { ...current, unread });
+}
+
 export function getCommandAllow(
   userDataRoot: string,
   userId: string,

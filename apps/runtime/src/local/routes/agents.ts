@@ -29,6 +29,7 @@ import { MAX_ATTACHMENT_BODY_BYTES, parsePromptAttachments, removeStagedAttachme
 import { parseTranscriptPageQuery } from "../../session/transcript-page.js";
 import { clearContext, clearHistory, readHistory, readHistoryPage } from "../../session/history/history.js";
 import { modelModeFromBody, writeVisitModelMode } from "../../session/model/assignment.js";
+import { notifySessionModelChanged } from "../../session/model/notify.js";
 import { setVisitSessionModel } from "../../session/model/session-model.js";
 import { listVisitSkills } from "../../session/skills/skills.js";
 import {
@@ -532,6 +533,11 @@ export function registerAgentsRoutes(app: Hono<LocalAppEnv>, deps: LocalAppDeps)
       const sessionDir = path.join(visitRoot, "sessions");
       setVisitSessionModel(config.userDataRoot, cwd, sessionDir, ref);
       chats.invalidate(userId, agentId, visitKind(agentId));
+      notifySessionModelChanged({
+        userId,
+        visitId: agentId,
+        kind: visitKind(agentId) ?? "recruited",
+      });
       return json(c, 200, sessionModelBody(config.userDataRoot, cwd, sessionDir, locale));
     } catch (error) {
       if (error instanceof ConfigError) throw new LocalError(error.message, 400);
@@ -551,6 +557,11 @@ export function registerAgentsRoutes(app: Hono<LocalAppEnv>, deps: LocalAppDeps)
     const cwd = path.join(visitRoot, "cwd");
     const sessionDir = path.join(visitRoot, "sessions");
     writeVisitModelMode(sessionDir, mode);
+    notifySessionModelChanged({
+      userId,
+      visitId: agentId,
+      kind: visitKind(agentId) ?? "recruited",
+    });
     return json(c, 200, sessionModelBody(config.userDataRoot, cwd, sessionDir, locale));
   });
 

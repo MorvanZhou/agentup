@@ -37,8 +37,9 @@ export type WakeTurnStreamHandlers = {
 };
 
 /**
- * wake 旁路 UIMessage 流：phase===wake 时连接 `/turn-stream`，
+ * 旁路 UIMessage 流：`/turn-stream`（wake / 远程或卸后再挂的 prompt），
  * 累积助手消息供直播气泡；transient data 走与 prompt onData 相同的回调。
+ * 启用条件见 shouldAttachBypassTurnStream。
  */
 export function useWakeTurnStream(options: {
   baseUrl: Ref<string>;
@@ -110,6 +111,7 @@ export function useWakeTurnStream(options: {
         },
         signal: abort.signal,
       });
+      // 无流（404/空 body）不当回合结束：否则 HITL 等待时旁路误 reload，Dock 按钮会被拆挂。
       if (!response.ok || !response.body) return;
       if (gen !== generation) return;
 
@@ -132,13 +134,15 @@ export function useWakeTurnStream(options: {
         if (!message.id) continue;
         liveMessage.value = message;
       }
+      if (gen === generation) {
+        options.handlers.onDone?.();
+      }
     } catch (error) {
       if (abort?.signal.aborted) return;
       void error;
     } finally {
       if (gen === generation) {
         streaming.value = false;
-        options.handlers.onDone?.();
       }
     }
   }

@@ -23,6 +23,8 @@ export type DesktopPulseSnapshot = {
   runningScheduleIds: string[];
   recentFinishedSchedules: ScheduleFinishedNoticeDto[];
   groups: GroupRoom[];
+  /** 会话 / 群模型变更代数；缺省 0（旧 runtime） */
+  sessionModelEpoch: number;
 };
 
 function readTaskBucket(value: unknown, key: "running" | "unseen"): unknown[] {
@@ -45,7 +47,11 @@ export async function desktopPulse(
   if (!attentionRaw || typeof attentionRaw !== "object" || Array.isArray(attentionRaw)) {
     throw new DesktopApiError("桌面脉冲无效");
   }
-  const schedulePulse = parseSchedulePulsePayload(payload.schedules);
+  // Tasks 权威字段；旧 runtime 仅有 schedules
+  const schedulePulse = parseSchedulePulsePayload(payload.tasks ?? payload.schedules);
+  const epochRaw = payload.session_model_epoch;
+  const sessionModelEpoch =
+    typeof epochRaw === "number" && Number.isFinite(epochRaw) ? Math.max(0, Math.floor(epochRaw)) : 0;
   return {
     attention: parseAttentionPayload(attentionRaw as Record<string, unknown>),
     runningDelegations: readTaskBucket(payload.delegations, "running").map(parseDelegationTask),
@@ -55,5 +61,6 @@ export async function desktopPulse(
     runningScheduleIds: schedulePulse.runningIds,
     recentFinishedSchedules: schedulePulse.recentFinished,
     groups: parseGroupsPayload(payload.groups),
+    sessionModelEpoch,
   };
 }

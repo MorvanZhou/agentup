@@ -2,6 +2,7 @@ import type { Request, Route } from "@playwright/test";
 
 import { json } from "../http";
 import type { RuntimeDeps } from "../deps";
+import { remoteCounters } from "../remote-counters";
 
 /** e2e runtime mock：登录与远程 presence */
 export async function tryAuth(
@@ -90,27 +91,21 @@ export async function tryAuth(
         return true;
       }
       // 远程 presence / 扫码 claim（设置「远程 / 手机」）
-      if (request.method() === "GET" && path === "/local/remote/config") {
+      if (request.method() === "GET" && (path === "/local/remote/config" || path.startsWith("/local/remote/config/"))) {
         await json(route, 200, {
           device_id: deps.remoteAllowE2e ? "dev-e2e-1" : null,
           allow_remote: deps.remoteAllowE2e,
         });
         return true;
       }
-      if (request.method() === "GET" && path === "/local/remote/presence") {
-        await json(route, 200, {
-          state: deps.remoteAllowE2e ? "online" : "idle",
-          ...(deps.remoteAllowE2e ? { deviceId: "dev-e2e-1" } : {}),
-          allow_remote: deps.remoteAllowE2e,
-        });
-        return true;
-      }
+      // POST 子路径须写在 GET presence 之前；GET 仅精确匹配（勿 startsWith 吃掉 /start）
       if (request.method() === "POST" && path === "/local/remote/presence/start") {
         const body = (request.postDataJSON() as { user_id?: string }) || {};
         if (!body.user_id) {
           await json(route, 400, { state: "error", detail: "user_id required" });
           return true;
         }
+        remoteCounters.start += 1;
         deps.remoteAllowE2e = true;
         await json(route, 200, {
           state: "online",
@@ -125,6 +120,7 @@ export async function tryAuth(
           await json(route, 400, { state: "error", detail: "user_id required" });
           return true;
         }
+        remoteCounters.restore += 1;
         if (!deps.remoteAllowE2e) {
           await json(route, 200, { state: "idle", allow_remote: false });
           return true;
@@ -145,7 +141,16 @@ export async function tryAuth(
         });
         return true;
       }
+      if (request.method() === "GET" && path === "/local/remote/presence") {
+        await json(route, 200, {
+          state: deps.remoteAllowE2e ? "online" : "idle",
+          ...(deps.remoteAllowE2e ? { deviceId: "dev-e2e-1" } : {}),
+          allow_remote: deps.remoteAllowE2e,
+        });
+        return true;
+      }
       if (request.method() === "POST" && path === "/local/remote/claim") {
+        remoteCounters.claim += 1;
         await json(route, 200, {
           claim: "claim-e2e-token",
           device_id: "dev-e2e-1",

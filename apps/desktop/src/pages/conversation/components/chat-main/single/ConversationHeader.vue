@@ -2,6 +2,7 @@
 import { useAuiState } from "@assistant-ui/vue";
 import {
   EllipsisVerticalIcon,
+  IdCardIcon,
   MessageSquarePlusIcon,
   PanelRightIcon,
   RefreshCwIcon,
@@ -9,12 +10,14 @@ import {
   SettingsIcon,
   UserMinusIcon,
 } from "@lucide/vue";
-import { computed, ref } from "vue";
+import { computed, inject, ref } from "vue";
 import { useRouter } from "vue-router";
 
 import { useDesktop } from "../../../../../app/desktop";
 import AppDialog from "../../../../../shared/components/AppDialog.vue";
 import AppDropdownMenu, { type AppDropdownItem } from "../../../../../shared/components/AppDropdownMenu.vue";
+import { stubAgentCard } from "../../../../../shared/components/agent/agent-profile";
+import { agentProfileHostKey } from "../../../../../shared/components/agent/agent-profile-host";
 import { showToast } from "../../../../../shared/model/ui/toast";
 import { t } from "../../../../../shared/model/ui/ui-locale";
 import {
@@ -45,6 +48,8 @@ const { session, conversations, start } = useDesktop();
 const extras = injectThreadExtras();
 const actions = injectThreadActions();
 const agentId = injectThreadAgentId();
+/** 会话页统一资料弹窗；顶栏 ⋯ 也可开当前 Agent 详情卡 */
+const profileHost = inject(agentProfileHostKey, null);
 const name = computed(() => extras.value.name);
 const remark = computed(() => extras.value.remark);
 const role = computed(() => extras.value.role);
@@ -96,6 +101,12 @@ const clearDisabled = computed(
 const menuItems = computed<AppDropdownItem[]>(() => {
   const items: AppDropdownItem[] = [
     {
+      id: "view-profile",
+      label: t("threadViewProfile"),
+      icon: IdCardIcon,
+      disabled: !name.value || !agentId,
+    },
+    {
       id: "chat-settings",
       label: t("threadChatSettings"),
       icon: Settings2Icon,
@@ -133,6 +144,10 @@ const menuAriaLabel = computed(() =>
 );
 
 function onSelect(id: string): void {
+  if (id === "view-profile") {
+    openAgentProfile();
+    return;
+  }
   if (id === "chat-settings") {
     emit("open-chat-settings");
     return;
@@ -147,6 +162,33 @@ function onSelect(id: string): void {
     return;
   }
   if (id === "dismiss") confirmDismiss.value = true;
+}
+
+/** 优先用花名册完整卡；否则用线程 extras 拼 stub，由会话页 host 再合并 */
+function openAgentProfile(): void {
+  if (!profileHost || !agentId) return;
+  if (currentAgent.value) {
+    profileHost.open({ agent: currentAgent.value });
+    return;
+  }
+  const kind =
+    extras.value.kind === "personal" ||
+    extras.value.kind === "local" ||
+    extras.value.kind === "recruited"
+      ? extras.value.kind
+      : undefined;
+  profileHost.open({
+    agent: stubAgentCard({
+      agentId,
+      name: extras.value.name || agentId,
+      role: extras.value.role,
+      remark: extras.value.remark,
+      background: extras.value.background,
+      avatarUrl: extras.value.avatarUrl,
+      kind,
+      recruited: extras.value.recruited,
+    }),
+  });
 }
 
 function openAgentSettings(): void {

@@ -12,9 +12,11 @@ import { readPackageSurface } from "../../package/surface.js";
 import {
   applyLocalAgentPackageFiles,
   createLocalAgent,
+  deleteLocalAgent,
   isLocalAgentId,
   localAgentRoot,
   replaceLocalAgentAvatarFile,
+  type LocalAgentCard,
 } from "./local-agent.js";
 
 export const PRESET_LOCAL_KEYS = [
@@ -66,6 +68,8 @@ export async function ensurePresetLocalAgents(
 
   // 自愈：历史随机 id / 重复盘 → 收敛到固定 loc-*
   dedupePresetLocalAgents(userDataRoot, userId);
+  // 账本已 dismiss 但目录还在 → 清掉，避免与招募同名 Agent 双开（空会话幽灵）
+  reapDismissedPresetLocals(userDataRoot, userId);
 
   const ledger = readLedger(userDataRoot, userId);
   let dirty = false;
@@ -106,6 +110,49 @@ export async function ensurePresetLocalAgents(
   }
 
   if (dirty) writeLedger(userDataRoot, userId, ledger);
+}
+
+/** 账本标记 dismissed 的预置：列表与侧栏不得再出现。 */
+export function isPresetLocalDismissed(
+  userDataRoot: string,
+  userId: string,
+  presetKey: string,
+): boolean {
+  if (!isPresetLocalKey(presetKey)) return false;
+  return readLedger(userDataRoot, userId).presets[presetKey]?.dismissed === true;
+}
+
+/** 过滤已 dismiss 的出厂预置（目录残留时仍会进 listLocalAgents）。 */
+export function withoutDismissedPresetLocals(
+  userDataRoot: string,
+  userId: string,
+  cards: readonly LocalAgentCard[],
+): LocalAgentCard[] {
+  const ledger = readLedger(userDataRoot, userId);
+  return cards.filter((card) => {
+    const key = card.presetKey;
+    if (!key || !isPresetLocalKey(key)) return true;
+    return ledger.presets[key]?.dismissed !== true;
+  });
+}
+
+/** 删除账本已 dismiss 但仍占盘的预置目录（登录后与招募卡片重名的空壳）。 */
+export function reapDismissedPresetLocals(userDataRoot: string, userId: string): void {
+  if (!userId || userId === "." || userId === ".." || /[/\\\u0000]/.test(userId)) return;
+  const ledger = readLedger(userDataRoot, userId);
+  for (const key of PRESET_LOCAL_KEYS) {
+    if (!ledger.presets[key]?.dismissed) continue;
+    const fixedId = PRESET_LOCAL_AGENT_IDS[key];
+    const ledgerId = ledger.presets[key]?.agentId?.trim() || fixedId;
+    for (const agentId of new Set([fixedId, ledgerId])) {
+      if (!localAgentExists(userDataRoot, userId, agentId)) continue;
+      try {
+        deleteLocalAgent(userDataRoot, userId, agentId);
+      } catch {
+        /* 损坏目录跳过 */
+      }
+    }
+  }
 }
 
 /** 用户删除预置 Agent 时调用，之后不再自动重建。 */

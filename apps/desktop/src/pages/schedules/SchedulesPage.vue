@@ -31,10 +31,8 @@ import { showToast } from "../../shared/model/ui/toast";
 import { t, tf, uiLocale } from "../../shared/model/ui/ui-locale";
 import { readScheduleUnread } from "./model/schedule-unread";
 import {
-  formatScheduleModelLabel,
   formatScheduleStatusLabel,
   formatScheduleTimestamp,
-  formatScheduleTrigger,
   resolveScheduleTargetDisplay,
 } from "./model/schedule-view";
 
@@ -183,6 +181,23 @@ function openDetail(scheduleId: string): void {
 
 function isItemRunning(item: ScheduleDto): boolean {
   return item.running || runningSet.value.has(item.id);
+}
+
+/** 列表卡归属展示（头像 + 副文案共用） */
+function rowTarget(item: ScheduleDto) {
+  return resolveScheduleTargetDisplay(item, conversations.value, allGroups.value);
+}
+
+/** 列表卡只留下次运行 / 暂停，不堆 trigger 表达式与模型 */
+function rowNextRunLabel(item: ScheduleDto): string {
+  if (!item.enabled) return t("schedulesNextRunPaused");
+  if (item.nextRunAt) {
+    return tf("schedulesNextRun", { time: formatScheduleTimestamp(item.nextRunAt) });
+  }
+  if (item.conditionNextAt) {
+    return tf("schedulesNextRun", { time: formatScheduleTimestamp(item.conditionNextAt) });
+  }
+  return t("schedulesNextRunPaused");
 }
 
 function rowMenuItems(item: ScheduleDto): AppDropdownItem[] {
@@ -387,31 +402,29 @@ function statusBadgeClass(item: ScheduleDto): string {
           </button>
         </div>
 
-        <!-- 定时任务卡片列表 -->
+        <!-- 定时任务卡片：标题 + 归属/下次运行 + 状态；详情留给详情页 -->
         <div v-if="filteredItems.length > 0" class="flex flex-col gap-2.5">
           <div
             v-for="item in filteredItems"
             :key="item.id"
             :data-testid="`schedule-row-${item.id}`"
-            class="group flex cursor-pointer items-center justify-between gap-4 rounded-xl border border-rule bg-paper p-3.5 transition hover:border-foreground/15"
+            class="group flex cursor-pointer items-center justify-between gap-3 rounded-xl border border-rule bg-paper px-3.5 py-3 transition hover:border-foreground/15"
             @click="openDetail(item.id)"
           >
-            <div class="flex min-w-0 flex-1 items-start gap-3">
-              <!-- 归属头像（单聊 Agent 或群拼图）+ 运行动画 / 完成未读红点 -->
-              <div class="relative mt-0.5 shrink-0">
-                <template
-                  v-if="resolveScheduleTargetDisplay(item, conversations, allGroups).kind === 'group'"
-                >
+            <div class="flex min-w-0 flex-1 items-center gap-3">
+              <!-- 归属头像 + 运行中 / 未读红点 -->
+              <div class="relative shrink-0">
+                <template v-if="rowTarget(item).kind === 'group'">
                   <GroupAvatar
-                    :faces="resolveScheduleTargetDisplay(item, conversations, allGroups).groupFaces ?? []"
+                    :faces="rowTarget(item).groupFaces ?? []"
                     :user-avatar-url="session?.avatarUrl ?? ''"
                   />
                 </template>
                 <template v-else>
                   <AgentAvatar
                     size="md"
-                    :name="resolveScheduleTargetDisplay(item, conversations, allGroups).label"
-                    :avatar-url="resolveScheduleTargetDisplay(item, conversations, allGroups).avatarUrl"
+                    :name="rowTarget(item).label"
+                    :avatar-url="rowTarget(item).avatarUrl"
                   />
                 </template>
                 <span
@@ -431,55 +444,27 @@ function statusBadgeClass(item: ScheduleDto): string {
                 </span>
               </div>
 
-              <div class="flex min-w-0 flex-1 flex-col gap-1">
-                <div class="flex flex-wrap items-center gap-2">
+              <div class="flex min-w-0 flex-1 flex-col gap-0.5">
+                <div class="flex min-w-0 items-center gap-2">
                   <h2 class="m-0 truncate text-sm font-semibold text-foreground">
                     {{ item.title || "—" }}
                   </h2>
                   <span
-                    class="inline-flex items-center rounded-md px-1.5 py-0.5 text-[11px] font-medium"
+                    class="inline-flex shrink-0 items-center rounded-md px-1.5 py-0.5 text-[11px] font-medium"
                     :class="statusBadgeClass(item)"
                   >
                     {{ formatScheduleStatusLabel(item.lastRunStatus, isItemRunning(item)) }}
                   </span>
                 </div>
-
-                <div class="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
-                  <span class="truncate font-medium text-foreground/80">
-                    {{ resolveScheduleTargetDisplay(item, conversations, allGroups).label }}
-                  </span>
-                  <span>·</span>
-                  <span>{{ formatScheduleTrigger(item.trigger) }}</span>
-                  <span>·</span>
-                  <span>
-                    {{
-                      item.enabled && item.nextRunAt
-                        ? tf("schedulesNextRun", { time: formatScheduleTimestamp(item.nextRunAt) })
-                        : t("schedulesNextRunPaused")
-                    }}
-                  </span>
-                </div>
-
-                <!-- 执行次数 + 模型摘要 + 依赖文件数 -->
-                <div class="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
-                  <span data-testid="schedule-row-run-count">
-                    {{ tf("schedulesRunCount", { count: item.runCount ?? 0 }) }}
-                  </span>
-                  <span>·</span>
-                  <span data-testid="schedule-row-model" class="truncate">
-                    {{ formatScheduleModelLabel(item.model, item.executionMode) }}
-                  </span>
-                  <template v-if="(item.files?.length ?? 0) > 0">
-                    <span>·</span>
-                    <span data-testid="schedule-row-files-count">
-                      {{ tf("schedulesFilesCountChip", { count: item.files.length }) }}
-                    </span>
-                  </template>
-                </div>
+                <p class="m-0 truncate text-xs text-muted-foreground">
+                  <span>{{ rowTarget(item).label }}</span>
+                  <span aria-hidden="true"> · </span>
+                  <span>{{ rowNextRunLabel(item) }}</span>
+                </p>
               </div>
             </div>
 
-            <!-- ⋯ 菜单（测试/编辑/删除）+ 启用开关 -->
+            <!-- 启停 + ⋯（测试/编辑/删除） -->
             <div class="flex shrink-0 items-center gap-1.5" @click.stop>
               <AppSwitch
                 :model-value="item.enabled"

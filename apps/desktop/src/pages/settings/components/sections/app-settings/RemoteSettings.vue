@@ -81,6 +81,7 @@ function statusText(): string {
             :model-value="enabled"
             :disabled="busy"
             :ariaLabel="t('remoteAllow')"
+            data-testid="remote-allow-switch"
             @update:model-value="onToggle"
           />
         </div>

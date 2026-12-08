@@ -1,13 +1,25 @@
 <script setup lang="ts">
 import {
-  FileCode2Icon,
+  BotIcon,
+  ChevronDownIcon,
+  ChevronRightIcon,
+  ClockIcon,
   FileTextIcon,
   FolderOpenIcon,
   PencilIcon,
   PlayIcon,
+  RadarIcon,
+  TerminalIcon,
   Trash2Icon,
 } from "@lucide/vue";
-import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import {
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuPortal,
+  DropdownMenuRoot,
+  DropdownMenuTrigger,
+} from "reka-ui";
+import { computed, onBeforeUnmount, onMounted, ref, watch, type Component } from "vue";
 import { useRoute, useRouter } from "vue-router";
 
 import { useDesktop } from "../../app/desktop";
@@ -16,7 +28,9 @@ import type { GroupRoom } from "../../shared/api/runtime/groups";
 import type {
   ScheduleArtifactDto,
   ScheduleDto,
+  ScheduleLaunchTargetDto,
   ScheduleRunDto,
+  ScheduleTriggerDto,
 } from "../../shared/api/runtime/schedules";
 import AppDialog from "../../shared/components/AppDialog.vue";
 import AppSwitch from "../../shared/components/AppSwitch.vue";
@@ -41,9 +55,18 @@ import {
   formatRunDuration,
   formatScheduleStatusLabel,
   formatScheduleTimestamp,
-  formatScheduleTrigger,
+  parseTriggerToPreset,
   resolveScheduleTargetDisplay,
 } from "./model/schedule-view";
+
+/** 配置流节点：触发 / 执行类型，一眼可读；归属在左侧 meta */
+type FlowNode = {
+  id: string;
+  kind: "trigger" | "executor";
+  icon: Component;
+  label: string;
+  hint: string;
+};
 
 const props = defineProps<{
   scheduleId?: string;
@@ -61,7 +84,14 @@ const {
   schedulePulseTick,
   setBannerSurface,
   pullPulse,
+  openAgentChat,
 } = desktop;
+
+/** Approval 式运行下拉：仅模型型可进所属会话 */
+const runMenuOpen = ref(false);
+const canRunInThread = computed(
+  () => schedule.value != null && (schedule.value.executionMode ?? "agent") !== "script",
+);
 
 const scheduleId = computed(() =>
   props.scheduleId?.trim() ||
@@ -103,6 +133,72 @@ const targetDisplay = computed(() =>
     ? resolveScheduleTargetDisplay(schedule.value, conversations.value, allGroups.value)
     : null,
 );
+
+/** 触发器短标签：只标类型，不写表达式/命令正文 */
+function triggerFlowLabel(tr: ScheduleTriggerDto): { label: string; hint: string; icon: Component } {
+  if (tr.kind === "condition") {
+    return {
+      label: t("schedulesFlowCondition"),
+      hint: t("schedulesSectionTrigger"),
+      icon: RadarIcon,
+    };
+  }
+  if (tr.kind === "interval") {
+    return {
+      label: t("schedulesFlowInterval"),
+      hint: t("schedulesSectionTrigger"),
+      icon: ClockIcon,
+    };
+  }
+  const preset = parseTriggerToPreset(tr).preset;
+  if (preset === "daily") {
+    return { label: t("schedulesFlowDaily"), hint: t("schedulesSectionTrigger"), icon: ClockIcon };
+  }
+  if (preset === "weekly") {
+    return { label: t("schedulesFlowWeekly"), hint: t("schedulesSectionTrigger"), icon: ClockIcon };
+  }
+  return { label: t("schedulesFlowCron"), hint: t("schedulesSectionTrigger"), icon: ClockIcon };
+}
+
+/** 上半区串联节点：触发（可多个 OR）→ 执行 → 归属 */
+const flowStages = computed(() => {
+  const cur = schedule.value;
+  if (!cur) return [] as FlowNode[][];
+  const triggers = (cur.triggers?.length ? cur.triggers : [cur.trigger]).filter(Boolean);
+  const triggerNodes: FlowNode[] = triggers.map((tr, index) => {
+    const meta = triggerFlowLabel(tr);
+    return {
+      id: `trigger-${index}`,
+      kind: "trigger",
+      icon: meta.icon,
+      label: meta.label,
+      hint: meta.hint,
+    };
+  });
+  const isScript = (cur.executionMode ?? "agent") === "script";
+  const executorNode: FlowNode = {
+    id: "executor",
+    kind: "executor",
+    icon: isScript ? TerminalIcon : BotIcon,
+    label: isScript ? t("schedulesFlowCode") : t("schedulesFlowModel"),
+    hint: t("schedulesSectionExecutor"),
+  };
+  // 归属已在左侧 meta（头像/名称），流程只标触发类型 → 执行类型
+  return [triggerNodes, [executorNode]];
+});
+
+const nextRunLabel = computed(() => {
+  const cur = schedule.value;
+  if (!cur) return "";
+  if (!cur.enabled) return t("schedulesNextRunPaused");
+  if (cur.nextRunAt) {
+    return tf("schedulesNextRun", { time: formatScheduleTimestamp(cur.nextRunAt) });
+  }
+  if (cur.conditionNextAt) {
+    return tf("schedulesNextRun", { time: formatScheduleTimestamp(cur.conditionNextAt) });
+  }
+  return t("schedulesNextRunPaused");
+});
 
 // 前台正查看该任务详情页时抑制重复系统横幅，并进入即消掉该任务的完成未读红点
 onMounted(() => {
@@ -251,22 +347,40 @@ async function handleToggle(enabled: boolean): Promise<void> {
   }
 }
 
-async function handleRunNow(): Promise<void> {
+/** 手动运行：默认独立工作区；下拉可选投递所属会话（仅模型型） */
+async function handleRunNow(launchTarget: ScheduleLaunchTargetDto = "isolated"): Promise<void> {
   const cur = session.value;
   if (!cur || !schedule.value || triggering.value || isRunning.value) return;
+  if (launchTarget === "thread" && !canRunInThread.value) return;
   triggering.value = true;
+  runMenuOpen.value = false;
+  const scope = schedule.value.scope;
   try {
     const run = await api.runScheduleNow(
       cur.token,
       cur.userId,
       schedule.value.id,
       uiLocale.value,
+      launchTarget,
     );
     runs.value = [run, ...runs.value.filter((r) => r.id !== run.id)];
     selectedRunId.value = run.id;
     schedule.value = { ...schedule.value, running: true, lastRunStatus: "running" };
-    showToast(t("schedulesRunTriggered"), "success");
+    showToast(
+      launchTarget === "thread" ? t("schedulesRunThreadTriggered") : t("schedulesRunTriggered"),
+      "success",
+    );
     void pullPulse();
+    // thread：跳到所属会话，方便用户看到刚投递的那一轮
+    if (launchTarget === "thread") {
+      if (scope.type === "group") {
+        void router.push({ name: "conversation", query: { group: scope.groupId } });
+      } else {
+        const agent = conversations.value.find((item) => item.agentId === scope.agentId);
+        if (agent) openAgentChat(agent);
+        void router.push({ name: "conversation" });
+      }
+    }
   } catch (err) {
     showToast(err instanceof Error ? err.message : "执行失败", "error");
   } finally {
@@ -317,20 +431,61 @@ function runStatusBadgeClass(status: ScheduleRunDto["status"]): string {
 
 <template>
   <main class="flex h-full min-h-0 min-w-0 flex-col overflow-hidden bg-background">
-    <!-- 详情页顶栏：返回列表 + 立即执行 / 编辑 / 删除操作 -->
+    <!-- 详情页顶栏：返回 + 测试运行 / 编辑 / 删除 -->
     <PageEditorHeader :title="schedule?.title || t('schedulesTitle')" @back="goBack">
       <template v-if="schedule" #actions>
-        <!-- 测试运行为次要操作：灰阶描边，不用 accent 主按钮黄/橙 -->
-        <button
-          type="button"
-          data-testid="schedule-run-now-button"
-          class="inline-flex min-h-8 items-center gap-1.5 rounded-lg border border-rule bg-paper px-3 text-sm font-medium text-foreground outline-none transition hover:bg-muted focus-visible:ring-2 focus-visible:ring-accent/40 disabled:opacity-45"
-          :disabled="triggering || isRunning"
-          @click="handleRunNow"
+        <!-- 测试运行：Approval 式主按钮（独立工作区）+ 模型型可下拉进所属会话 -->
+        <div
+          class="flex overflow-hidden rounded-lg border border-rule bg-paper"
+          :class="triggering || isRunning ? 'opacity-45' : ''"
         >
-          <PlayIcon class="size-3.5" aria-hidden="true" />
-          <span>{{ isRunning ? t("schedulesRunningNow") : t("schedulesRunNow") }}</span>
-        </button>
+          <button
+            type="button"
+            data-testid="schedule-run-now-button"
+            class="inline-flex min-h-8 items-center gap-1.5 px-3 text-sm font-medium text-foreground outline-none transition hover:bg-muted focus-visible:ring-2 focus-visible:ring-accent/40 disabled:pointer-events-none"
+            :disabled="triggering || isRunning"
+            @click="handleRunNow('isolated')"
+          >
+            <PlayIcon class="size-3.5" aria-hidden="true" />
+            <span>{{ isRunning ? t("schedulesRunningNow") : t("schedulesRunNow") }}</span>
+          </button>
+          <DropdownMenuRoot v-if="canRunInThread" v-model:open="runMenuOpen">
+            <DropdownMenuTrigger
+              data-testid="schedule-run-now-menu"
+              class="app-no-drag inline-flex min-h-8 w-8 items-center justify-center border-l border-rule text-muted-foreground outline-none transition hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-accent/40 disabled:pointer-events-none"
+              :disabled="triggering || isRunning"
+              :aria-label="t('schedulesRunMore')"
+              @keydown.enter.prevent.stop
+            >
+              <ChevronDownIcon
+                class="size-3.5 transition"
+                :class="runMenuOpen ? 'rotate-180' : ''"
+                aria-hidden="true"
+              />
+            </DropdownMenuTrigger>
+            <DropdownMenuPortal>
+              <DropdownMenuContent
+                align="end"
+                :side-offset="6"
+                class="app-no-drag z-50 min-w-44 rounded-lg border border-rule bg-paper p-1 text-foreground shadow-md"
+              >
+                <DropdownMenuItem
+                  class="flex min-h-8 cursor-pointer items-center rounded-md px-2 text-sm outline-none transition data-[highlighted]:bg-muted"
+                  @select="handleRunNow('isolated')"
+                >
+                  {{ t("schedulesRunInIsolated") }}
+                </DropdownMenuItem>
+                <DropdownMenuItem
+                  data-testid="schedule-run-in-thread"
+                  class="flex min-h-8 cursor-pointer items-center rounded-md px-2 text-sm outline-none transition data-[highlighted]:bg-muted"
+                  @select="handleRunNow('thread')"
+                >
+                  {{ t("schedulesRunInThread") }}
+                </DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenuPortal>
+          </DropdownMenuRoot>
+        </div>
         <button
           type="button"
           data-testid="schedule-edit-button"
@@ -352,40 +507,59 @@ function runStatusBadgeClass(status: ScheduleRunDto["status"]): string {
       </template>
     </PageEditorHeader>
 
-    <div class="min-h-0 flex-1 overflow-auto">
-      <div class="mx-auto flex w-full max-w-5xl flex-col gap-5 px-4 py-5">
+    <!-- 内容区：上半概览定高，下半历史主从分栏吃满剩余视口 -->
+    <div class="min-h-0 flex-1 overflow-hidden">
+      <div class="mx-auto flex h-full w-full max-w-6xl flex-col gap-6 px-5 py-5">
         <!-- 详情骨架屏 -->
         <div
           v-if="loading && !schedule"
           role="status"
           aria-busy="true"
           :aria-label="t('schedulesLoading')"
-          class="flex flex-col gap-4"
+          class="flex min-h-0 flex-1 flex-col gap-6"
         >
-          <div class="flex flex-col gap-3 rounded-xl border border-rule bg-paper p-4">
-            <UiSkeleton rounded="md" class="h-5 w-48" />
-            <UiSkeleton rounded="md" class="h-4 w-72" />
-            <UiSkeleton rounded="lg" class="h-16 w-full" />
+          <div
+            class="flex shrink-0 flex-col gap-3 rounded-xl border border-rule bg-paper px-3.5 py-3 md:flex-row md:items-center md:gap-4"
+          >
+            <div class="flex items-center gap-3 md:w-44">
+              <UiSkeleton rounded="full" class="size-10" />
+              <div class="flex flex-col gap-2">
+                <UiSkeleton rounded="md" class="h-4 w-24" />
+                <UiSkeleton rounded="md" class="h-3 w-28" />
+              </div>
+            </div>
+            <div class="flex min-w-0 flex-1 gap-1.5">
+              <UiSkeleton rounded="lg" class="h-11 flex-1" />
+              <UiSkeleton rounded="lg" class="h-11 flex-1" />
+              <UiSkeleton rounded="lg" class="h-11 flex-1" />
+            </div>
+            <UiSkeleton rounded="lg" class="h-8 w-28 shrink-0 self-end md:self-center" />
           </div>
-          <div class="grid gap-4 md:grid-cols-[16rem_minmax(0,1fr)]">
-            <UiSkeleton rounded="xl" class="h-56 w-full" />
-            <UiSkeleton rounded="xl" class="h-56 w-full" />
+          <div class="grid min-h-0 flex-1 gap-3 md:grid-cols-[18rem_minmax(0,1fr)]">
+            <UiSkeleton rounded="xl" class="h-full min-h-40 w-full" />
+            <UiSkeleton rounded="xl" class="h-full min-h-40 w-full" />
           </div>
         </div>
 
         <!-- 错误回退提示 -->
         <div
           v-else-if="!schedule"
-          class="rounded-xl border border-rule bg-paper p-6 text-center text-sm text-muted-foreground"
+          class="rounded-xl border border-rule bg-paper px-6 py-12 text-center text-sm text-muted-foreground"
         >
           {{ loadError || t("schedulesEmptyTitle") }}
         </div>
 
         <template v-else>
-          <!-- 上半区：任务配置概览卡片 -->
-          <section class="flex flex-col gap-3.5 rounded-xl border border-rule bg-paper p-4">
-            <div class="flex flex-wrap items-center justify-between gap-3">
-              <div class="flex min-w-0 items-center gap-3">
+          <!-- 上半区：左归属 · 中均分类型流 · 右启停/编辑（单带横贯，避免空腔） -->
+          <section
+            data-testid="schedule-detail-overview"
+            class="shrink-0 rounded-xl border border-rule bg-paper px-3.5 py-3"
+          >
+            <div
+              class="flex flex-col gap-3 md:flex-row md:items-center md:gap-4"
+            >
+              <!-- 左：归属 meta（窄列，不与流程抢宽） -->
+              <div class="flex min-w-0 shrink-0 items-center gap-3 md:w-40 lg:w-44">
                 <template v-if="targetDisplay?.kind === 'group'">
                   <GroupAvatar
                     :faces="targetDisplay.groupFaces ?? []"
@@ -399,24 +573,64 @@ function runStatusBadgeClass(status: ScheduleRunDto["status"]): string {
                     :avatar-url="targetDisplay.avatarUrl"
                   />
                 </template>
-                <div class="flex min-w-0 flex-col">
+                <div class="flex min-w-0 flex-col gap-0.5">
                   <span class="truncate text-sm font-semibold text-foreground">
                     {{ targetDisplay?.label }}
                   </span>
-                  <span class="text-xs text-muted-foreground">
-                    {{ formatScheduleTrigger(schedule.trigger) }} ·
-                    {{
-                      schedule.enabled && schedule.nextRunAt
-                        ? tf("schedulesNextRun", {
-                            time: formatScheduleTimestamp(schedule.nextRunAt),
-                          })
-                        : t("schedulesNextRunPaused")
-                    }}
+                  <span class="truncate text-xs text-muted-foreground">
+                    {{ nextRunLabel }}
                   </span>
                 </div>
               </div>
 
-              <div class="flex items-center gap-2.5">
+              <!-- 中：触发 → 执行 → 归属，阶段均分铺满 -->
+              <div
+                data-testid="schedule-detail-flow"
+                class="flex min-w-0 flex-1 items-stretch gap-1.5"
+                role="list"
+                :aria-label="t('schedulesDetailFlowAria')"
+              >
+                <template v-for="(stage, stageIndex) in flowStages" :key="`stage-${stageIndex}`">
+                  <ChevronRightIcon
+                    v-if="stageIndex > 0"
+                    class="mt-3 size-3.5 shrink-0 self-center text-muted-foreground/55"
+                    aria-hidden="true"
+                  />
+                  <div
+                    class="flex min-w-0 flex-1 flex-wrap items-stretch gap-1.5"
+                    role="group"
+                  >
+                    <template v-for="(node, nodeIndex) in stage" :key="node.id">
+                      <span
+                        v-if="nodeIndex > 0"
+                        class="self-center px-0.5 text-[10px] font-medium text-muted-foreground"
+                      >
+                        {{ t("schedulesFlowOr") }}
+                      </span>
+                      <div
+                        role="listitem"
+                        :data-testid="`schedule-flow-${node.kind}`"
+                        class="flex min-w-0 flex-1 items-center gap-2.5 rounded-lg border border-rule bg-background px-3 py-2.5"
+                      >
+                        <component
+                          :is="node.icon"
+                          class="size-4 shrink-0 text-muted-foreground"
+                          aria-hidden="true"
+                        />
+                        <div class="flex min-w-0 flex-col leading-tight">
+                          <span class="text-[11px] text-muted-foreground">{{ node.hint }}</span>
+                          <span class="truncate text-sm font-medium text-foreground">
+                            {{ node.label }}
+                          </span>
+                        </div>
+                      </div>
+                    </template>
+                  </div>
+                </template>
+              </div>
+
+              <!-- 右：仅启停（编辑在顶栏） -->
+              <div class="flex shrink-0 items-center justify-end gap-2.5 md:pl-1">
                 <span class="text-xs text-muted-foreground">
                   {{ schedule.enabled ? t("schedulesEnabled") : t("schedulesPaused") }}
                 </span>
@@ -430,86 +644,11 @@ function runStatusBadgeClass(status: ScheduleRunDto["status"]): string {
                 />
               </div>
             </div>
-
-            <!-- 纯脚本直跑模式命令块 / AI 任务指令原文 -->
-            <div
-              v-if="schedule.executionMode === 'script' && schedule.command"
-              data-testid="schedule-detail-command"
-              class="flex flex-col gap-1.5 rounded-lg border border-rule bg-background px-3.5 py-2.5"
-            >
-              <div class="flex items-center gap-2">
-                <span class="rounded bg-muted px-1.5 py-0.5 text-[11px] font-medium text-foreground">
-                  {{ t("schedulesModeScriptBadge") }}
-                </span>
-                <span class="text-[11px] text-muted-foreground">
-                  {{ t("schedulesFieldCommand") }}
-                </span>
-              </div>
-              <code class="block whitespace-pre-wrap break-all font-mono text-xs text-foreground">
-                {{ schedule.command }}
-              </code>
-            </div>
-
-            <div
-              v-if="schedule.prompt || schedule.executionMode !== 'script'"
-              class="rounded-lg border border-rule bg-background px-3.5 py-2.5"
-            >
-              <p class="m-0 whitespace-pre-wrap text-xs leading-relaxed text-foreground/90">
-                {{ schedule.prompt }}
-              </p>
-            </div>
-
-            <!-- 任务依赖文件列表（存在绑定文件时展示） -->
-            <div
-              v-if="(schedule.files?.length ?? 0) > 0"
-              data-testid="schedule-detail-files"
-              class="flex flex-col gap-2 border-t border-rule pt-3"
-            >
-              <span class="text-xs font-semibold text-muted-foreground">
-                {{ t("schedulesDetailFiles") }}
-              </span>
-              <div class="flex flex-col gap-1.5">
-                <div
-                  v-for="file in schedule.files"
-                  :key="file.path"
-                  :data-testid="`schedule-detail-file-${file.path}`"
-                  class="flex items-center justify-between gap-3 rounded-lg border border-rule bg-background px-3 py-2"
-                >
-                  <div class="flex min-w-0 items-center gap-2">
-                    <FileCode2Icon class="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
-                    <span class="truncate font-mono text-xs font-medium text-foreground">
-                      ATTACHMENTS/{{ file.path }}
-                    </span>
-                    <span class="shrink-0 text-[11px] text-muted-foreground">
-                      {{ formatFileSize(file.size) }}
-                    </span>
-                  </div>
-                  <div class="flex shrink-0 items-center gap-1.5">
-                    <button
-                      type="button"
-                      class="inline-flex min-h-7 items-center gap-1 rounded-md border border-rule bg-paper px-2 text-xs text-foreground transition hover:bg-muted"
-                      @click="openArtifact(file)"
-                    >
-                      {{ t("schedulesOpenFile") }}
-                    </button>
-                    <button
-                      type="button"
-                      class="inline-flex min-h-7 items-center gap-1 rounded-md border border-rule bg-paper px-2 text-xs text-foreground transition hover:bg-muted"
-                      :title="revealLabel"
-                      @click="revealArtifact(file)"
-                    >
-                      <FolderOpenIcon class="size-3.5" aria-hidden="true" />
-                      <span>{{ revealLabel }}</span>
-                    </button>
-                  </div>
-                </div>
-              </div>
-            </div>
           </section>
 
-          <!-- 下半区：历史运行记录与选中记录详情 -->
-          <section class="flex flex-col gap-3">
-            <h2 class="m-0 text-sm font-semibold text-foreground">
+          <!-- 下半区：历史运行主从分栏（页面焦点） -->
+          <section class="flex min-h-0 flex-1 flex-col gap-3">
+            <h2 class="m-0 shrink-0 text-sm font-semibold text-foreground">
               {{ t("schedulesDetailRuns") }}
             </h2>
 
@@ -517,40 +656,48 @@ function runStatusBadgeClass(status: ScheduleRunDto["status"]): string {
             <div
               v-if="runs.length === 0"
               data-testid="schedule-runs-empty"
-              class="rounded-xl border border-rule bg-paper px-6 py-10 text-center text-xs text-muted-foreground"
+              class="flex min-h-0 flex-1 items-center justify-center rounded-xl border border-rule bg-paper px-6 py-16 text-center text-xs text-muted-foreground"
             >
               {{ t("schedulesRunsEmpty") }}
             </div>
 
-            <!-- 左侧时间线列表 + 右侧结果与产物面板 -->
-            <div v-else class="grid gap-4 md:grid-cols-[17rem_minmax(0,1fr)]">
-              <!-- Runs 列表（灰阶激活 bg-muted） -->
-              <div class="flex flex-col gap-1.5 rounded-xl border border-rule bg-paper p-2">
+            <!-- 左列表卡堆叠 · 右详情抬升面 -->
+            <div
+              v-else
+              class="grid min-h-0 flex-1 gap-3 md:grid-cols-[18rem_minmax(0,1fr)]"
+            >
+              <!-- Runs 列表：独立卡 + 灰阶激活 -->
+              <div
+                class="flex min-h-0 flex-col gap-2 overflow-y-auto pr-0.5"
+                role="list"
+                :aria-label="t('schedulesDetailRuns')"
+              >
                 <button
                   v-for="run in runs"
                   :key="run.id"
                   type="button"
+                  role="listitem"
                   :data-testid="`schedule-run-item-${run.id}`"
-                  class="flex flex-col gap-1 rounded-lg px-3 py-2.5 text-left transition"
+                  class="flex shrink-0 flex-col gap-1.5 rounded-xl border border-rule px-3.5 py-3 text-left outline-none transition focus-visible:ring-2 focus-visible:ring-accent/40"
                   :class="
                     selectedRun?.id === run.id
                       ? 'bg-muted text-foreground'
-                      : 'text-foreground hover:bg-muted/60'
+                      : 'bg-paper text-foreground hover:bg-muted'
                   "
                   @click="selectedRunId = run.id"
                 >
-                  <div class="flex items-center justify-between gap-2">
-                    <span class="text-xs font-medium">
+                  <div class="flex items-start justify-between gap-2">
+                    <span class="text-xs font-medium leading-snug">
                       {{ formatScheduleTimestamp(run.startedAt) }}
                     </span>
                     <span
-                      class="rounded-md px-1.5 py-0.5 text-[11px] font-medium"
+                      class="shrink-0 rounded-md px-1.5 py-0.5 text-[11px] font-medium"
                       :class="runStatusBadgeClass(run.status)"
                     >
                       {{ formatScheduleStatusLabel(run.status) }}
                     </span>
                   </div>
-                  <div class="flex items-center gap-2 text-[11px] text-muted-foreground">
+                  <div class="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px] text-muted-foreground">
                     <span>
                       {{
                         run.triggerSource === "manual"
@@ -558,21 +705,30 @@ function runStatusBadgeClass(status: ScheduleRunDto["status"]): string {
                           : t("schedulesRunSourceTimer")
                       }}
                     </span>
-                    <span v-if="formatRunDuration(run.startedAt, run.finishedAt)">
-                      · {{ tf("schedulesRunDuration", { duration: formatRunDuration(run.startedAt, run.finishedAt) }) }}
-                    </span>
+                    <template v-if="formatRunDuration(run.startedAt, run.finishedAt)">
+                      <span aria-hidden="true">·</span>
+                      <span>
+                        {{
+                          tf("schedulesRunDuration", {
+                            duration: formatRunDuration(run.startedAt, run.finishedAt),
+                          })
+                        }}
+                      </span>
+                    </template>
                   </div>
                 </button>
               </div>
 
-              <!-- 选中 Run 终态摘要与 ARTIFACT 产物 -->
+              <!-- 选中 Run：摘要 + ARTIFACT -->
               <div
                 v-if="selectedRun"
                 data-testid="schedule-run-detail"
-                class="flex min-w-0 flex-col gap-4 rounded-xl border border-rule bg-bubble p-4"
+                class="flex min-h-0 min-w-0 flex-col overflow-y-auto rounded-xl border border-rule bg-bubble"
               >
-                <div class="flex flex-wrap items-center justify-between gap-2 border-b border-rule pb-3">
-                  <div class="flex items-center gap-2">
+                <div
+                  class="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-rule px-5 py-3.5"
+                >
+                  <div class="flex flex-wrap items-center gap-2">
                     <span
                       class="rounded-md px-2 py-0.5 text-xs font-medium"
                       :class="runStatusBadgeClass(selectedRun.status)"
@@ -592,76 +748,81 @@ function runStatusBadgeClass(status: ScheduleRunDto["status"]): string {
                   </span>
                   <span
                     v-else-if="schedule.executionMode === 'script'"
-                    class="rounded bg-muted px-2 py-0.5 text-[11px] font-medium text-foreground"
+                    class="rounded-md bg-muted px-2 py-0.5 text-[11px] font-medium text-foreground"
                   >
                     {{ t("schedulesModeScriptBadge") }}
                   </span>
                 </div>
 
-                <!-- 错误原因提示 -->
-                <div
-                  v-if="selectedRun.error"
-                  class="rounded-lg border border-destructive/30 bg-destructive/10 px-3.5 py-2.5 text-xs text-destructive"
-                >
-                  {{ selectedRun.error }}
-                </div>
-
-                <!-- 终态 Markdown 回复摘要 -->
-                <div class="flex flex-col gap-2">
-                  <h3 class="m-0 text-xs font-semibold text-muted-foreground">
-                    {{ t("schedulesRunSummary") }}
-                  </h3>
-                  <div v-if="selectedRun.summary" class="text-sm text-foreground">
-                    <MarkdownBody :source="selectedRun.summary" />
-                  </div>
-                  <p v-else class="m-0 text-xs text-muted-foreground">
-                    {{ t("schedulesRunNoSummary") }}
-                  </p>
-                </div>
-
-                <!-- ARTIFACT 产物文件列表 -->
-                <div class="flex flex-col gap-2 border-t border-rule pt-3">
-                  <h3 class="m-0 text-xs font-semibold text-muted-foreground">
-                    {{ t("schedulesRunArtifacts") }}
-                  </h3>
+                <div class="flex flex-col gap-5 px-5 py-4">
+                  <!-- 错误原因 -->
                   <div
-                    v-if="selectedRun.artifacts.length === 0"
-                    class="text-xs text-muted-foreground"
+                    v-if="selectedRun.error"
+                    class="rounded-lg border border-destructive/30 bg-destructive/10 px-3.5 py-2.5 text-xs text-destructive"
                   >
-                    {{ t("schedulesRunNoArtifacts") }}
+                    {{ selectedRun.error }}
                   </div>
-                  <div v-else class="flex flex-col gap-1.5">
+
+                  <!-- 终态摘要 -->
+                  <div class="flex flex-col gap-2">
+                    <h3 class="m-0 text-xs font-semibold text-muted-foreground">
+                      {{ t("schedulesRunSummary") }}
+                    </h3>
+                    <div v-if="selectedRun.summary" class="text-sm leading-relaxed text-foreground">
+                      <MarkdownBody :source="selectedRun.summary" />
+                    </div>
+                    <p v-else class="m-0 text-xs text-muted-foreground">
+                      {{ t("schedulesRunNoSummary") }}
+                    </p>
+                  </div>
+
+                  <!-- ARTIFACT 产物 -->
+                  <div class="flex flex-col gap-2.5 border-t border-rule pt-4">
+                    <h3 class="m-0 text-xs font-semibold text-muted-foreground">
+                      {{ t("schedulesRunArtifacts") }}
+                    </h3>
                     <div
-                      v-for="art in selectedRun.artifacts"
-                      :key="art.path"
-                      class="flex items-center justify-between gap-3 rounded-lg border border-rule bg-paper px-3 py-2"
+                      v-if="selectedRun.artifacts.length === 0"
+                      class="text-xs text-muted-foreground"
                     >
-                      <div class="flex min-w-0 items-center gap-2">
-                        <FileTextIcon class="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
-                        <span class="truncate text-xs font-medium text-foreground">
-                          {{ art.path }}
-                        </span>
-                        <span class="shrink-0 text-[11px] text-muted-foreground">
-                          {{ formatFileSize(art.size) }}
-                        </span>
-                      </div>
-                      <div class="flex shrink-0 items-center gap-1.5">
-                        <button
-                          type="button"
-                          class="inline-flex min-h-7 items-center gap-1 rounded-md border border-rule bg-bubble px-2 text-xs text-foreground transition hover:bg-muted"
-                          @click="openArtifact(art)"
-                        >
-                          {{ t("schedulesOpenFile") }}
-                        </button>
-                        <button
-                          type="button"
-                          class="inline-flex min-h-7 items-center gap-1 rounded-md border border-rule bg-bubble px-2 text-xs text-foreground transition hover:bg-muted"
-                          :title="revealLabel"
-                          @click="revealArtifact(art)"
-                        >
-                          <FolderOpenIcon class="size-3.5" aria-hidden="true" />
-                          <span>{{ revealLabel }}</span>
-                        </button>
+                      {{ t("schedulesRunNoArtifacts") }}
+                    </div>
+                    <div v-else class="flex flex-col gap-2">
+                      <div
+                        v-for="art in selectedRun.artifacts"
+                        :key="art.path"
+                        class="flex items-center justify-between gap-3 rounded-lg border border-rule bg-paper px-3 py-2.5"
+                      >
+                        <div class="flex min-w-0 items-center gap-2">
+                          <FileTextIcon
+                            class="size-4 shrink-0 text-muted-foreground"
+                            aria-hidden="true"
+                          />
+                          <span class="truncate text-xs font-medium text-foreground">
+                            {{ art.path }}
+                          </span>
+                          <span class="shrink-0 text-[11px] text-muted-foreground">
+                            {{ formatFileSize(art.size) }}
+                          </span>
+                        </div>
+                        <div class="flex shrink-0 items-center gap-1.5">
+                          <button
+                            type="button"
+                            class="inline-flex min-h-7 items-center gap-1 rounded-md border border-rule bg-bubble px-2 text-xs text-foreground transition hover:bg-muted"
+                            @click="openArtifact(art)"
+                          >
+                            {{ t("schedulesOpenFile") }}
+                          </button>
+                          <button
+                            type="button"
+                            class="inline-flex min-h-7 items-center gap-1 rounded-md border border-rule bg-bubble px-2 text-xs text-foreground transition hover:bg-muted"
+                            :title="revealLabel"
+                            @click="revealArtifact(art)"
+                          >
+                            <FolderOpenIcon class="size-3.5" aria-hidden="true" />
+                            <span>{{ revealLabel }}</span>
+                          </button>
+                        </div>
                       </div>
                     </div>
                   </div>

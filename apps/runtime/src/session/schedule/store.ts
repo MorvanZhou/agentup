@@ -4,16 +4,30 @@ import path from "node:path";
 import { t, type UiLocale } from "../../i18n/index.js";
 import { shortId } from "../../ids/short-id.js";
 import { isBlockedPath, isInside } from "../workspace/project-roots.js";
-import { computeNextRunAt, defaultLocalTimezone, validateScheduleTrigger } from "./cron.js";
+import {
+  computeEarliestConditionNextAt,
+  computeEarliestNextRunAt,
+  defaultLocalTimezone,
+  validateScheduleTrigger,
+} from "./cron.js";
+import {
+  legacyScheduleToTask,
+  parseTaskDiskJson,
+  taskToScheduleCompat,
+  type TaskRecord,
+} from "./task-shape.js";
 import {
   MAX_SCHEDULE_FILES,
   MAX_SCHEDULE_SINGLE_FILE_BYTES,
   MAX_SCHEDULE_TOTAL_FILES_BYTES,
   ScheduleError,
+  isConditionTrigger,
   type ScheduleArtifactEntry,
   type ScheduleExecutionMode,
   type ScheduleFileEntry,
+  type ScheduleLaunchTarget,
   type ScheduleModelSpec,
+  type ScheduleProbeLog,
   type ScheduleRecord,
   type ScheduleRunMeta,
   type ScheduleRunStatus,
@@ -46,7 +60,10 @@ export type CreateScheduleInput = {
   executionMode?: ScheduleExecutionMode;
   command?: string;
   prompt?: string;
-  trigger: ScheduleTrigger;
+  /** 单个触发器（兼容）；与 triggers 二选一，triggers 优先。 */
+  trigger?: ScheduleTrigger;
+  /** 多触发器 OR；缺省则用 trigger。 */
+  triggers?: ScheduleTrigger[];
   model?: ScheduleModelSpec;
   unattendedAck: boolean;
   proposalKey?: string;
@@ -62,27 +79,81 @@ export type UpdateScheduleInput = {
   command?: string;
   prompt?: string;
   trigger?: ScheduleTrigger;
+  triggers?: ScheduleTrigger[];
   model?: ScheduleModelSpec;
   proposalKey?: string;
   now?: Date;
 };
 
+function normalizeTriggersInput(
+  trigger: ScheduleTrigger | undefined,
+  triggers: ScheduleTrigger[] | undefined,
+  fallbackTimezone?: string,
+): ScheduleTrigger[] {
+  const rawList =
+    Array.isArray(triggers) && triggers.length > 0
+      ? triggers
+      : trigger
+        ? [trigger]
+        : [];
+  if (rawList.length === 0) {
+    throw new ScheduleError("无效的触发规则", 400);
+  }
+  return rawList.map((item) => {
+    if (isConditionTrigger(item)) {
+      return validateScheduleTrigger(item);
+    }
+    return validateScheduleTrigger({
+      kind: item.kind,
+      expr: item.expr,
+      timezone: item.timezone || fallbackTimezone || defaultLocalTimezone(),
+    });
+  });
+}
+
 export class ScheduleStore {
   constructor(private readonly userDataRoot: string) {}
 
+  /** 权威落盘根：`users/<uid>/.runtime/tasks/`（S1 起）。 */
+  tasksRoot(userId: string): string {
+    return path.join(this.userDataRoot, "users", assertSafeId(userId, "userId"), ".runtime", "tasks");
+  }
+
+  /** 旧目录，仅迁移读取。 */
+  legacySchedulesRoot(userId: string): string {
+    return path.join(
+      this.userDataRoot,
+      "users",
+      assertSafeId(userId, "userId"),
+      ".runtime",
+      "schedules",
+    );
+  }
+
+  /** @deprecated 用 tasksRoot；保留别名避免外部引用瞬间断裂 */
   schedulesRoot(userId: string): string {
-    return path.join(this.userDataRoot, "users", assertSafeId(userId, "userId"), ".runtime", "schedules");
+    return this.tasksRoot(userId);
   }
 
   scheduleDir(userId: string, scheduleId: string): string {
-    return path.join(this.schedulesRoot(userId), assertSafeId(scheduleId, "scheduleId"));
+    const id = assertSafeId(scheduleId, "scheduleId");
+    const taskDir = path.join(this.tasksRoot(userId), id);
+    if (fs.existsSync(taskDir)) return taskDir;
+    const legacyDir = path.join(this.legacySchedulesRoot(userId), id);
+    if (fs.existsSync(legacyDir)) return legacyDir;
+    return taskDir;
   }
 
+  taskFile(userId: string, scheduleId: string): string {
+    return path.join(this.scheduleDir(userId, scheduleId), "task.json");
+  }
+
+  /** @deprecated 旧 schedule.json；迁移后不再写入 */
   scheduleFile(userId: string, scheduleId: string): string {
     return path.join(this.scheduleDir(userId, scheduleId), "schedule.json");
   }
 
-  /** 任务配置依赖文件夹：`users/<uid>/.runtime/schedules/<sid>/files/`。 */
+  /** 任务配置依赖文件夹：`users/<uid>/.runtime/tasks/<sid>/files/`。 */
   filesRoot(userId: string, scheduleId: string): string {
     return path.join(this.scheduleDir(userId, scheduleId), "files");
   }
@@ -107,17 +178,136 @@ export class ScheduleStore {
     return path.join(this.runDir(userId, scheduleId, runId), "workspace");
   }
 
+  /** 条件探针日志目录（与 runs 分离）。 */
+  probesRoot(userId: string, scheduleId: string): string {
+    return path.join(this.scheduleDir(userId, scheduleId), "probes");
+  }
+
+  probeFile(userId: string, scheduleId: string, probeId: string): string {
+    return path.join(this.probesRoot(userId, scheduleId), `${assertSafeId(probeId, "probeId")}.json`);
+  }
+
+  allocateProbeId(userId: string, scheduleId: string): string {
+    for (let i = 0; i < 8; i += 1) {
+      const id = shortId();
+      if (!fs.existsSync(this.probeFile(userId, scheduleId, id))) return id;
+    }
+    return `${shortId()}${Date.now().toString(36)}`;
+  }
+
+  saveProbe(log: ScheduleProbeLog): void {
+    atomicWriteJson(this.probeFile(log.userId, log.scheduleId, log.id), log);
+  }
+
+  listProbes(userId: string, scheduleId: string, limit = 50): ScheduleProbeLog[] {
+    const root = this.probesRoot(userId, scheduleId);
+    if (!fs.existsSync(root)) return [];
+    const logs: ScheduleProbeLog[] = [];
+    for (const entry of fs.readdirSync(root, { withFileTypes: true })) {
+      if (!entry.isFile() || !entry.name.endsWith(".json")) continue;
+      const raw = readJsonSafe<ScheduleProbeLog>(path.join(root, entry.name));
+      if (raw && typeof raw.id === "string") logs.push(raw);
+    }
+    logs.sort((a, b) => b.startedAt.localeCompare(a.startedAt));
+    return logs.slice(0, Math.max(1, limit));
+  }
+
   listUserIds(): string[] {
     const usersDir = path.join(this.userDataRoot, "users");
     if (!fs.existsSync(usersDir)) return [];
     const out: string[] = [];
     for (const entry of fs.readdirSync(usersDir, { withFileTypes: true })) {
       if (!entry.isDirectory() || !SAFE_ID_RE.test(entry.name)) continue;
-      if (fs.existsSync(path.join(usersDir, entry.name, ".runtime", "schedules"))) {
+      const runtime = path.join(usersDir, entry.name, ".runtime");
+      if (
+        fs.existsSync(path.join(runtime, "tasks")) ||
+        fs.existsSync(path.join(runtime, "schedules"))
+      ) {
         out.push(entry.name);
       }
     }
     return out;
+  }
+
+  /**
+   * 若仅有旧 `schedules/<id>/`，整目录迁到 `tasks/<id>/` 并写入 `task.json`。
+   * 已是 tasks 权威则只保证能读出 TaskRecord。
+   */
+  ensureMigratedToTask(userId: string, scheduleId: string): TaskRecord | null {
+    const id = assertSafeId(scheduleId, "scheduleId");
+    const uid = assertSafeId(userId, "userId");
+    const taskDir = path.join(this.tasksRoot(uid), id);
+    const taskJsonPath = path.join(taskDir, "task.json");
+    if (fs.existsSync(taskJsonPath)) {
+      const parsed = readJsonSafe<unknown>(taskJsonPath);
+      if (!parsed) return null;
+      try {
+        return parseTaskDiskJson(parsed);
+      } catch {
+        return null;
+      }
+    }
+
+    const legacyDir = path.join(this.legacySchedulesRoot(uid), id);
+    const legacyJsonPath = path.join(legacyDir, "schedule.json");
+    if (!fs.existsSync(legacyJsonPath)) return null;
+
+    const legacyRaw = readJsonSafe<unknown>(legacyJsonPath);
+    if (!legacyRaw) return null;
+    let task: TaskRecord;
+    try {
+      task = parseTaskDiskJson(legacyRaw);
+    } catch {
+      return null;
+    }
+
+    fs.mkdirSync(this.tasksRoot(uid), { recursive: true });
+    if (fs.existsSync(taskDir)) {
+      // 目标已存在但无 task.json：把 legacy 内容合并进现目录后删旧树
+      this.copyDirSparse(legacyDir, taskDir);
+      fs.rmSync(legacyDir, { recursive: true, force: true });
+    } else {
+      fs.renameSync(legacyDir, taskDir);
+    }
+    atomicWriteJson(path.join(taskDir, "task.json"), task);
+    const leftoverSchedule = path.join(taskDir, "schedule.json");
+    if (fs.existsSync(leftoverSchedule)) {
+      fs.unlinkSync(leftoverSchedule);
+    }
+    return task;
+  }
+
+  private copyDirSparse(src: string, dest: string): void {
+    fs.mkdirSync(dest, { recursive: true });
+    for (const entry of fs.readdirSync(src, { withFileTypes: true })) {
+      const from = path.join(src, entry.name);
+      const to = path.join(dest, entry.name);
+      if (entry.isDirectory()) {
+        this.copyDirSparse(from, to);
+      } else if (!fs.existsSync(to)) {
+        fs.copyFileSync(from, to);
+      }
+    }
+  }
+
+  private listTaskIds(userId: string): string[] {
+    const ids = new Set<string>();
+    const collect = (root: string) => {
+      if (!fs.existsSync(root)) return;
+      for (const entry of fs.readdirSync(root, { withFileTypes: true })) {
+        if (!entry.isDirectory() || !SAFE_ID_RE.test(entry.name)) continue;
+        ids.add(entry.name);
+      }
+    };
+    collect(this.tasksRoot(userId));
+    collect(this.legacySchedulesRoot(userId));
+    return [...ids];
+  }
+
+  private readTaskOrThrow(userId: string, scheduleId: string, locale: UiLocale): TaskRecord {
+    const migrated = this.ensureMigratedToTask(userId, scheduleId);
+    if (migrated) return migrated;
+    throw new ScheduleError(t("schedule.notFound", locale), 404);
   }
 
   create(input: CreateScheduleInput): ScheduleRecord {
@@ -144,11 +334,8 @@ export class ScheduleStore {
     }
 
     const scope = validateScope(input.scope);
-    const trigger = validateScheduleTrigger({
-      kind: input.trigger.kind,
-      expr: input.trigger.expr,
-      timezone: input.trigger.timezone || defaultLocalTimezone(),
-    });
+    const triggers = normalizeTriggersInput(input.trigger, input.triggers);
+    const trigger = triggers[0]!;
     const model = validateModelSpec(input.model ?? { mode: "inherit" });
     const enabled = input.enabled !== false;
     const now = input.now ?? new Date();
@@ -166,10 +353,12 @@ export class ScheduleStore {
       ...(command ? { command } : {}),
       prompt,
       trigger,
+      triggers,
       model,
       unattendedAckAt: nowIso,
       ...(proposalKey ? { appliedProposalKeys: [proposalKey] } : {}),
-      nextRunAt: enabled ? computeNextRunAt(trigger, now) : null,
+      nextRunAt: enabled ? computeEarliestNextRunAt(triggers, now) : null,
+      conditionNextAt: enabled ? computeEarliestConditionNextAt(triggers, now) : null,
       lastRunAt: null,
       lastRunStatus: null,
       createdAt: nowIso,
@@ -180,29 +369,18 @@ export class ScheduleStore {
   }
 
   get(userId: string, scheduleId: string, locale: UiLocale = "zh"): ScheduleRecord {
-    const file = this.scheduleFile(userId, scheduleId);
-    if (!fs.existsSync(file)) {
-      throw new ScheduleError(t("schedule.notFound", locale), 404);
-    }
-    const parsed = readJsonSafe<ScheduleRecord>(file);
-    if (!parsed) {
-      throw new ScheduleError(t("schedule.notFound", locale), 404);
-    }
-    return parsed;
+    return taskToScheduleCompat(this.readTaskOrThrow(userId, scheduleId, locale));
   }
 
   list(
     userId: string,
     filter?: { agentId?: string; groupId?: string },
   ): ScheduleRecord[] {
-    const root = this.schedulesRoot(userId);
-    if (!fs.existsSync(root)) return [];
     const items: ScheduleRecord[] = [];
-    for (const entry of fs.readdirSync(root, { withFileTypes: true })) {
-      if (!entry.isDirectory() || !SAFE_ID_RE.test(entry.name)) continue;
-      const file = path.join(root, entry.name, "schedule.json");
-      const rec = readJsonSafe<ScheduleRecord>(file);
-      if (!rec) continue;
+    for (const id of this.listTaskIds(userId)) {
+      const task = this.ensureMigratedToTask(userId, id);
+      if (!task) continue;
+      const rec = taskToScheduleCompat(task);
       if (filter?.agentId) {
         const matchAgent = rec.scope.type === "agent" && rec.scope.agentId === filter.agentId;
         if (!matchAgent) continue;
@@ -264,27 +442,42 @@ export class ScheduleStore {
     }
 
     const scope = patch.scope !== undefined ? validateScope(patch.scope) : current.scope;
-    const triggerChanged = patch.trigger !== undefined;
-    const trigger = triggerChanged
-      ? validateScheduleTrigger({
-          kind: patch.trigger!.kind,
-          expr: patch.trigger!.expr,
-          timezone: patch.trigger!.timezone || current.trigger.timezone || defaultLocalTimezone(),
-        })
-      : current.trigger;
+    const triggerChanged = patch.trigger !== undefined || patch.triggers !== undefined;
+    const currentTriggers =
+      Array.isArray(current.triggers) && current.triggers.length > 0
+        ? current.triggers
+        : [current.trigger];
+    const fallbackTz =
+      (!isConditionTrigger(current.trigger) && current.trigger.timezone) ||
+      defaultLocalTimezone();
+    const triggers = triggerChanged
+      ? normalizeTriggersInput(patch.trigger, patch.triggers, fallbackTz)
+      : currentTriggers.map((item) => validateScheduleTrigger(item));
+    const trigger = triggers[0]!;
     const model = patch.model !== undefined ? validateModelSpec(patch.model) : current.model;
     const enabled = patch.enabled !== undefined ? Boolean(patch.enabled) : current.enabled;
 
     let nextRunAt = current.nextRunAt;
+    let conditionNextAt = current.conditionNextAt ?? null;
     if (!enabled) {
       nextRunAt = null;
+      conditionNextAt = null;
     } else if (
       !current.enabled ||
       triggerChanged ||
       !nextRunAt ||
       Date.parse(nextRunAt) <= now.getTime()
     ) {
-      nextRunAt = computeNextRunAt(trigger, now);
+      nextRunAt = computeEarliestNextRunAt(triggers, now);
+    }
+    if (
+      enabled &&
+      (triggerChanged ||
+        !current.enabled ||
+        !conditionNextAt ||
+        Date.parse(conditionNextAt) <= now.getTime())
+    ) {
+      conditionNextAt = computeEarliestConditionNextAt(triggers, now);
     }
 
     const proposalKey = typeof patch.proposalKey === "string" ? patch.proposalKey.trim().slice(0, 160) : "";
@@ -302,9 +495,11 @@ export class ScheduleStore {
       command: command || undefined,
       prompt,
       trigger,
+      triggers,
       model,
       ...(mergedKeys.length > 0 ? { appliedProposalKeys: mergedKeys } : {}),
       nextRunAt,
+      conditionNextAt,
       updatedAt: nowIso,
     };
     this.save(updated);
@@ -312,15 +507,33 @@ export class ScheduleStore {
   }
 
   save(record: ScheduleRecord): void {
-    atomicWriteJson(this.scheduleFile(record.userId, record.id), record);
+    const uid = assertSafeId(record.userId, "userId");
+    const id = assertSafeId(record.id, "scheduleId");
+    // 若仍停在 legacy 目录，先迁走再写 task.json，避免双份
+    this.ensureMigratedToTask(uid, id);
+    const taskDir = path.join(this.tasksRoot(uid), id);
+    fs.mkdirSync(taskDir, { recursive: true });
+    const task = legacyScheduleToTask(record);
+    atomicWriteJson(path.join(taskDir, "task.json"), task);
+    const leftover = path.join(taskDir, "schedule.json");
+    if (fs.existsSync(leftover)) fs.unlinkSync(leftover);
+    const legacyDir = path.join(this.legacySchedulesRoot(uid), id);
+    if (fs.existsSync(legacyDir)) {
+      fs.rmSync(legacyDir, { recursive: true, force: true });
+    }
   }
 
   delete(userId: string, scheduleId: string, locale: UiLocale = "zh"): void {
-    const dir = this.scheduleDir(userId, scheduleId);
-    if (!fs.existsSync(dir)) {
+    const uid = assertSafeId(userId, "userId");
+    const id = assertSafeId(scheduleId, "scheduleId");
+    const taskDir = path.join(this.tasksRoot(uid), id);
+    const legacyDir = path.join(this.legacySchedulesRoot(uid), id);
+    const existed = fs.existsSync(taskDir) || fs.existsSync(legacyDir);
+    if (!existed) {
       throw new ScheduleError(t("schedule.notFound", locale), 404);
     }
-    fs.rmSync(dir, { recursive: true, force: true });
+    if (fs.existsSync(taskDir)) fs.rmSync(taskDir, { recursive: true, force: true });
+    if (fs.existsSync(legacyDir)) fs.rmSync(legacyDir, { recursive: true, force: true });
   }
 
   allocateRunId(userId: string, scheduleId: string): string {
@@ -336,15 +549,18 @@ export class ScheduleStore {
     scheduleId: string;
     triggerSource: "timer" | "manual";
     startedAt?: string;
+    launchTarget?: ScheduleLaunchTarget;
   }): ScheduleRunMeta {
     const startedAt = input.startedAt ?? new Date().toISOString();
     const id = this.allocateRunId(input.userId, input.scheduleId);
+    const launchTarget = input.launchTarget ?? "isolated";
     const meta: ScheduleRunMeta = {
       id,
       scheduleId: input.scheduleId,
       userId: input.userId,
       status: "running",
       triggerSource: input.triggerSource,
+      launchTarget,
       summary: null,
       error: null,
       modelRef: null,
@@ -602,7 +818,7 @@ export class ScheduleStore {
   }
 
   /**
-   * 每次运行前将 `schedules/<id>/files/` 快照复制到 `runs/<runId>/workspace/ATTACHMENTS/`，
+   * 每次运行前将 `tasks/<id>/files/` 快照复制到 `runs/<runId>/workspace/ATTACHMENTS/`，
    * 既保证单次运行在 `processCwd` 内合法读取/执行，又保护任务配置母本不被运行期改写。
    */
   stageFilesIntoRunWorkspace(
@@ -680,19 +896,39 @@ export class ScheduleStore {
         }
 
         let nextRunAt = record.nextRunAt;
+        let conditionNextAt = record.conditionNextAt ?? null;
         if (record.enabled) {
+          const list =
+            Array.isArray(record.triggers) && record.triggers.length > 0
+              ? record.triggers
+              : [record.trigger];
           if (!nextRunAt || Date.parse(nextRunAt) <= now.getTime()) {
             try {
-              nextRunAt = computeNextRunAt(record.trigger, now);
+              nextRunAt = computeEarliestNextRunAt(list, now);
               dirtyRecord = true;
             } catch {
               nextRunAt = null;
               dirtyRecord = true;
             }
           }
-        } else if (nextRunAt !== null) {
-          nextRunAt = null;
-          dirtyRecord = true;
+          if (!conditionNextAt || Date.parse(conditionNextAt) <= now.getTime()) {
+            try {
+              conditionNextAt = computeEarliestConditionNextAt(list, now);
+              dirtyRecord = true;
+            } catch {
+              conditionNextAt = null;
+              dirtyRecord = true;
+            }
+          }
+        } else {
+          if (nextRunAt !== null) {
+            nextRunAt = null;
+            dirtyRecord = true;
+          }
+          if (conditionNextAt !== null) {
+            conditionNextAt = null;
+            dirtyRecord = true;
+          }
         }
 
         if (dirtyRecord) {
@@ -700,6 +936,7 @@ export class ScheduleStore {
             ...record,
             lastRunStatus: nextStatus,
             nextRunAt,
+            conditionNextAt,
             updatedAt: nowIso,
           });
         }
@@ -751,7 +988,9 @@ export class ScheduleStore {
   private allocateScheduleId(userId: string): string {
     for (let i = 0; i < 16; i += 1) {
       const id = shortId();
-      if (!fs.existsSync(this.scheduleDir(userId, id))) return id;
+      const inTasks = fs.existsSync(path.join(this.tasksRoot(userId), id));
+      const inLegacy = fs.existsSync(path.join(this.legacySchedulesRoot(userId), id));
+      if (!inTasks && !inLegacy) return id;
     }
     return `${shortId()}${Date.now().toString(36)}`;
   }

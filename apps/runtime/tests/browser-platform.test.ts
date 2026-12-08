@@ -65,6 +65,10 @@ it("defaults to guest CDP args with theater init-script via bridge", () => {
   expect(stdio.exposure).toBe("deferred");
   const systemArgs = JSON.parse(stdio.env.AGENTUP_BROWSER_SYSTEM_UPSTREAM_ARGS_JSON) as string[];
   expect(systemArgs).toEqual(expect.arrayContaining(["--browser", "--user-data-dir"]));
+  expect(stdio.env.AGENTUP_BROWSER_SCOPE).toBeUndefined();
+
+  const scoped = browserStdioConfig(root, host, { browserScope: "weather" });
+  expect(scoped.env.AGENTUP_BROWSER_SCOPE).toBe("weather");
 });
 
 it("legacy system switch keeps headed chrome profile", () => {

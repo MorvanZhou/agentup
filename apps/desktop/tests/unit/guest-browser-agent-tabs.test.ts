@@ -12,6 +12,9 @@ const {
   AGENT_TAB_ID,
   formatAgentTabsListText,
   isAgentGuestId,
+  isHumanBrowserGuestId,
+  isSidebarBrowserGuestId,
+  isTheaterGuestRole,
   newAgentTabId,
   nextCurrentAfterClose,
   registerAgentTabId,
@@ -25,6 +28,9 @@ const {
     currentId: string,
   ) => string;
   isAgentGuestId: (id: string | null | undefined) => boolean;
+  isHumanBrowserGuestId: (id: string | null | undefined) => boolean;
+  isSidebarBrowserGuestId: (id: string | null | undefined) => boolean;
+  isTheaterGuestRole: (role: string | null | undefined, id: string | null | undefined) => boolean;
   newAgentTabId: () => string;
   nextCurrentAfterClose: (
     tabIdsBefore: string[],
@@ -46,11 +52,30 @@ const {
 };
 
 describe("guest-browser agent-tabs", () => {
-  it("识别 agent-active 与 agent-tab-*", () => {
+  it("识别 agent-active、agent-scope-* 与 agent-tab-*", () => {
     expect(isAgentGuestId(AGENT_TAB_ID)).toBe(true);
     expect(isAgentGuestId("agent-tab-abc")).toBe(true);
+    expect(isAgentGuestId("agent-scope-weather-abcd1234")).toBe(true);
     expect(isAgentGuestId("browser-browser-1")).toBe(false);
     expect(newAgentTabId().startsWith("agent-tab-")).toBe(true);
+  });
+
+  it("剧场 role 门控：仅 Agent 系；人工 role=human 恒 false（adopted 由宿主 entry 另判）", () => {
+    expect(isTheaterGuestRole("agent", AGENT_TAB_ID)).toBe(true);
+    expect(isTheaterGuestRole(undefined, "agent-tab-1")).toBe(true);
+    expect(isTheaterGuestRole("human", "browser-browser-1")).toBe(false);
+    expect(isTheaterGuestRole("preview", "preview-r1")).toBe(false);
+    expect(isTheaterGuestRole("human", AGENT_TAB_ID)).toBe(false);
+  });
+
+  it("侧栏操作池含人工 browser-*；register 不再丢弃人手 Tab", () => {
+    expect(isHumanBrowserGuestId("browser-browser-1")).toBe(true);
+    expect(isSidebarBrowserGuestId("browser-browser-1")).toBe(true);
+    expect(isSidebarBrowserGuestId("preview-x")).toBe(false);
+    expect(registerAgentTabId([AGENT_TAB_ID], "browser-browser-1")).toEqual([
+      AGENT_TAB_ID,
+      "browser-browser-1",
+    ]);
   });
 
   it("register / select / close 回落当前页", () => {

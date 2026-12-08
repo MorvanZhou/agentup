@@ -10,7 +10,7 @@ import {
   createPlatformPinState,
   ensurePinnedPlatformSuites,
   expandPlatformMcpSuites,
-  mergePlatformDeferredCallables,
+  mergePinnedIntoLoopContext,
   parsePlatformToolNotFound,
   pinnedPlatformToolsReady,
   platformMcpPrefix,
@@ -18,7 +18,9 @@ import {
   preferComputerSuite,
   queryWantsComputer,
   queryWantsPlaywright,
+  prefixBrowserScreenshotHint,
   prefixComputerScreenshotHint,
+  resolvePinnedPlatformLoopTools,
   rewritePlatformToolNotFound,
   rewriteToolSearchResult,
   seedPinsFromMessages,
@@ -261,7 +263,31 @@ describe("rewriteToolSearchResult", () => {
     ]);
     expect(out?.content[0]?.text).toContain("mcp__browser__browser_navigate");
     expect(out?.content[0]?.text).toContain("do not call mcp__playwright__*");
+    expect(out?.content[0]?.text).toContain("do not search disk for PNGs");
+    expect(out?.content[0]?.text).toContain("browser_console_messages");
     expect(out?.content[0]?.text).not.toContain("mcp__playwright__browser_click");
+  });
+
+  it("曾 pin computer 后搜 browser 仍改写为 headed browser（不被 computer pin 挡住）", () => {
+    // 开发小队事故：先 computer 套件，再搜 browser… 文案仍落 computer / 裸 playwright
+    const state = createPlatformPinState();
+    state.pinned.add("mcp__computer__");
+    state.lastSearchQuery = "browser open url new tab navigate";
+    const pi = {
+      getAllTools: () => infos,
+      getActiveTools: () => ["mcp__computer__list_apps", "mcp__computer__click"],
+    };
+    const out = rewriteToolSearchResult(
+      {
+        content: [{ type: "text", text: "Loaded computer…" }],
+        details: { loaded: ["mcp__computer__list_apps", "mcp__computer__click"] },
+      },
+      pi,
+      state,
+    );
+    expect(out?.content[0]?.text).toContain("platform headed browser suite");
+    expect(out?.content[0]?.text).toContain("mcp__browser__browser_navigate");
+    expect(out?.details.loaded?.some((n) => n.startsWith("mcp__computer__"))).toBe(false);
   });
 
   it("带图的 computer 结果前缀提醒只认 inline image、禁 OS 截屏", () => {
@@ -284,13 +310,14 @@ describe("rewriteToolSearchResult", () => {
     expect(out?.details).toEqual({ server: "computer", tool: "get_app_state" });
   });
 
-  it("无图或非 computer 工具不加截屏前缀；已加过不重复", () => {
+  it("无图或非 computer 工具不加 computer 截屏前缀；已加过不重复", () => {
     expect(
       prefixComputerScreenshotHint({
         toolName: "mcp__computer__list_apps",
         content: [{ type: "text", text: "WeChat — running" }],
       }),
     ).toBeUndefined();
+    // browser 带图走 prefixBrowserScreenshotHint，不由 computer 前缀处理
     expect(
       prefixComputerScreenshotHint({
         toolName: "mcp__browser__browser_take_screenshot",
@@ -305,6 +332,55 @@ describe("rewriteToolSearchResult", () => {
     expect(
       prefixComputerScreenshotHint({
         toolName: "mcp__computer__click",
+        content: once!.content as Array<{ type: string; text?: string }>,
+      }),
+    ).toBeUndefined();
+  });
+
+  it("带图的 browser 结果前缀提醒读本条 image、勿满盘搜 PNG", () => {
+    const out = prefixBrowserScreenshotHint({
+      toolName: "mcp__browser__browser_take_screenshot",
+      content: [
+        { type: "text", text: "### Result\nTook guest screenshot" },
+        { type: "image", data: "abc", mimeType: "image/png" },
+      ],
+      details: { server: "browser", tool: "browser_take_screenshot" },
+    });
+    expect(out?.content[0]).toEqual(
+      expect.objectContaining({ type: "text", text: expect.stringContaining("inline image") }),
+    );
+    expect(out?.content[0]).toEqual(
+      expect.objectContaining({ type: "text", text: expect.stringContaining("Do not search disk") }),
+    );
+    expect(out?.content[0]).toEqual(
+      expect.objectContaining({ type: "text", text: expect.stringContaining("mcp__browser__*") }),
+    );
+    expect(out?.content[1]).toEqual({ type: "text", text: "### Result\nTook guest screenshot" });
+    expect(out?.content[2]).toEqual({ type: "image", data: "abc", mimeType: "image/png" });
+    expect(out?.details).toEqual({ server: "browser", tool: "browser_take_screenshot" });
+  });
+
+  it("browser 无图不加前缀；已加过不重复；computer 带图不走 browser 前缀", () => {
+    expect(
+      prefixBrowserScreenshotHint({
+        toolName: "mcp__browser__browser_navigate",
+        content: [{ type: "text", text: "Navigated to https://example.com" }],
+      }),
+    ).toBeUndefined();
+    expect(
+      prefixBrowserScreenshotHint({
+        toolName: "mcp__computer__get_app_state",
+        content: [{ type: "image", data: "x", mimeType: "image/png" }],
+      }),
+    ).toBeUndefined();
+    const once = prefixBrowserScreenshotHint({
+      toolName: "mcp__browser__browser_take_screenshot",
+      content: [{ type: "image", data: "x", mimeType: "image/png" }],
+    });
+    expect(once).toBeDefined();
+    expect(
+      prefixBrowserScreenshotHint({
+        toolName: "mcp__browser__browser_take_screenshot",
         content: once!.content as Array<{ type: string; text?: string }>,
       }),
     ).toBeUndefined();
@@ -362,7 +438,12 @@ describe("rewriteToolSearchResult", () => {
       expect(text).toContain("Do NOT use `mcp__playwright__*`");
     } finally {
       setPlatformMcpUserDataRoot("");
-      fs.rmSync(root, { recursive: true, force: true });
+      // Win：偶发文件锁；断言已过，清不掉不挡结果
+      try {
+        fs.rmSync(root, { recursive: true, force: true });
+      } catch {
+        /* EPERM 等 */
+      }
     }
   });
 });
@@ -451,15 +532,17 @@ describe("回归：关窗后不得拐去无头 playwright", () => {
     expect(rewritten?.content[0]?.text).not.toMatch(/mcp__playwright__browser_/);
   });
 
-  it("snapshot 救援：声明集被清空后仍能从 deferred callables 找回 browser", () => {
+  it("snapshot 救援：已 pin 时声明集被清空仍能从 callables 找回 browser", () => {
     // 对应 transcript toolsRemoved 整套后 createContextSnapshot 只剩内置工具
     const declared = [{ name: "bash" }, { name: "tool_search" }];
     const callables = all.map((name) => ({ name }));
-    const merged = mergePlatformDeferredCallables(declared, callables);
+    const pinned = new Set(["mcp__browser__"] as const);
+    const merged = resolvePinnedPlatformLoopTools(declared, callables, pinned);
     expect(merged.map((t) => t.name)).toEqual(
       expect.arrayContaining(["mcp__browser__browser_navigate", "mcp__browser__browser_click"]),
     );
-    // 可执行集有了，模型点名 mcp__browser__* 才进得了 bridge → 才会重开有窗
+    // 未 pin 的 playwright 不得盲并
+    expect(merged.map((t) => t.name).some((n) => n.startsWith("mcp__playwright__"))).toBe(false);
   });
 });
 
@@ -482,7 +565,7 @@ describe("平台工具 not found 自愈", () => {
     expect(parsePlatformToolNotFound("ok")).toBeUndefined();
   });
 
-  it("registry 已有套件：钉住、写回 active、改写为立刻重试", () => {
+  it("registry 已有套件：钉住、写回 active；文案指向下一 LLM 轮 prepare 合并（非立刻同参）", () => {
     const state = createPlatformPinState();
     const setActive = vi.fn();
     const out = rewritePlatformToolNotFound(
@@ -505,8 +588,64 @@ describe("平台工具 not found 自愈", () => {
       expect.arrayContaining(["mcp__browser__browser_navigate", "mcp__browser__browser_click"]),
     );
     expect(out?.details.healed).toBe(true);
-    expect(out?.content[0]?.text).toContain("Call the SAME tool again immediately");
+    expect(out?.content[0]?.text).toMatch(/next model turn|prepareRequest|prepareNextTurn/i);
+    expect(out?.content[0]?.text).not.toMatch(/Call the SAME tool again immediately/i);
     expect(out?.content[0]?.text).toMatch(/do NOT switch to mcp__playwright__/i);
+  });
+
+  it("已在 active：不改写（真执行错误，禁止盖成 heal 死循环）", () => {
+    const state = createPlatformPinState();
+    const out = rewritePlatformToolNotFound(
+      {
+        toolName: "mcp__browser__browser_navigate",
+        isError: true,
+        content: [{ type: "text", text: "Error: Tool mcp__browser__browser_navigate not found" }],
+      },
+      {
+        getAllTools: () => all.map((name) => ({ name, description: name })),
+        getActiveTools: () => ["bash", "mcp__browser__browser_navigate", "mcp__browser__browser_tabs"],
+        setActiveTools: vi.fn(),
+      },
+      state,
+    );
+    expect(out).toBeUndefined();
+  });
+
+  it("真 MCP details.server：不改写（保留 guest/上游错误）", () => {
+    const state = createPlatformPinState();
+    const out = rewritePlatformToolNotFound(
+      {
+        toolName: "mcp__browser__browser_navigate",
+        isError: true,
+        content: [{ type: "text", text: "Error: Tool mcp__browser__browser_navigate not found" }],
+        details: { server: "browser", tool: "browser_navigate" },
+      },
+      {
+        getAllTools: () => all.map((name) => ({ name, description: name })),
+        getActiveTools: () => ["bash", "tool_search"],
+        setActiveTools: vi.fn(),
+      },
+      state,
+    );
+    expect(out).toBeUndefined();
+  });
+
+  it("宽泛 not found 文案不误判（Element/Method not found）", () => {
+    const state = createPlatformPinState();
+    const out = rewritePlatformToolNotFound(
+      {
+        toolName: "mcp__browser__browser_click",
+        isError: true,
+        content: [{ type: "text", text: "Error: Element not found: e12" }],
+      },
+      {
+        getAllTools: () => all.map((name) => ({ name, description: name })),
+        getActiveTools: () => ["bash", "tool_search"],
+        setActiveTools: vi.fn(),
+      },
+      state,
+    );
+    expect(out).toBeUndefined();
   });
 
   it("尚未注册：引导 tool_search 一次再重试，禁止拐 playwright", () => {
@@ -579,31 +718,77 @@ describe("平台工具 not found 自愈", () => {
   });
 });
 
-describe("mergePlatformDeferredCallables", () => {
-  it("把未进 snapshot 的平台 deferred 工具并入可执行集", () => {
-    const declared = [{ name: "bash" }, { name: "tool_search" }];
+describe("resolvePinnedPlatformLoopTools / prepare 盖写", () => {
+  it("已 pin browser：navigate 只在 callables、不在 declared 时仍并入；未 pin computer 不并", () => {
+    // 今晚事故形状：tabs 可能在 active，navigate 只在 registry/callable
+    const declared = [
+      { name: "bash" },
+      { name: "tool_search" },
+      { name: "mcp__browser__browser_tabs" },
+    ];
     const callables = [
       { name: "bash" },
+      { name: "mcp__browser__browser_tabs" },
+      { name: "mcp__browser__browser_navigate" },
+      { name: "mcp__browser__browser_click" },
+      { name: "mcp__computer__list_apps" },
+    ];
+    const pinned = new Set(["mcp__browser__"] as const);
+    const merged = resolvePinnedPlatformLoopTools(declared, callables, pinned);
+    expect(merged.map((t) => t.name)).toEqual(
+      expect.arrayContaining([
+        "mcp__browser__browser_tabs",
+        "mcp__browser__browser_navigate",
+        "mcp__browser__browser_click",
+      ]),
+    );
+    expect(merged.map((t) => t.name)).not.toContain("mcp__computer__list_apps");
+  });
+
+  it("未 pin：不盲并任何平台 deferred", () => {
+    const declared = [{ name: "bash" }, { name: "tool_search" }];
+    const callables = [
       { name: "mcp__browser__browser_navigate" },
       { name: "mcp__playwright__browser_click" },
-      { name: "mcp__other__x" },
     ];
-    const merged = mergePlatformDeferredCallables(declared, callables);
-    expect(merged.map((t) => t.name)).toEqual([
-      "bash",
-      "tool_search",
-      "mcp__browser__browser_navigate",
-      "mcp__playwright__browser_click",
-    ]);
+    const merged = resolvePinnedPlatformLoopTools(declared, callables, new Set());
+    expect(merged.map((t) => t.name)).toEqual(["bash", "tool_search"]);
   });
 
   it("已声明的不重复追加", () => {
     const declared = [{ name: "mcp__browser__browser_navigate" }];
     const callables = [{ name: "mcp__browser__browser_navigate" }, { name: "mcp__browser__browser_click" }];
-    const merged = mergePlatformDeferredCallables(declared, callables);
+    const pinned = new Set(["mcp__browser__"] as const);
+    const merged = resolvePinnedPlatformLoopTools(declared, callables, pinned);
     expect(merged.map((t) => t.name)).toEqual([
       "mcp__browser__browser_navigate",
       "mcp__browser__browser_click",
     ]);
+  });
+
+  it("模拟 prepareRequest 盖写：active.slice() 后再 merge 仍含 navigate", () => {
+    // Pi prepare* 用 agent.state.tools.slice() 盖掉 snapshot merge；我们的 wrap 必须再跑一遍
+    const state = createPlatformPinState();
+    state.pinned.add("mcp__browser__");
+    const callables = [
+      { name: "bash" },
+      { name: "tool_search" },
+      { name: "mcp__browser__browser_tabs" },
+      { name: "mcp__browser__browser_navigate" },
+    ];
+    // 残缺 active：只有 tabs（事故形状）
+    const afterActiveSlice = {
+      messages: [
+        {
+          role: "assistant",
+          content: [{ type: "toolCall", name: "mcp__browser__browser_tabs", id: "1" }],
+        },
+      ],
+      tools: [{ name: "bash" }, { name: "tool_search" }, { name: "mcp__browser__browser_tabs" }],
+    };
+    const recovered = mergePinnedIntoLoopContext(afterActiveSlice, callables, state);
+    expect(recovered.tools.map((t) => t.name)).toEqual(
+      expect.arrayContaining(["mcp__browser__browser_navigate", "mcp__browser__browser_tabs"]),
+    );
   });
 });

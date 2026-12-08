@@ -397,3 +397,96 @@ it("ask_user broker persists and restores orphans", () => {
   ).toBe(true);
   expect(restarted.listPending(userId)).toHaveLength(0);
 });
+
+it("listPending sweeps approvals whose toolCall already has a result", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "agentup-sweep-appr-"));
+  const userId = "u1";
+  const agentId = "weather";
+  const visitRoot = path.join(root, "users", userId, "agents", agentId);
+  const cwd = path.join(visitRoot, "cwd");
+  const sessionDir = path.join(visitRoot, "sessions");
+  fs.mkdirSync(cwd, { recursive: true });
+  fs.mkdirSync(sessionDir, { recursive: true });
+  const manager = SessionManager.create(cwd, sessionDir);
+  manager.appendMessage({
+    role: "assistant",
+    content: [{ type: "toolCall", id: "call-done", name: "bash", arguments: { command: "pwd" } }],
+    timestamp: Date.now(),
+  } as never);
+
+  const broker = new ApprovalBroker(root);
+  const pendingPromise = broker.request({
+    userId,
+    agentId,
+    toolCallId: "call-done",
+    toolName: "bash",
+    args: { command: "pwd" },
+  });
+  expect(broker.listPending(userId)).toHaveLength(1);
+
+  manager.appendMessage({
+    role: "toolResult",
+    toolCallId: "call-done",
+    toolName: "bash",
+    content: [{ type: "text", text: "ok" }],
+    isError: false,
+    timestamp: Date.now(),
+  } as never);
+
+  expect(broker.listPending(userId)).toHaveLength(0);
+  // false = 取消/拒绝语义；不可再回 undefined（会被 approval extension 当成放行）
+  await expect(pendingPromise).resolves.toBe(false);
+});
+
+it("listPending sweeps ask_user whose toolCall already has a result", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "agentup-sweep-ask-"));
+  const userId = "u1";
+  const agentId = "personal-assistant";
+  const visitRoot = path.join(root, "users", userId, "personal-assistant");
+  const cwd = path.join(visitRoot, "cwd");
+  const sessionDir = path.join(visitRoot, "sessions");
+  fs.mkdirSync(cwd, { recursive: true });
+  fs.mkdirSync(sessionDir, { recursive: true });
+  const manager = SessionManager.create(cwd, sessionDir);
+  manager.appendMessage({
+    role: "assistant",
+    content: [
+      {
+        type: "toolCall",
+        id: "ask-done",
+        name: "ask_user",
+        arguments: {
+          questions: [{ question: "谁做？", options: [{ title: "A" }], allowMultiple: false }],
+        },
+      },
+    ],
+    timestamp: Date.now(),
+  } as never);
+
+  const broker = new AskUserBroker(root);
+  const pendingPromise = broker.request({
+    userId,
+    agentId,
+    toolCallId: "ask-done",
+    questions: [
+      {
+        question: "谁做？",
+        options: [{ title: "A" }],
+        allowMultiple: false,
+      },
+    ],
+  });
+  expect(broker.listPending(userId)).toHaveLength(1);
+
+  manager.appendMessage({
+    role: "toolResult",
+    toolCallId: "ask-done",
+    toolName: "ask_user",
+    content: [{ type: "text", text: "done" }],
+    isError: false,
+    timestamp: Date.now(),
+  } as never);
+
+  expect(broker.listPending(userId)).toHaveLength(0);
+  await expect(pendingPromise).rejects.toMatchObject({ name: "AbortError" });
+});

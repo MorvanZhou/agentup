@@ -21,6 +21,7 @@ import {
   dismissPresetByAgentId,
   dismissPresetLocalAgent,
   ensurePresetLocalAgents,
+  withoutDismissedPresetLocals,
 } from "../agents/preset-local-agents.js";
 import {
   bearer,
@@ -112,7 +113,11 @@ export function registerLocalAgentsRoutes(app: Hono<LocalAppEnv>, deps: LocalApp
     // 惰性出厂预置：浏览器 / 电脑 / 微信助手（游客可用，不走 Market）
     await ensurePresetLocalAgents(config.userDataRoot, userId, locale);
     const q = (c.req.query("q") ?? "").trim().toLowerCase();
-    let agents = listLocalAgents(config.userDataRoot, userId).map(serializeLocalCard);
+    let agents = withoutDismissedPresetLocals(
+      config.userDataRoot,
+      userId,
+      listLocalAgents(config.userDataRoot, userId),
+    ).map(serializeLocalCard);
     if (q) {
       agents = agents.filter(
         (agent) =>

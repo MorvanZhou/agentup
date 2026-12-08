@@ -81,17 +81,18 @@ function triggerOf(host: HTMLElement, index = 0): HTMLButtonElement {
   return button;
 }
 
-function listboxOf(host: HTMLElement): HTMLElement | null {
-  return host.querySelector('[role="listbox"]');
+function listboxOf(_host?: HTMLElement): HTMLElement | null {
+  // 菜单 Teleport 到 body
+  return document.querySelector('[role="listbox"]');
 }
 
 /** 菜单外壳（含翻转 / 限高）；搜索开启后 listbox 不再承担定位 class */
-function menuPanelOf(host: HTMLElement): HTMLElement | null {
-  return host.querySelector("[data-placement]");
+function menuPanelOf(_host?: HTMLElement): HTMLElement | null {
+  return document.querySelector("[data-placement]");
 }
 
-function optionNamed(host: HTMLElement, name: string): HTMLButtonElement {
-  const option = [...host.querySelectorAll<HTMLButtonElement>('[role="option"]')].find((el) =>
+function optionNamed(_host: HTMLElement, name: string): HTMLButtonElement {
+  const option = [...document.querySelectorAll<HTMLButtonElement>('[role="option"]')].find((el) =>
     (el.textContent ?? "").includes(name),
   );
   if (!option) throw new Error(`missing option ${name}`);
@@ -106,7 +107,20 @@ it("点击触发器打开选项列表", async () => {
   await nextTick();
 
   expect(listboxOf(host)).not.toBeNull();
-  expect(host.querySelectorAll('[role="option"]')).toHaveLength(2);
+  expect(document.querySelectorAll('[role="option"]')).toHaveLength(2);
+  // Teleport：菜单不在挂载根内，挂在 body 下，避免 overflow 裁切
+  const panel = menuPanelOf(host);
+  expect(panel).not.toBeNull();
+  expect(host.contains(panel)).toBe(false);
+  expect(panel!.parentElement).toBe(document.body);
+});
+
+it("禁用触发器暴露 disabled 与灰底类", () => {
+  const { host } = mountSelect({ disabled: true });
+  const trigger = triggerOf(host);
+  expect(trigger.disabled).toBe(true);
+  expect(trigger.className).toContain("disabled:cursor-not-allowed");
+  expect(trigger.className).toContain("disabled:bg-muted");
 });
 
 it("选择选项后更新值并收起，且不会再次打开", async () => {
@@ -145,7 +159,7 @@ it("同 group 的连续项归为一组，并显示分组标题与次要说明", 
   triggerOf(host).click();
   await nextTick();
 
-  const groups = [...host.querySelectorAll('[role="presentation"]')].map((el) => el.textContent);
+  const groups = [...document.querySelectorAll('[role="presentation"]')].map((el) => el.textContent);
   expect(groups).toEqual(["API Key 接入", "本地 Agent App 接入"]);
   expect(optionNamed(host, "Workbuddy / CodeBuddy").textContent).toContain("可用");
   expect(optionNamed(host, "OpenAI").textContent).not.toContain("可用");
@@ -172,8 +186,8 @@ it("没有 group 时保持平铺，不插分组标题", async () => {
   const { host } = mountSelect();
   triggerOf(host).click();
   await nextTick();
-  expect(host.querySelectorAll('[role="presentation"]')).toHaveLength(0);
-  expect(host.querySelectorAll('[role="option"]')).toHaveLength(2);
+  expect(document.querySelectorAll('[role="presentation"]')).toHaveLength(0);
+  expect(document.querySelectorAll('[role="option"]')).toHaveLength(2);
 });
 
 it("点击外部收起列表", async () => {
@@ -215,7 +229,7 @@ it("级联：左右两个下拉，左侧默认落到 defaultGroup，右侧只列
 
   triggerOf(host, 1).click();
   await nextTick();
-  const rightOptions = [...host.querySelectorAll('[role="option"]')].map((el) => el.textContent ?? "");
+  const rightOptions = [...document.querySelectorAll('[role="option"]')].map((el) => el.textContent ?? "");
   expect(rightOptions.some((text) => text.includes("Cursor"))).toBe(true);
   expect(rightOptions.some((text) => text.includes("Workbuddy"))).toBe(true);
   expect(rightOptions.some((text) => text.includes("OpenAI"))).toBe(false);
@@ -242,7 +256,7 @@ it("级联：切换接入方式后右侧换成该组接入商，并更新选中�
 
   triggerOf(host, 1).click();
   await nextTick();
-  const rightOptions = [...host.querySelectorAll('[role="option"]')].map((el) => el.textContent ?? "");
+  const rightOptions = [...document.querySelectorAll('[role="option"]')].map((el) => el.textContent ?? "");
   expect(rightOptions.some((text) => text.includes("Ollama"))).toBe(true);
   expect(rightOptions.some((text) => text.includes("Cursor"))).toBe(false);
 });
@@ -274,7 +288,9 @@ it("贴近视口底部打开时菜单翻转到上方，并按可用高度限高"
   expect(panel).not.toBeNull();
   expect(panel?.getAttribute("data-placement")).toBe("above");
   expect(panel?.style.maxHeight).toBe("256px");
-  expect(panel?.className).toContain("bottom-full");
+  // Teleport + fixed：用 bottom 锚定，不再靠 absolute 的 bottom-full
+  expect(panel?.className).toContain("fixed");
+  expect(panel?.style.bottom).toBe("104px");
 });
 
 it("下方空间充足时菜单仍向下开", async () => {
@@ -302,14 +318,15 @@ it("下方空间充足时菜单仍向下开", async () => {
   const panel = menuPanelOf(host);
   expect(panel?.getAttribute("data-placement")).toBe("below");
   expect(panel?.style.maxHeight).toBe("256px");
-  expect(panel?.className).toContain("top-full");
+  expect(panel?.className).toContain("fixed");
+  expect(panel?.style.top).toBe("140px");
 });
 
 it("默认不可搜索：打开菜单没有搜索框", async () => {
   const { host } = mountSelect();
   triggerOf(host).click();
   await nextTick();
-  expect(host.querySelector('input[type="search"]')).toBeNull();
+  expect(document.querySelector('input[type="search"]')).toBeNull();
 });
 
 it("可搜索：打开后按关键字过滤选项，无匹配显示空态", async () => {
@@ -326,16 +343,16 @@ it("可搜索：打开后按关键字过滤选项，无匹配显示空态", asyn
   triggerOf(host).click();
   await nextTick();
 
-  const input = host.querySelector<HTMLInputElement>('input[type="search"]');
+  const input = document.querySelector<HTMLInputElement>('input[type="search"]');
   expect(input).not.toBeNull();
   expect(input?.placeholder).toBe("搜索供应商");
-  expect(host.querySelectorAll('[role="option"]')).toHaveLength(3);
+  expect(document.querySelectorAll('[role="option"]')).toHaveLength(3);
 
   input!.value = "open";
   input!.dispatchEvent(new Event("input", { bubbles: true }));
   await nextTick();
 
-  const labels = [...host.querySelectorAll('[role="option"]')].map((el) => el.textContent ?? "");
+  const labels = [...document.querySelectorAll('[role="option"]')].map((el) => el.textContent ?? "");
   expect(labels.some((text) => text.includes("OpenAI"))).toBe(true);
   expect(labels.some((text) => text.includes("OpenRouter"))).toBe(true);
   expect(labels.some((text) => text.includes("Mistral"))).toBe(false);
@@ -343,8 +360,8 @@ it("可搜索：打开后按关键字过滤选项，无匹配显示空态", asyn
   input!.value = "zzz-no-hit";
   input!.dispatchEvent(new Event("input", { bubbles: true }));
   await nextTick();
-  expect(host.querySelectorAll('[role="option"]')).toHaveLength(0);
-  expect(host.textContent).toContain("无匹配项");
+  expect(document.querySelectorAll('[role="option"]')).toHaveLength(0);
+  expect(document.querySelector('[role="status"]')?.textContent).toContain("无匹配项");
 });
 
 it("可搜索：级联右侧也可按关键字过滤接入商", async () => {
@@ -363,13 +380,13 @@ it("可搜索：级联右侧也可按关键字过滤接入商", async () => {
   triggerOf(host, 1).click();
   await nextTick();
 
-  const input = host.querySelector<HTMLInputElement>('input[type="search"]');
+  const input = document.querySelector<HTMLInputElement>('input[type="search"]');
   expect(input).not.toBeNull();
   input!.value = "mistral";
   input!.dispatchEvent(new Event("input", { bubbles: true }));
   await nextTick();
 
-  const labels = [...host.querySelectorAll('[role="option"]')].map((el) => el.textContent ?? "");
+  const labels = [...document.querySelectorAll('[role="option"]')].map((el) => el.textContent ?? "");
   expect(labels.some((text) => text.includes("Mistral"))).toBe(true);
   expect(labels.some((text) => text.includes("OpenAI"))).toBe(false);
   expect(labels.some((text) => text.includes("Cursor"))).toBe(false);

@@ -1,4 +1,4 @@
-export { ShellHangBroker } from "./broker.js";
+export { ShellHangBroker, type ShellHangResolved } from "./broker.js";
 export {
   createShellHangExtension,
   SHELL_HANG_PROMPT_MS,

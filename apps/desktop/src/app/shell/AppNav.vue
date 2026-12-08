@@ -10,6 +10,7 @@ import {
 import { totalScheduleUnread } from "../../pages/schedules/model/schedule-unread";
 import { t } from "../../shared/model/ui/ui-locale";
 import { useDesktop } from "../desktop";
+import RemoteNavPopover from "./RemoteNavPopover.vue";
 
 const route = useRoute();
 const desktop = useDesktop();
@@ -91,18 +92,23 @@ function itemAriaLabel(item: { id: string; label: string }): string {
         {{ scheduleBadge }}
       </span>
     </RouterLink>
-    <!-- 设置入口：宽屏沉底，窄屏跟在主导航后 -->
-    <RouterLink
-      :to="{ name: 'settings', query: { section: 'provider' } }"
-      class="app-no-drag relative grid size-12 place-items-center rounded-lg text-shell-muted no-underline transition duration-200 hover:bg-muted hover:text-shell-foreground min-[730px]:mt-auto"
-      active-class=""
-      exact-active-class=""
-      :class="{ 'bg-muted! text-shell-foreground!': route.name === 'settings' }"
-      :aria-label="t('navSettings')"
-      :aria-current="route.name === 'settings' ? 'page' : undefined"
-      :title="t('navSettings')"
+    <!-- 底部组：手机远程 + 设置；宽屏整组沉底 -->
+    <div
+      class="app-no-drag flex items-center gap-1 min-[730px]:mt-auto min-[730px]:w-full min-[730px]:flex-col min-[730px]:gap-3.5"
     >
-      <SettingsIcon class="size-6" />
-    </RouterLink>
+      <RemoteNavPopover />
+      <RouterLink
+        :to="{ name: 'settings', query: { section: 'provider' } }"
+        class="app-no-drag relative grid size-12 place-items-center rounded-lg text-shell-muted no-underline transition duration-200 hover:bg-muted hover:text-shell-foreground"
+        active-class=""
+        exact-active-class=""
+        :class="{ 'bg-muted! text-shell-foreground!': route.name === 'settings' }"
+        :aria-label="t('navSettings')"
+        :aria-current="route.name === 'settings' ? 'page' : undefined"
+        :title="t('navSettings')"
+      >
+        <SettingsIcon class="size-6" />
+      </RouterLink>
+    </div>
   </nav>
 </template>

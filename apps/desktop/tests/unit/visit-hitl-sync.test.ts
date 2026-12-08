@@ -35,7 +35,7 @@ it("ignores group-scoped attention rows when pruning visit docks", () => {
   ).toEqual(["a1"]);
 });
 
-it("does not prune stream-local docks that attention never listed", () => {
+it("does not prune stream-local docks that attention never listed while agent busy", () => {
   expect(
     staleVisitHitlAgentIds(
       { a1: { id: "hitl-stream" } },
@@ -43,6 +43,34 @@ it("does not prune stream-local docks that attention never listed", () => {
       new Set(),
     ),
   ).toEqual([]);
+  expect(
+    staleVisitHitlAgentIds(
+      { a1: { id: "hitl-stream" } },
+      [],
+      new Set(),
+      { idleAgentIds: new Set() },
+    ),
+  ).toEqual([]);
+});
+
+it("prunes stream-local docks only when caller marks busy→idle (not every idle pulse)", () => {
+  // 无 idleAgentIds：即使 agent 看起来空闲也不清（避免空 pulse 晚到误杀）
+  expect(
+    staleVisitHitlAgentIds(
+      { a1: { id: "hitl-stream" } },
+      [],
+      new Set(),
+    ),
+  ).toEqual([]);
+  // busy 下降沿显式传入 idleAgentIds 才清幽灵
+  expect(
+    staleVisitHitlAgentIds(
+      { a1: { id: "hitl-stream" }, a2: { id: "keep-me" } },
+      [{ id: "keep-me", agentId: "a2" }],
+      new Set(),
+      { idleAgentIds: new Set(["a1", "a2"]) },
+    ),
+  ).toEqual(["a1"]);
 });
 
 it("visitHitlLiveIds drops group-scoped rows", () => {

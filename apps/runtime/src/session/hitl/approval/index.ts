@@ -1,4 +1,4 @@
-export { ApprovalBroker } from "./broker.js";
+export { ApprovalBroker, type ApprovalResolved } from "./broker.js";
 export { createApprovalExtension } from "./extension.js";
 export {
   CAPABILITY_BROWSER_USE,

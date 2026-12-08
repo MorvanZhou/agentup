@@ -2,15 +2,25 @@ import { ConfigError } from "../../../../../config/load.js";
 import { getProviderTemplate } from "../../../../../config/provider-templates.js";
 import {
   agentSdkModels,
+  MODEL_CATALOG_UNAVAILABLE,
   setAgentSdkModels,
   throwModelCatalogUnavailable,
 } from "../../../../../config/provider/index.js";
 import { positiveTokenCount, withTokenLimits } from "../../host/model-meta.js";
-import { installedCliPath, loadCodebuddyModule, withTimeout, type CodebuddySession } from "./load.js";
+import {
+  DeadlineError,
+  installedCliPath,
+  loadCodebuddyModule,
+  withDeadline,
+  type CodebuddySession,
+} from "./load.js";
 
-const MODEL_QUERY_TIMEOUT_MS = 30_000;
+/** 主查询预算；失败后再给短二次（合计约 15s，避免串 60s）。 */
+const MODEL_QUERY_PRIMARY_MS = 10_000;
+const MODEL_QUERY_FALLBACK_MS = 5_000;
 const MAX_AGENT_SDK_MODELS = 200;
 const RETRY_COOLDOWN_MS = 60_000;
+const MODEL_ERROR_DETAIL_MAX = 120;
 
 export interface AgentSdkModel {
   id: string;
@@ -20,11 +30,18 @@ export interface AgentSdkModel {
   maxTokens?: number;
 }
 
+/** 测例可压短超时；生产走默认预算。 */
+export interface FetchCodebuddyModelsOptions {
+  primaryTimeoutMs?: number;
+  fallbackTimeoutMs?: number;
+}
+
 const lastAttempt = new Map<string, number>();
 
 export async function fetchAgentSdkModels(
   userDataRoot: string,
   templateId: string,
+  options: FetchCodebuddyModelsOptions = {},
 ): Promise<AgentSdkModel[]> {
   const template = getProviderTemplate(templateId);
   if (!template?.agentSdk) throw new ConfigError("该接入方式没有本地模型目录");
@@ -32,25 +49,48 @@ export async function fetchAgentSdkModels(
   const createSession = sdk.unstable_v2_createSession;
   if (typeof createSession !== "function") throw new ConfigError("本地 SDK 不支持查询模型");
 
+  const primaryMs = options.primaryTimeoutMs ?? MODEL_QUERY_PRIMARY_MS;
+  const fallbackMs = options.fallbackTimeoutMs ?? MODEL_QUERY_FALLBACK_MS;
+  const timeoutMessage = "拉取超时，请检查网络或 VPN";
+
   const cliPath = installedCliPath(userDataRoot, templateId);
   const session: CodebuddySession = createSession.call(sdk, {
     ...(cliPath ? { pathToCodebuddyCode: cliPath } : {}),
   });
   try {
+    let models: AgentSdkModel[] = [];
+    let lastFailure: unknown;
+
     const rawQuery = session.getAvailableModelsRaw;
-    const raw =
-      typeof rawQuery === "function"
-        ? await withTimeout(rawQuery.call(session), MODEL_QUERY_TIMEOUT_MS)
-        : null;
-    let models = normalizeModels(raw);
+    if (typeof rawQuery === "function") {
+      try {
+        const raw = await withDeadline(rawQuery.call(session), primaryMs, timeoutMessage);
+        models = normalizeModels(raw);
+      } catch (error) {
+        lastFailure = error;
+      }
+    }
+
+    // raw 空或失败：短二次走 plain；无 raw 时 plain 用主预算
     if (!models.length) {
       const query = session.getAvailableModels;
-      if (typeof query !== "function") throw new ConfigError("本地 SDK 不支持查询模型");
-      const plain = await withTimeout(query.call(session), MODEL_QUERY_TIMEOUT_MS);
-      models = normalizeModels(plain);
+      if (typeof query !== "function") {
+        if (lastFailure) throw modelCatalogErrorFrom(lastFailure);
+        throw new ConfigError("本地 SDK 不支持查询模型");
+      }
+      const secondMs = typeof rawQuery === "function" ? fallbackMs : primaryMs;
+      try {
+        const plain = await withDeadline(query.call(session), secondMs, timeoutMessage);
+        models = normalizeModels(plain);
+      } catch (error) {
+        lastFailure = lastFailure ?? error;
+      }
     }
-    // 空活目录：统一 MODEL_CATALOG_UNAVAILABLE（禁假目录）
-    if (!models.length) throwModelCatalogUnavailable();
+
+    if (!models.length) {
+      if (lastFailure) throw modelCatalogErrorFrom(lastFailure);
+      throwModelCatalogUnavailable();
+    }
     return models;
   } finally {
     try {
@@ -64,8 +104,9 @@ export async function fetchAgentSdkModels(
 export async function refreshAgentSdkModels(
   userDataRoot: string,
   templateId: string,
+  options: FetchCodebuddyModelsOptions = {},
 ): Promise<AgentSdkModel[]> {
-  const models = await fetchAgentSdkModels(userDataRoot, templateId);
+  const models = await fetchAgentSdkModels(userDataRoot, templateId, options);
   setAgentSdkModels(userDataRoot, templateId, models);
   return models;
 }
@@ -167,4 +208,18 @@ export function creditRateOf(value: unknown): number | undefined {
   if (!matched) return undefined;
   const rate = Number(matched[1]);
   return Number.isFinite(rate) && rate >= 0 ? rate : undefined;
+}
+
+/** 统一前缀 + 可执行 detail（超时 / 网络）；空 detail 回落笼统句。 */
+export function modelCatalogErrorFrom(error: unknown): ConfigError {
+  if (error instanceof DeadlineError) {
+    return new ConfigError(`${MODEL_CATALOG_UNAVAILABLE}（${error.message}）`);
+  }
+  const detail = error instanceof Error ? error.message.trim() : "";
+  if (!detail) return new ConfigError(MODEL_CATALOG_UNAVAILABLE);
+  const short =
+    detail.length > MODEL_ERROR_DETAIL_MAX
+      ? `${detail.slice(0, MODEL_ERROR_DETAIL_MAX - 1)}…`
+      : detail;
+  return new ConfigError(`${MODEL_CATALOG_UNAVAILABLE}（${short}）`);
 }

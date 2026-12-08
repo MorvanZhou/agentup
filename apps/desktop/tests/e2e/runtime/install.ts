@@ -1,6 +1,11 @@
-import type { Page } from "@playwright/test";
+import type { Page, Route } from "@playwright/test";
 
-import type { RuntimeDeps } from "./deps";
+import type {
+  MockPendingApproval,
+  MockPendingAskUser,
+  MockTurnHub,
+  RuntimeDeps,
+} from "./deps";
 import { json, sse } from "./http";
 import { tryAgents } from "./handlers/agents";
 import { tryAuth } from "./handlers/auth";
@@ -12,6 +17,7 @@ import { tryPreferences } from "./handlers/preferences";
 import { tryProvider } from "./handlers/provider";
 import { trySchedules } from "./handlers/schedules";
 import { trySettings } from "./handlers/settings";
+import { resetRemoteCounters } from "./remote-counters";
 import type { AgentRecord, AgentSdkRow, InstallRuntimeOptions, LocalAgentRecord } from "./types";
 import { handleWorkspace, matchWorkspace, type WorkspaceNode } from "./workspace";
 
@@ -21,6 +27,7 @@ export async function installRuntime(
   page: Page,
   options?: InstallRuntimeOptions,
 ): Promise<void> {
+  resetRemoteCounters();
   const scheduleRecords: Array<Record<string, unknown>> = (options?.schedules ?? []).map(
     (item, idx) => ({
       id: typeof item.id === "string" ? item.id : `sch-${idx + 1}`,
@@ -669,11 +676,24 @@ export async function installRuntime(
    * 只回放 1 次时，并发行下第二次重连会空挂，消费轮文案永远进不了 DOM。
    */
   let drainReplayCount = 0;
+  // close≠abort 后 Desktop 会按 pulse busy/HITL 判幽灵 Dock；mock 必须对齐真实 attention。
+  const busyAgentIds = new Set<string>();
+  const pendingApprovals = new Map<string, MockPendingApproval>();
+  const pendingAskUsers = new Map<string, MockPendingAskUser>();
+  const turnHubs = new Map<string, MockTurnHub>();
+  function clearVisitTurn(agentId: string): void {
+    busyAgentIds.delete(agentId);
+    pendingApprovals.delete(agentId);
+    pendingAskUsers.delete(agentId);
+    turnHubs.delete(agentId);
+  }
   /** 队列被消费后发的那一轮：先 echo 用户那条，再出助手正文（顺序 = 用户 → 助手）。 */
   function followUpDrainSse(agentId: string): string {
     if (drainedEcho === null) {
       drainedEcho = followUpQueue.map((item) => item.text).join("\n");
       followUpQueue = [];
+      // 消费轮已开闸：即使队列已空，后续 pulse 仍须标 wake（否则编排条闪没、composer 退回只停不发）。
+      drainWake = true;
       // 写入 history：wake 流 onDone→reloadHistory 时不至于把线程刷空
       if (agentId && drainedEcho) {
         const list = histories[agentId] ?? (histories[agentId] = []);
@@ -703,10 +723,19 @@ export async function installRuntime(
       { type: "finish" },
     ]);
   }
-  async function holdTurnStream(
-    route: { fulfill: (r: { status: number; body: string }) => Promise<unknown> },
-  ): Promise<void> {
-    await new Promise((resolve) => setTimeout(resolve, 120_000));
+  /** 旁路挂住：测例/页面一关就醒。超时须短——120s 会让整包 e2e 收尾挂死、失败报告刷不出来。 */
+  async function holdTurnStream(route: Route): Promise<void> {
+    const page = route.request().frame()?.page();
+    await new Promise<void>((resolve) => {
+      const timer = setTimeout(resolve, 5_000);
+      const wake = () => {
+        clearTimeout(timer);
+        resolve();
+      };
+      page?.once("close", wake);
+      page?.context().once("close", wake);
+      route.request().frame()?.page()?.once("crash", wake);
+    });
     try {
       await route.fulfill({ status: 204, body: "" });
     } catch {
@@ -741,6 +770,11 @@ export async function installRuntime(
     pendingScheduleNotices,
     histories,
     delegationHistories,
+    busyAgentIds,
+    pendingApprovals,
+    pendingAskUsers,
+    turnHubs,
+    clearVisitTurn,
     agents,
     localAgents,
     get localSeq() {
@@ -914,33 +948,38 @@ export async function installRuntime(
     fulfillDrain,
   };
 
-  await page.route(/^https?:\/\/[^/]+\/runtime(?:\/|$)/, async (route) => {
-    const request = route.request();
-    const url = new URL(request.url());
-    const path = url.pathname.replace(/^\/runtime/, "");
+  // Win：URL 正则 / glob 会漏拦（diag：handler 日志空、请求却有响应）。
+  // 用 pathname 谓词只匹配 API `/runtime`，避开 `/src/**/runtime/**` 源码路径。
+  await page.route(
+    (url) => url.pathname === "/runtime" || url.pathname.startsWith("/runtime/"),
+    async (route) => {
+      const request = route.request();
+      const url = new URL(request.url());
+      const path = url.pathname.replace(/^\/runtime/, "") || "/";
 
-    if (await tryGroups(deps, route, request, path, url)) return;
-    if (await tryPersonal(deps, route, request, path, url)) return;
-    if (await tryProvider(deps, route, request, path, url)) return;
-    if (await tryPreferences(deps, route, request, path, url)) return;
-    if (await trySettings(deps, route, request, path, url)) return;
-    if (await tryHistory(deps, route, request, path, url)) return;
-    if (await tryAuth(deps, route, request, path, url)) return;
-    if (await tryAgents(deps, route, request, path, url)) return;
-    if (await tryChat(deps, route, request, path, url)) return;
-    if (await trySchedules(deps, route, request, path, url)) return;
+      if (await tryAuth(deps, route, request, path, url)) return;
+      if (await tryGroups(deps, route, request, path, url)) return;
+      if (await tryPersonal(deps, route, request, path, url)) return;
+      if (await tryProvider(deps, route, request, path, url)) return;
+      if (await tryPreferences(deps, route, request, path, url)) return;
+      if (await trySettings(deps, route, request, path, url)) return;
+      if (await tryHistory(deps, route, request, path, url)) return;
+      if (await tryAgents(deps, route, request, path, url)) return;
+      if (await tryChat(deps, route, request, path, url)) return;
+      if (await trySchedules(deps, route, request, path, url)) return;
 
-    const workspaceHit = matchWorkspace(path);
-    if (workspaceHit) {
-      const key = workspaceHit.personal ? "personal" : workspaceHit.agentId;
-      if (!workspaceHit.personal) {
-        const agent = agents.find((item) => item.agent_id === workspaceHit.agentId);
-        if (!agent?.recruited) return json(route, 404, { error: "工作目录不存在" });
+      const workspaceHit = matchWorkspace(path);
+      if (workspaceHit) {
+        const key = workspaceHit.personal ? "personal" : workspaceHit.agentId;
+        if (!workspaceHit.personal) {
+          const agent = agents.find((item) => item.agent_id === workspaceHit.agentId);
+          if (!agent?.recruited) return json(route, 404, { error: "工作目录不存在" });
+        }
+        const body =
+          request.method() === "GET" || request.method() === "DELETE" ? {} : request.postDataJSON();
+        return handleWorkspace(route, request.method(), workspaceHit.action, workspaces, key, url, body);
       }
-      const body =
-        request.method() === "GET" || request.method() === "DELETE" ? {} : request.postDataJSON();
-      return handleWorkspace(route, request.method(), workspaceHit.action, workspaces, key, url, body);
-    }
-    return json(route, 404, { error: "没有这个接口" });
-  });
+      return json(route, 404, { error: "没有这个接口" });
+    },
+  );
 }

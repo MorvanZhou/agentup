@@ -10,20 +10,24 @@ import {
 import { showToast } from "../../../../../../shared/model/ui/toast";
 import { t } from "../../../../../../shared/model/ui/ui-locale";
 import { useGuestBrowserSurface } from "../../../../composables/useGuestBrowserSurface";
-import {
-  normalizePreviewAddress,
-} from "../../../../model/message/preview-nav-history";
+import { resolveBrowserOmniboxInput } from "../../../../model/space/browser-omnibox";
+import { isAgentBrowserGuestId } from "../../../../model/space/space-kinds";
 
 const props = defineProps<{
-  /** 主进程 WebContentsView id（人工 browser 与 Agent 共用 agent-active）。 */
+  /** 主进程 WebContentsView id（人工 browser-* 与 Agent agent-*）。 */
   guestId: string;
   active: boolean;
   initialUrl?: string;
+  /** 单聊 agentId；群用 groupId——人工 Tab 挂上后 Agent list 才看得见 */
+  browserScope?: string;
 }>();
 
 const guestIdRef = computed(() => props.guestId);
 const activeRef = computed(() => props.active);
 const initialUrlRef = computed(() => props.initialUrl);
+const scopeRef = computed(() => props.browserScope);
+// Agent 系 guest 传 agent，人工 browser-* 传 human——勿一律 human 靠旁路进池
+const guestRole = computed(() => (isAgentBrowserGuestId(props.guestId) ? "agent" : "human"));
 
 const {
   setSurfaceEl,
@@ -36,7 +40,8 @@ const {
   guestId: guestIdRef,
   active: activeRef,
   initialUrl: initialUrlRef,
-  role: "human",
+  scope: scopeRef,
+  role: guestRole,
 });
 
 const addressDraft = ref(props.initialUrl || "about:blank");
@@ -66,7 +71,8 @@ async function openInSystemBrowser(url: string): Promise<void> {
 }
 
 async function onAddressSubmit(): Promise<void> {
-  const next = normalizePreviewAddress(addressDraft.value);
+  // 与 picker 同一套：网址直访，搜索词进 Bing
+  const next = resolveBrowserOmniboxInput(addressDraft.value);
   if (!next) {
     addressDraft.value = state.value?.url || "about:blank";
     return;

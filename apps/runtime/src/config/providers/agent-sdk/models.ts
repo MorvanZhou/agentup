@@ -3,8 +3,11 @@
  * 活拉取结果经 requireNonEmptyModelCatalog：空列表统一报错，禁假 FALLBACK。
  */
 import { ConfigError } from "../../load.js";
-import { setAgentSdkModels } from "../../provider/agent-sdk-state.js";
-import { requireNonEmptyModelCatalog } from "../../provider/model-list-policy.js";
+import { setAgentSdkLastError, setAgentSdkModels } from "../../provider/agent-sdk-state.js";
+import {
+  MODEL_CATALOG_UNAVAILABLE,
+  requireNonEmptyModelCatalog,
+} from "../../provider/model-list-policy.js";
 import { getProviderTemplate } from "../../provider-templates.js";
 import {
   creditRateOf,
@@ -12,6 +15,7 @@ import {
   fetchAgentSdkModels as fetchCodebuddyModels,
   syncAgentSdkModelsAfterLogin as syncCodebuddyModelsAfterLogin,
   type AgentSdkModel,
+  type FetchCodebuddyModelsOptions,
 } from "../../../session/external/sdk/adapters/codebuddy/index.js";
 import { ensureCodexModels, fetchCodexModels } from "../../../session/external/sdk/adapters/codex/index.js";
 import {
@@ -44,6 +48,7 @@ function driverIdOf(templateId: string): string {
 async function fetchByDriver(
   userDataRoot: string,
   templateId: string,
+  options?: FetchCodebuddyModelsOptions,
 ): Promise<AgentSdkModel[]> {
   const driverId = driverIdOf(templateId);
   if (driverId === "cursor") return fetchCursorModels(userDataRoot, templateId);
@@ -52,26 +57,39 @@ async function fetchByDriver(
   if (driverId === "copilot") return fetchCopilotModels(userDataRoot, templateId);
   if (driverId === "dsh") return fetchDshModels(userDataRoot, templateId);
   if (driverId === "claude-code") return fetchClaudeModels(userDataRoot, templateId);
-  if (driverId === "codebuddy") return fetchCodebuddyModels(userDataRoot, templateId);
+  // CodeBuddy：可压短超时（测例）；失败带 detail，勿吞错
+  if (driverId === "codebuddy") return fetchCodebuddyModels(userDataRoot, templateId, options);
   throw new ConfigError(`尚未实现 ${driverId} 的模型目录`);
 }
 
 export async function fetchAgentSdkModels(
   userDataRoot: string,
   templateId: string,
+  options?: FetchCodebuddyModelsOptions,
 ): Promise<AgentSdkModel[]> {
   // 统一闸门：活拉取空目录不得冒充已发现
-  return requireNonEmptyModelCatalog(await fetchByDriver(userDataRoot, templateId));
+  return requireNonEmptyModelCatalog(await fetchByDriver(userDataRoot, templateId, options));
 }
 
 export async function refreshAgentSdkModels(
   userDataRoot: string,
   templateId: string,
+  options?: FetchCodebuddyModelsOptions,
 ): Promise<AgentSdkModel[]> {
-  // 统一闸门 + 落盘；失败抛错时不改写已有目录
-  const models = await fetchAgentSdkModels(userDataRoot, templateId);
-  setAgentSdkModels(userDataRoot, templateId, models);
-  return models;
+  // 统一闸门 + 落盘；失败不改写已有目录，但写入 lastError 供设置页常驻提示
+  try {
+    const models = await fetchAgentSdkModels(userDataRoot, templateId, options);
+    setAgentSdkModels(userDataRoot, templateId, models);
+    setAgentSdkLastError(userDataRoot, templateId, null);
+    return models;
+  } catch (error) {
+    const message =
+      error instanceof Error && error.message.trim()
+        ? error.message.trim()
+        : MODEL_CATALOG_UNAVAILABLE;
+    setAgentSdkLastError(userDataRoot, templateId, message);
+    throw error;
+  }
 }
 
 export async function ensureAgentSdkModels(

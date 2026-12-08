@@ -41,8 +41,9 @@ onBeforeUnmount(() => clearInterval(elapsedTimer));
 
 const isWake = computed(() => props.busyTurn?.phase === "wake");
 const wakeSources = computed(() => props.busyTurn?.sources ?? []);
+// prompt 相位无 fleet 时也要亮条：否则 busyTurn 有值但 DOM 不存在（编排/异步任务断言全空）。
 const visible = computed(
-  () => props.items.length > 0 || isWake.value,
+  () => props.items.length > 0 || Boolean(props.busyTurn),
 );
 
 const headline = computed(() => {
@@ -193,7 +194,7 @@ async function cancelTask(item: AsyncFleetItem): Promise<void> {
     :rows="stripRows"
     :expanded="expanded"
     :wake="isWake"
-    :ariaLabel="isWake ? t('orchAria') : t('fleetAria')"
+    :ariaLabel="isWake || props.items.length === 0 ? t('orchAria') : t('fleetAria')"
     :show-stop="isWake"
     @toggle="expanded = !expanded"
     @stop="emit('stop-turn')"

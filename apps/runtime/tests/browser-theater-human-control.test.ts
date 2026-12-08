@@ -17,7 +17,8 @@ it("upstream-hub 接管门控不限 guestMode，Guest/系统窗同一套", () =>
   // 禁止旧「仅 guestMode 才拒工具」
   expect(src).not.toMatch(/guestMode\s*&&\s*\n?\s*readHumanControl/);
   expect(src).toContain("Human has taken control of the browser");
-  expect(src).not.toContain("in-app browser");
+  // 接管文案须中性（Guest/系统窗共用），禁止旧「仅 in-app」说法
+  expect(src).not.toMatch(/Human has taken control of the in-app browser/);
 });
 
 it("upstream-hub 系统窗绑控制面 origin 并在动作前抬起遮罩", () => {

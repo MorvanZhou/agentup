@@ -55,6 +55,7 @@ export {
   agentSdkStateOf,
   setAgentSdkAccountLabel,
   setAgentSdkAuthEnvironment,
+  setAgentSdkLastError,
   setAgentSdkModels,
   setAgentSdkState,
 } from "./agent-sdk-state.js";

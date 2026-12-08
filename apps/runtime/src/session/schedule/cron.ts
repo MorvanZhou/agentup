@@ -1,4 +1,14 @@
-import { ScheduleError, type ScheduleTrigger } from "./types.js";
+import {
+  ScheduleError,
+  isConditionTrigger,
+  isTimeTrigger,
+  type ScheduleConditionTrigger,
+  type ScheduleTrigger,
+  type ScheduleTimeTrigger,
+} from "./types.js";
+
+/** 条件探针默认轮询间隔。 */
+export const DEFAULT_CONDITION_INTERVAL = "1m";
 
 const INTERVAL_RE = /^(\d+)\s*(m|h|d)$/i;
 const MIN_INTERVAL_MS = 60_000;
@@ -119,23 +129,87 @@ function parseField(raw: string, min: number, max: number): Set<number> {
   return out;
 }
 
+export function validateConditionTrigger(
+  trigger: ScheduleConditionTrigger,
+): ScheduleConditionTrigger {
+  const command = (trigger.command ?? "").trim();
+  if (!command) {
+    throw new ScheduleError("条件探针命令不能为空", 400);
+  }
+  const interval = (trigger.interval ?? DEFAULT_CONDITION_INTERVAL).trim() || DEFAULT_CONDITION_INTERVAL;
+  parseIntervalMs(interval);
+  return { kind: "condition", command, interval };
+}
+
 export function validateScheduleTrigger(trigger: ScheduleTrigger): ScheduleTrigger {
+  if (isConditionTrigger(trigger)) {
+    return validateConditionTrigger(trigger);
+  }
+  if (!isTimeTrigger(trigger)) {
+    throw new ScheduleError("未知的触发器类型", 400);
+  }
   const timezone = validateTimezone(trigger.timezone || defaultLocalTimezone());
   const expr = trigger.expr.trim();
   if (trigger.kind === "interval") {
     parseIntervalMs(expr);
     return { kind: "interval", expr, timezone };
   }
-  if (trigger.kind === "cron") {
-    parseCronExpression(expr);
-    return { kind: "cron", expr, timezone };
-  }
-  throw new ScheduleError("未知的触发器类型", 400);
+  parseCronExpression(expr);
+  return { kind: "cron", expr, timezone };
 }
 
-/** 计算严格晚于 `after` 的下一次触发时间（ISO UTC 字符串）。 */
-export function computeNextRunAt(trigger: ScheduleTrigger, after: Date = new Date()): string {
+/** 仅定时类触发器；条件探针不参与 nextRunAt。 */
+export function timeTriggersOf(triggers: readonly ScheduleTrigger[]): ScheduleTimeTrigger[] {
+  return triggers.filter(isTimeTrigger);
+}
+
+export function conditionTriggersOf(
+  triggers: readonly ScheduleTrigger[],
+): ScheduleConditionTrigger[] {
+  return triggers.filter(isConditionTrigger);
+}
+
+/**
+ * 多定时触发器 OR：取最早下次时刻。
+ * 若没有任何定时触发器，返回 null（纯条件任务）。
+ */
+export function computeEarliestNextRunAt(
+  triggers: ScheduleTrigger[],
+  after: Date = new Date(),
+): string | null {
+  const timed = timeTriggersOf(triggers);
+  if (timed.length === 0) return null;
+  let earliest: string | null = null;
+  for (const trigger of timed) {
+    const next = computeNextRunAt(trigger, after);
+    if (!earliest || next < earliest) earliest = next;
+  }
+  return earliest;
+}
+
+/** 多条件探针：取最早的下次轮询时刻。 */
+export function computeEarliestConditionNextAt(
+  triggers: ScheduleTrigger[],
+  after: Date = new Date(),
+): string | null {
+  const conditions = conditionTriggersOf(triggers);
+  if (conditions.length === 0) return null;
+  let earliest: string | null = null;
+  for (const trigger of conditions) {
+    const validated = validateConditionTrigger(trigger);
+    const ms = parseIntervalMs(validated.interval);
+    const next = new Date(after.getTime() + ms).toISOString();
+    if (!earliest || next < earliest) earliest = next;
+  }
+  return earliest;
+}
+
+/** 计算严格晚于 `after` 的下一次定时触发时间（ISO UTC 字符串）。 */
+export function computeNextRunAt(trigger: ScheduleTimeTrigger, after: Date = new Date()): string {
   const validated = validateScheduleTrigger(trigger);
+  if (!isTimeTrigger(validated)) {
+    throw new ScheduleError("条件触发器没有 cron/interval 下次时刻", 400);
+  }
   if (validated.kind === "interval") {
     const ms = parseIntervalMs(validated.expr);
     return new Date(after.getTime() + ms).toISOString();

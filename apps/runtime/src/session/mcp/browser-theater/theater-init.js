@@ -5,7 +5,7 @@
  */
 (function agentupBrowserTheater() {
   // 改指针/遮罩等设计时 bump：Guest 与系统窗都读同一 theater-init.js，旧页可热替换
-  var THEATER_REV = "pointer-head-3";
+  var THEATER_REV = "pointer-head-6";
   var HOST_ID = "agentup-browser-theater-host";
   if (window.__agentupTheaterRev === THEATER_REV) return;
   var previous = document.getElementById(HOST_ID);
@@ -216,6 +216,14 @@
     };
   } catch (_) {}
 
+  /** Guest 宿主：用与 Input 相同的 CSS 坐标显式挪假光标（不依赖 CDP 是否冒泡 DOM mousemove） */
+  try {
+    window.__agentupTheaterPointer = function (x, y, doPulse) {
+      showCursor(Number(x) || 0, Number(y) || 0);
+      if (doPulse) pulse();
+    };
+  } catch (_) {}
+
   takeBtn.textContent = LABEL_TAKE;
   takeBtn.addEventListener("click", function (e) {
     e.preventDefault();
@@ -223,7 +231,7 @@
     applyHumanControl(!humanControl);
   });
 
-  /** 无效点击（点在遮罩上而非接管钮）→ 晃动 Take Control */
+  /** 未接管时用户任何 input（点/滚/键）→ 晃动 Take Control */
   function nudgeTake() {
     if (humanControl) return;
     takeBtn.classList.remove("nudge");
@@ -235,6 +243,10 @@
       nudgeTimer = 0;
     }, 520);
   }
+
+  try {
+    window.__agentupTheaterNudgeTake = nudgeTake;
+  } catch (_) {}
 
   function isTakePath(e) {
     try {
@@ -272,19 +284,22 @@
     lastX = x;
     lastY = y;
     if (dist >= GLIDE_MIN_PX) {
+      // 大位移：开 CSS glide；定时摘类（勿在同坐标的后续 mousedown/click 上提前摘掉）
       cursor.classList.add("glide");
       if (glideTimer) clearTimeout(glideTimer);
       glideTimer = setTimeout(function () {
         cursor.classList.remove("glide");
         glideTimer = 0;
       }, 360);
-    } else {
+    } else if (dist > 0) {
+      // 小位移：瞬移并清 glide
       cursor.classList.remove("glide");
       if (glideTimer) {
         clearTimeout(glideTimer);
         glideTimer = 0;
       }
     }
+    // dist===0（同点 mousedown 后再 click）：保持进行中的 glide，避免掐动画
     cursor.style.transform = "translate(" + x + "px," + y + "px)";
   }
 
@@ -323,7 +338,7 @@
   }
 
   function onMove(e) {
-    // 未接管：假鼠标只跟 Agent 页内合成事件，不跟用户在遮罩上的移动
+    // 未接管：假鼠标跟 Agent 页内事件 / __agentupTheaterPointer，不跟用户在遮罩上的移动
     if (isTheaterPointerEvent(e)) return;
     showCursor(e.clientX, e.clientY);
   }
@@ -335,7 +350,7 @@
     highlightTarget(e.target);
   }
 
-  // 遮罩上的无效点击（Agent 模式）：晃动接管钮
+  // 遮罩上的无效交互（Agent 模式）：点 / 滚轮 → 晃动接管钮
   host.addEventListener(
     "pointerdown",
     function (e) {
@@ -345,14 +360,26 @@
     },
     true,
   );
+  host.addEventListener(
+    "wheel",
+    function (e) {
+      if (humanControl || !captureInput) return;
+      if (isTakePath(e)) return;
+      e.preventDefault();
+      e.stopPropagation();
+      nudgeTake();
+    },
+    { capture: true, passive: false },
+  );
 
-  // 系统窗无 Electron before-input：未接管且遮罩抬起前挡键盘，避免与自动化抢
+  // 系统窗无 Electron before-input：未接管挡键盘并晃动；Guest 另由主进程 before-input + __agentupTheaterNudgeTake
   document.addEventListener(
     "keydown",
     function (e) {
       if (humanControl || !captureInput) return;
       e.preventDefault();
       e.stopPropagation();
+      nudgeTake();
     },
     true,
   );

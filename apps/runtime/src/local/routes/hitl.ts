@@ -103,8 +103,8 @@ export function registerHitlRoutes(app: Hono<LocalAppEnv>, deps: LocalAppDeps): 
   });
 
   /**
-   * wake 等旁路 turn 的 UIMessage SSE（与 /prompt 同形）。
-   * 桌面订阅后边写边出；晚订阅回放缓冲。
+   * wake / prompt 旁路 turn 的 UIMessage SSE（与 /prompt 扇出同形）。
+   * 桌面订阅后边写边出；晚订阅回放缓冲；断开只退订。
    */
   app.get("/turn-stream", async (c) => {
     bearer(c);
@@ -121,17 +121,17 @@ export function registerHitlRoutes(app: Hono<LocalAppEnv>, deps: LocalAppDeps): 
     req.socket?.once("close", onClientGone);
     res.once("close", onClientGone);
     try {
-      // 刚进入 wake 时槽位可能尚未 begin：短等。
+      // 刚进入 wake/prompt 时槽位可能尚未 begin：短等。
       const deadline = Date.now() + 3_000;
       while (
         !chats.hasTurnStream(userId, agentId) &&
         Date.now() < deadline &&
         !cancel.signal.aborted
       ) {
-        const wakeBusy = chats
+        const turnBusy = chats
           .busyTurns(userId)
-          .some((item) => item.agentId === agentId && item.phase === "wake");
-        if (!wakeBusy) break;
+          .some((item) => item.agentId === agentId);
+        if (!turnBusy) break;
         await new Promise((resolve) => setTimeout(resolve, 40));
       }
       const stream = createUIMessageStream({

@@ -190,6 +190,35 @@ it("rewrites the live user line and drops the old holder session", async () => {
   expect(fs.existsSync(path.join(sessionDir, "old.jsonl"))).toBe(false);
 });
 
+it("regenerating a later turn drops holder session and reprojects full public lines", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "agentup-group-turn-"));
+  const script = scriptedDriver();
+  const turns = new GroupTurns(roomsAt(root), script.driver, root);
+  const groupId = createId(turns, root);
+  turns.post("u1", groupId, "@产品经理 先做登录");
+  script.release("登录做好了");
+  await vi.waitFor(() => expect(turns.get("u1", groupId).holderSpeaking).toBe(false));
+
+  turns.post("u1", groupId, "再画一张图");
+  const sessionDir = script.calls[1]?.sessionDir ?? "";
+  expect(sessionDir).toBeTruthy();
+  fs.mkdirSync(sessionDir, { recursive: true });
+  fs.writeFileSync(path.join(sessionDir, "prev-attempt.jsonl"), '{"role":"assistant","text":"图 v1"}\n');
+  script.release("图 v1 草稿");
+  await vi.waitFor(() => expect(turns.get("u1", groupId).holderSpeaking).toBe(false));
+
+  const latestUser =
+    [...turns.get("u1", groupId).lines].reverse().find((line) => line.role === "user")?.id ?? "";
+  const edited = await turns.edit("u1", groupId, latestUser, "再画一张图");
+  expect(edited.lines.map((line) => line.text)).toEqual(["@产品经理 先做登录", "登录做好了", "再画一张图"]);
+  expect(script.calls).toHaveLength(3);
+  // start_holder：全量投影含更早回合，不含被丢掉的旧助手稿；私有会话文件已清
+  expect(script.calls[2]?.prompt).toContain("登录做好了");
+  expect(script.calls[2]?.prompt).toContain("再画一张图");
+  expect(script.calls[2]?.prompt).not.toContain("图 v1 草稿");
+  expect(fs.existsSync(path.join(sessionDir, "prev-attempt.jsonl"))).toBe(false);
+});
+
 it("deletes the group record, sessions, and workspace without reviving a speaking room", async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "agentup-group-delete-"));
   const script = scriptedDriver();
@@ -234,6 +263,33 @@ it("stops the live turn instead of leaving the room speaking", async () => {
   expect(stopped.queue).toEqual([]);
   expect(stopped.lines.some((line) => line.role === "agent" && line.text === "已停止")).toBe(true);
   expect(script.calls).toHaveLength(1);
+});
+
+it("follow 的 AbortSignal 只停订阅，不 stop holder 回合", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "agentup-group-follow-"));
+  const script = scriptedDriver();
+  const turns = new GroupTurns(roomsAt(root), script.driver, root);
+  const room = turns.post("u1", createId(turns, root), "@产品经理 做登录");
+  expect(turns.get("u1", room.id).holderSpeaking).toBe(true);
+
+  const cancel = new AbortController();
+  let chunks = 0;
+  const followDone = turns.follow(
+    "u1",
+    room.id,
+    () => {
+      chunks += 1;
+    },
+    cancel.signal,
+  );
+  await vi.waitFor(() => expect(chunks).toBeGreaterThan(0));
+  cancel.abort();
+  await followDone.catch(() => undefined);
+
+  // 对比 stop()：退订后执掌者仍在说话，直到 release / 显式 stop
+  expect(turns.get("u1", room.id).holderSpeaking).toBe(true);
+  script.release("继续说");
+  await vi.waitFor(() => expect(turns.get("u1", room.id).holderSpeaking).toBe(false));
 });
 
 it("停止时不把上轮 assistant parts 挂到「已停止」行（Remy 复读）", async () => {

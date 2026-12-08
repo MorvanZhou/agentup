@@ -37,11 +37,12 @@ test("主导航进入定时任务空态、从单聊与群聊互动列日常任�
   await expect(page.getByRole("heading", { name: "运维值班群", level: 1 })).toBeVisible();
   await page.getByRole("button", { name: "群设置" }).click();
   await expect(page.getByRole("menuitem", { name: "群聊设置" })).toBeVisible();
-  await expect(page.getByRole("menuitem", { name: "定时任务" })).toHaveCount(0);
+  await expect(page.getByRole("menuitem", { name: "任务" })).toHaveCount(0);
   await page.keyboard.press("Escape");
 
   await openInteractionSpace(page, "routines");
-  await page.getByRole("button", { name: "新建任务" }).click();
+  // 空列表时顶栏与空态各有一个「新建任务」，取顶栏主按钮。
+  await page.getByRole("button", { name: "新建任务" }).first().click();
 
   const submitBtn = page.getByTestId("schedule-submit-button");
   await expect(submitBtn).toBeDisabled();
@@ -64,9 +65,9 @@ test("主导航进入定时任务空态、从单聊与群聊互动列日常任�
   await expect(page.getByTestId("schedule-create-test-button")).toBeEnabled();
   await submitBtn.click();
 
-  // 创建成功后跳转详情页，可见任务依赖文件，触发「测试运行」并展示终态 Markdown 与 ARTIFACT 产物
+  // 创建成功后跳转详情页：上半区类型流 + 空历史；触发「测试运行」展示终态 Markdown 与 ARTIFACT
   await expect(page.getByRole("heading", { name: "群聊晚间巡检", level: 1 })).toBeVisible();
-  await expect(page.getByTestId("schedule-detail-file-check.mjs")).toBeVisible();
+  await expect(page.getByTestId("schedule-detail-flow")).toBeVisible();
   await expect(page.getByTestId("schedule-runs-empty")).toBeVisible();
 
   await page.getByTestId("schedule-run-now-button").click();
@@ -74,29 +75,29 @@ test("主导航进入定时任务空态、从单聊与群聊互动列日常任�
   await expect(runDetail).toContainText("已完成任务「群聊晚间巡检」");
   await expect(runDetail).toContainText("summary.md");
 
-  // 2. 主导航进列表：可见既有单聊任务 + 新建群任务；次数/模型/依赖文件数在卡片上；测试收进 ⋯ 菜单
-  await page.getByRole("link", { name: "定时任务" }).click();
+  // 2. 主导航进列表：可见既有单聊任务 + 新建群任务；列表卡精简，测试收进 ⋯ 菜单
+  await page.getByRole("link", { name: "任务" }).click();
   const weatherRow = page.getByTestId("schedule-row-sch-weather");
   await expect(weatherRow).toBeVisible();
   await expect(page.getByText("群聊晚间巡检")).toBeVisible();
-  await expect(page.getByText("1 个依赖文件")).toBeVisible();
-  await expect(weatherRow.getByTestId("schedule-row-run-count")).toContainText("已执行");
-  await expect(weatherRow.getByTestId("schedule-row-model")).toBeVisible();
+  await expect(weatherRow.getByTestId("schedule-row-run-count")).toHaveCount(0);
+  await expect(weatherRow.getByTestId("schedule-row-model")).toHaveCount(0);
   await page.getByTestId("schedule-row-menu-sch-weather").click();
   await expect(page.getByRole("menuitem", { name: "测试" })).toBeVisible();
   await expect(page.getByRole("menuitem", { name: "编辑" })).toBeVisible();
   await expect(page.getByRole("menuitem", { name: "删除" })).toBeVisible();
   await page.keyboard.press("Escape");
 
-  // 3. 单聊：⋯仍有「对话设置」；日常任务改走互动列
+  // 3. 单聊：⋯有「查看资料」与「对话设置」；日常任务改走互动列
   await page.getByRole("link", { name: "消息" }).click();
   await page.getByText("Weaty", { exact: true }).first().click();
   await page.getByRole("button", { name: "会话菜单" }).click();
+  await expect(page.getByRole("menuitem", { name: "查看资料" })).toBeVisible();
   await expect(page.getByRole("menuitem", { name: "对话设置" })).toBeVisible();
-  await expect(page.getByRole("menuitem", { name: "定时任务" })).toHaveCount(0);
+  await expect(page.getByRole("menuitem", { name: "任务" })).toHaveCount(0);
   await page.keyboard.press("Escape");
   await openInteractionSpace(page, "routines");
-  await page.getByRole("button", { name: "新建任务" }).click();
+  await page.getByRole("button", { name: "新建任务" }).first().click();
   await expect(page.getByTestId("schedule-submit-button")).toBeVisible();
   await expect(page.locator("#schedule-title-input")).toBeVisible();
 });
@@ -245,7 +246,7 @@ test("对话中 Agent 提议新建、编辑与删除定时任务：确认后跨�
   // 切去详情页再切回消息页：验证第 1 张卡片跨页面持久保持「已创建任务」状态！
   await createCard.getByTestId("schedule-proposal-view-button").click();
   await expect(page.getByRole("heading", { name: "每日气象脚本拉取", level: 1 })).toBeVisible();
-  await expect(page.getByTestId("schedule-detail-file-fetch-weather.mjs")).toBeVisible();
+  await expect(page.getByTestId("schedule-detail-flow")).toBeVisible();
 
   await page.getByRole("link", { name: "消息" }).click();
   await page.getByText("Weaty", { exact: true }).first().click();
@@ -258,7 +259,7 @@ test("对话中 Agent 提议新建、编辑与删除定时任务：确认后跨�
 
   await updateCard.getByTestId("schedule-proposal-view-button").click();
   await expect(page.getByRole("heading", { name: "每日气象脚本拉取（早间版）", level: 1 })).toBeVisible();
-  await expect(page.getByTestId("schedule-detail-file-fetch-weather-v2.mjs")).toBeVisible();
+  await expect(page.getByTestId("schedule-detail-overview")).toBeVisible();
 
   // 3. 返回消息页，确认删除：删除卡片持久变为「已删除任务」
   await page.getByRole("link", { name: "消息" }).click();
@@ -269,7 +270,7 @@ test("对话中 Agent 提议新建、编辑与删除定时任务：确认后跨�
   await expect(deleteCard.getByTestId("schedule-proposal-status-deleted")).toBeVisible();
 
   // 再次切走并回到消息页，删除卡片依然保持「已删除任务」
-  await page.getByRole("link", { name: "定时任务" }).click();
+  await page.getByRole("link", { name: "任务" }).click();
   await expect(page.getByTestId("schedules-empty-state")).toBeVisible();
   await page.getByRole("link", { name: "消息" }).click();
   await page.getByText("Weaty", { exact: true }).first().click();
@@ -337,9 +338,11 @@ test("纯脚本直跑模式（免模型）：对话提议自动识别 script 模
 
   // 点击「调整配置」进入新建表单：预填为纯脚本直跑模式，隐藏模型选择区，也可随时来回切换 AI 模式
   await card.getByTestId("schedule-proposal-customize-button").click();
-  await expect(page.getByTestId("schedule-command-input")).toHaveValue(
-    "python3 ATTACHMENTS/check-api.py",
-  );
+  const commandInput = page.getByTestId("schedule-command-input");
+  await expect(commandInput).toHaveValue("python3 ATTACHMENTS/check-api.py");
+  // 命令为多行 textarea；表单不展示时区字段（仍按本机时区落库）
+  await expect(commandInput).toHaveJSProperty("tagName", "TEXTAREA");
+  await expect(page.getByText("时区", { exact: true })).toHaveCount(0);
   await expect(page.getByTestId("schedule-model-section")).toHaveCount(0);
 
   // 验证手动切回 AI 模式仍能露出模型选择卡，再切回纯脚本直跑微调命令参数
@@ -351,18 +354,17 @@ test("纯脚本直跑模式（免模型）：对话提议自动识别 script 模
   await page.locator("#schedule-unattended-ack").check();
   await page.getByTestId("schedule-create-test-button").click();
 
-  // 进入详情页并自动完成一次免模型运行，展示命令块、免模型徽标与脚本 stdout
+  // 进入详情页：上半区只看类型流（触发→代码），运行详情展示脚本 stdout
   await expect(page.getByRole("heading", { name: "API 连通性纯脚本巡检", level: 1 })).toBeVisible();
-  await expect(page.getByTestId("schedule-detail-command")).toContainText(
-    "python3 ATTACHMENTS/check-api.py --json",
-  );
+  await expect(page.getByTestId("schedule-detail-flow")).toBeVisible();
+  await expect(page.getByTestId("schedule-flow-executor")).toContainText("代码");
   const runDetail = page.getByTestId("schedule-run-detail");
   await expect(runDetail).toContainText("脚本标准输出");
   await expect(runDetail).toContainText("0 LLM tokens");
 
-  // 主列表行模型摘要处清晰显示「脚本直跑（免模型）」
-  await page.getByRole("link", { name: "定时任务" }).click();
-  await expect(page.getByTestId("schedule-row-model").first()).toContainText("脚本直跑（免模型）");
+  // 主列表可见该任务标题；执行模式细节在详情流节点，不堆在列表卡
+  await page.getByRole("link", { name: "任务" }).click();
+  await expect(page.getByText("API 连通性纯脚本巡检")).toBeVisible();
 });
 
 test("定时任务后台完成接入通知系统：弹出系统横幅、点亮导航/卡片/Dock/菜单栏红点，查看详情后自动清零", async ({
@@ -452,7 +454,7 @@ test("定时任务后台完成接入通知系统：弹出系统横幅、点亮�
   expect(bannerSnapshot.lastMenuBadge).toBe(1);
 
   // 2. 进入定时任务列表页（未读时 aria-label 带「1 条未读」后缀）：对应任务卡片头像右上角展示未读红点 1
-  await page.getByRole("link", { name: /^定时任务/ }).click();
+  await page.getByRole("link", { name: /^任务/ }).click();
   await expect(page.getByTestId("schedule-row-unread-sch-weather")).toHaveText("1");
   await expect(page.getByTestId("nav-schedules-badge")).toHaveText("1");
 
@@ -473,6 +475,6 @@ test("定时任务后台完成接入通知系统：弹出系统横幅、点亮�
     .toEqual({ app: 0, menu: 0 });
 
   // 返回列表页确认卡片红点也已持久消失
-  await page.getByRole("link", { name: /^定时任务/ }).click();
+  await page.getByRole("link", { name: /^任务/ }).click();
   await expect(page.getByTestId("schedule-row-unread-sch-weather")).toHaveCount(0);
 });

@@ -29,6 +29,14 @@ export const COMPUTER_SUITE_SCREENSHOT_BLURB =
 export const COMPUTER_SCREENSHOT_RESULT_HINT =
   "[AgentUp] Screenshot is the inline image part of this tool result — read it here. Do not search disk for PNGs; never OS screencapture / AppleScript / CGWindow / ScreenCaptureKit / custom crop (wrong coordinates; often Electron/AgentUp or blank). If unclear, call get_app_state again.";
 
+/** 带图的 browser / playwright tool_result 前缀；证据在本条 image，勿满盘搜 PNG。 */
+export const BROWSER_SCREENSHOT_RESULT_HINT =
+  "[AgentUp] Screenshot is the inline image part of this tool result — read it here as evidence. Do not search disk for PNGs with find/shell; keep using mcp__browser__* for web pages — do not switch to mcp__computer__* or OS screencapture for screenshots.";
+
+/** headed browser suite 加载文案里的截图提醒（与 BROWSER_SCREENSHOT_RESULT_HINT 对齐）。 */
+export const BROWSER_SUITE_SCREENSHOT_BLURB =
+  "Screenshots are inline images in tool results — read those; do not search disk for PNGs. Skip browser_console_messages unless debugging JS/network errors (easy to time out).";
+
 const PLATFORM_PREFIXES = [
   PLATFORM_BROWSER_MCP_PREFIX,
   PLATFORM_PLAYWRIGHT_MCP_PREFIX,
@@ -204,22 +212,37 @@ export function preferComputerSuite(
 type NamedTool = { name: string };
 
 /**
- * B：Pi 的 createContextSnapshot 只切片 `agent.state.tools`（已声明集），
- * deferred 虽在会话里可调，同回合直接点名仍会 not found。
- * 把平台 deferred 可执行实例并进 snapshot.tools，让历史里见过的名字可立刻跑。
+ * pin = 执行权：loop `context.tools` = 声明集 ∪（callables 中前缀已钉住的平台工具）。
+ * 未 pin 的 deferred（如只搜了 browser 时的 computer）不得并入，避免盲暴露整表。
+ * 消掉「tabs 在 active、navigate 只在 registry」的不对称——不依赖 active 是否碰巧含某个名字。
  */
-export function mergePlatformDeferredCallables<T extends NamedTool>(
+export function resolvePinnedPlatformLoopTools<T extends NamedTool>(
   declared: readonly T[],
   callables: readonly T[],
+  pinned: ReadonlySet<PlatformMcpPrefix>,
 ): T[] {
   const byName = new Map<string, T>();
   for (const tool of declared) byName.set(tool.name, tool);
+  if (pinned.size === 0) return [...byName.values()];
   for (const tool of callables) {
-    if (!platformMcpPrefix(tool.name)) continue;
+    const prefix = platformMcpPrefix(tool.name);
+    if (!prefix || !pinned.has(prefix)) continue;
     if (byName.has(tool.name)) continue;
     byName.set(tool.name, tool);
   }
   return [...byName.values()];
+}
+
+/**
+ * @deprecated 请用 `resolvePinnedPlatformLoopTools`（必须带 pin）。
+ * 无 pin 时不再盲并全部 deferred，只回声明集。
+ */
+export function mergePlatformDeferredCallables<T extends NamedTool>(
+  declared: readonly T[],
+  callables: readonly T[],
+  pinned: ReadonlySet<PlatformMcpPrefix> = new Set(),
+): T[] {
+  return resolvePinnedPlatformLoopTools(declared, callables, pinned);
 }
 
 /** 把已钉住的平台套件写回 active，避免下回合 toolsRemoved 后 not found。 */
@@ -244,9 +267,8 @@ export function ensurePinnedPlatformSuites(session: AgentSession, pinned: Readon
  * 命中平台 browser/playwright 时展开整套，并优先 browser（防误用无登录态 playwright）。
  * 同步改写 tool_search 返回文案——否则模型仍按 BM25 文案去调 playwright，有窗永远不会 execute。
  *
- * 自愈要点：Pi 对「Tool … not found」走 immediate 路径，**不**调用 afterToolCall / tool_result 钩子，
- * 因此不能靠改写错误文案自愈。真正有效的是 `before_agent_start` 等 MCP 注册并写回 active，
- * 让本回合 context.tools 里已经有 `mcp__browser__*`。
+ * 执行权在 pin：`installDeferredPlatformToolRescue` 于 snapshot / prepareRequest /
+ * prepareNextTurn 把已钉住套件并进 loop tools。改写 not-found 文案不是成功路径。
  */
 export function createPlatformToolSearchExtension(state: PlatformPinState = createPlatformPinState()): ExtensionFactory {
   const stock = createToolSearchExtension();
@@ -299,8 +321,9 @@ export function createPlatformToolSearchExtension(state: PlatformPinState = crea
       if (event.toolName === "tool_search" && !event.isError) {
         return rewriteToolSearchResult(event, pi, state);
       }
-      // 带图的 computer 结果：前缀写死「只认 inline image」，阻断 screencapture/crop 旁路
-      const hinted = prefixComputerScreenshotHint(event);
+      // 带图的 computer / browser 结果：前缀提醒「只认本条 inline image」，阻断满盘搜 PNG / OS 截屏旁路
+      const hinted =
+        prefixComputerScreenshotHint(event) ?? prefixBrowserScreenshotHint(event);
       if (!hinted) return;
       // 与 Pi ToolResultEventResult.content 对齐（保留原 image 部件）
       return { content: hinted.content as typeof event.content, details: hinted.details };
@@ -393,12 +416,16 @@ type PlatformNotFoundEvent = {
   toolName: string;
   isError?: boolean;
   content: ToolResultContent;
+  /** 真 MCP 结果会带 server/tool；有则禁止改写成 active-set heal */
+  details?: unknown;
 };
 
 /**
- * 自愈：平台工具 not found 时钉住前缀、尽量写回 active，并改写错误文案。
- * - registry 已有整套 → 激活后让模型立刻同参重试（会拉起有窗 Chrome）。
- * - 尚未注册 → 引导 tool_search 一次再重试，禁止拐去 playwright。
+ * 仅改写 Pi 精确文案 `Tool mcp__… not found`（声明/loop 未挂上）。
+ * - 已有 `details.server` → 真 MCP 执行错误，原样保留（勿把 guest/上游 not found 盖成 heal）。
+ * - 已在 active → 同样视为执行层问题，不改写。
+ * - registry 已有且未 active → pin + 写回 active，下一 LLM 轮靠 prepare* 并进 loop。
+ * - 尚未注册 → 引导 tool_search；禁拐 playwright。
  */
 export function rewritePlatformToolNotFound(
   event: PlatformNotFoundEvent,
@@ -406,20 +433,28 @@ export function rewritePlatformToolNotFound(
   state: PlatformPinState,
 ): { content: Array<{ type: "text"; text: string }>; details: { healed: boolean; loaded: string[] } } | undefined {
   if (!event.isError) return undefined;
+  // 真 MCP 已执行：绝不能盖掉真实错误（线上曾把 execute 失败误判成 active-set 死循环）
+  const rawDetails = event.details;
+  if (rawDetails && typeof rawDetails === "object" && "server" in rawDetails && (rawDetails as { server?: unknown }).server) {
+    return undefined;
+  }
   const body = toolResultText(event.content);
-  const missing =
-    parsePlatformToolNotFound(body) ??
-    (platformMcpPrefix(event.toolName) && /not found/i.test(body) ? event.toolName : undefined);
+  // 只认 Pi prepareToolCall 精确句式；禁止 /not found/i 误伤 Element/Method not found
+  const missing = parsePlatformToolNotFound(body);
   if (!missing) return undefined;
   const prefix = platformMcpPrefix(missing);
   if (!prefix) return undefined;
 
   state.pinned.add(prefix);
+  const active = pi.getActiveTools();
+  // 已在 active：loop 缺工具不是根因，保留原错误给模型
+  if (active.includes(missing)) return undefined;
+
   const all = pi.getAllTools().map((tool) => tool.name);
   const suite = all.filter((name) => name.startsWith(prefix));
 
   if (suite.length > 0) {
-    const next = expandPlatformMcpSuites([...pi.getActiveTools(), missing], all);
+    const next = expandPlatformMcpSuites([...active, missing], all);
     pi.setActiveTools?.(next);
     const label =
       prefix === PLATFORM_BROWSER_MCP_PREFIX
@@ -432,8 +467,8 @@ export function rewritePlatformToolNotFound(
         {
           type: "text",
           text:
-            `Tool \`${missing}\` was not in the active set; the platform ${label} suite is now reactivated (${suite.length} tools). ` +
-            `Call the SAME tool again immediately with the same arguments — that relaunches the shared Chrome profile if the window was closed. ` +
+            `Tool \`${missing}\` was missing from the loop tool set; the platform ${label} suite is now pinned (${suite.length} tools). ` +
+            `Retry the SAME tool on the next model turn — prepareRequest/prepareNextTurn merge pinned suites into executable tools. ` +
             `Do NOT call tool_search again and do NOT switch to mcp__playwright__* for logged-in sites.`,
         },
       ],
@@ -447,7 +482,7 @@ export function rewritePlatformToolNotFound(
         type: "text",
         text:
           `Tool \`${missing}\` is not registered yet (platform MCP may still be connecting). ` +
-          `Call tool_search once with query \`${prefix === PLATFORM_COMPUTER_MCP_PREFIX ? "computer" : "browser"}\`, then immediately retry the SAME tool. ` +
+          `Call tool_search once with query \`${prefix === PLATFORM_COMPUTER_MCP_PREFIX ? "computer" : "browser"}\`, then retry the SAME tool on the next model turn. ` +
           `Do NOT use mcp__playwright__* for logged-in sites — headless has no that login.`,
       },
     ],
@@ -509,17 +544,23 @@ export function rewriteToolSearchResult(
   }
 
   // 应走 browser：改写为 browser 套件列表（即使 BM25 只命中了 playwright）
-  // 注意：纯 computer 查询已在上方处理，避免再被拐成 headed browser
+  // 注意：仅当「本次 query 只要 computer」时跳过；曾 pin computer 不得挡住搜 browser
+  // （线上：搜 browser… 却因 computer pin 落到 computer 套件 / 裸 playwright 文案）
+  const queryComputerOnly =
+    queryWantsComputer(query) && !queryWantsBrowser(query) && !wantsPw;
   if (
     browserAll.length > 0 &&
     !wantsPw &&
-    !wantsComputer &&
+    !queryComputerOnly &&
     (wantsBr || loadedPw || state.pinned.has(PLATFORM_BROWSER_MCP_PREFIX))
   ) {
     const active = new Set(pi.getActiveTools());
     const report = browserAll.filter((name) => active.has(name));
     const names = report.length > 0 ? report : browserAll;
-    const text = `Loaded ${names.length} tool${names.length === 1 ? "" : "s"} (platform headed browser suite). Use these — do not call mcp__playwright__* for logged-in sites:\n${formatToolLines(names, allInfos)}`;
+    const text =
+      `Loaded ${names.length} tool${names.length === 1 ? "" : "s"} (platform headed browser suite). ` +
+      `${BROWSER_SUITE_SCREENSHOT_BLURB} Use these — do not call mcp__playwright__* for logged-in sites:\n` +
+      formatToolLines(names, allInfos);
     return {
       content: [{ type: "text", text }],
       details: { loaded: names },
@@ -530,7 +571,10 @@ export function rewriteToolSearchResult(
   if (loadedBr && loadedPw && !wantsPw && !wantsComputer) {
     const names = loaded.filter((name) => !name.startsWith(PLATFORM_PLAYWRIGHT_MCP_PREFIX));
     if (names.length === 0) return undefined;
-    const text = `Loaded ${names.length} tool${names.length === 1 ? "" : "s"}. Prefer mcp__browser__* for logged-in sites:\n${formatToolLines(names, allInfos)}`;
+    const text =
+      `Loaded ${names.length} tool${names.length === 1 ? "" : "s"}. Prefer mcp__browser__* for logged-in sites. ` +
+      `${BROWSER_SUITE_SCREENSHOT_BLURB}\n` +
+      formatToolLines(names, allInfos);
     return {
       content: [{ type: "text", text }],
       details: { loaded: names },
@@ -567,6 +611,24 @@ type ComputerHintEvent = {
   details?: unknown;
 };
 
+function toolResultHasImage(content: ToolResultContent): boolean {
+  return content.some(
+    (part) => typeof part === "object" && part !== null && (part as { type?: string }).type === "image",
+  );
+}
+
+function toolResultAlreadyHasScreenshotHint(content: ToolResultContent): boolean {
+  return content.some((part) => {
+    if (typeof part !== "object" || part === null) return false;
+    const text = (part as { type?: string; text?: string }).text;
+    return (
+      (part as { type?: string }).type === "text" &&
+      typeof text === "string" &&
+      text.includes("[AgentUp] Screenshot is the inline image part")
+    );
+  });
+}
+
 /**
  * 若 computer 工具结果含 image，在 content 前插入读屏提醒。
  * 无图 / 非 computer / 已提醒过 → undefined（不改写）。
@@ -577,23 +639,30 @@ export function prefixComputerScreenshotHint(
   if (event.isError) return undefined;
   if (!event.toolName.startsWith(PLATFORM_COMPUTER_MCP_PREFIX)) return undefined;
   const content = Array.isArray(event.content) ? event.content : [];
-  const hasImage = content.some(
-    (part) => typeof part === "object" && part !== null && (part as { type?: string }).type === "image",
-  );
-  if (!hasImage) return undefined;
-  const already = content.some((part) => {
-    if (typeof part !== "object" || part === null) return false;
-    const text = (part as { type?: string; text?: string }).text;
-    return (
-      (part as { type?: string }).type === "text" &&
-      typeof text === "string" &&
-      text.includes("[AgentUp] Screenshot is the inline image part")
-    );
-  });
-  if (already) return undefined;
+  if (!toolResultHasImage(content) || toolResultAlreadyHasScreenshotHint(content)) return undefined;
   // 前缀 text + 原 content（含 image）；调用方按 Pi 事件 content 类型断言
   return {
     content: [{ type: "text", text: COMPUTER_SCREENSHOT_RESULT_HINT }, ...content],
+    details: event.details,
+  };
+}
+
+/**
+ * 若 browser / playwright 工具结果含 image，在 content 前插入「读本条 image、勿满盘搜」提醒。
+ * 无图 / 非 browser·playwright / 已提醒过 → undefined（不改写）。
+ */
+export function prefixBrowserScreenshotHint(
+  event: ComputerHintEvent,
+): { content: ToolResultContent; details?: unknown } | undefined {
+  if (event.isError) return undefined;
+  const isBrowserish =
+    event.toolName.startsWith(PLATFORM_BROWSER_MCP_PREFIX) ||
+    event.toolName.startsWith(PLATFORM_PLAYWRIGHT_MCP_PREFIX);
+  if (!isBrowserish) return undefined;
+  const content = Array.isArray(event.content) ? event.content : [];
+  if (!toolResultHasImage(content) || toolResultAlreadyHasScreenshotHint(content)) return undefined;
+  return {
+    content: [{ type: "text", text: BROWSER_SCREENSHOT_RESULT_HINT }, ...content],
     details: event.details,
   };
 }
@@ -624,6 +693,8 @@ const reinstallKicked = new Set<string>();
 
 /** 坏包时踢一次重装（异步）；文案与「还在启动」分流，避免模型 Sleep 空转。 */
 function kickPlaywrightReinstall(root: string): void {
+  // Vitest：corrupt 文案单测会立刻 rm 临时目录；后台 npm 在 Win 上锁目录 EPERM。
+  if (process.env.VITEST === "true") return;
   const key = `pw:${root}`;
   if (reinstallKicked.has(key)) return;
   reinstallKicked.add(key);
@@ -636,6 +707,7 @@ function kickPlaywrightReinstall(root: string): void {
 }
 
 function kickComputerReinstall(root: string): void {
+  if (process.env.VITEST === "true") return;
   const key = `cu:${root}`;
   if (reinstallKicked.has(key)) return;
   reinstallKicked.add(key);
@@ -690,6 +762,14 @@ function computerSuiteUnavailableMessage(): string {
 
 type AgentWithSnapshot = {
   createContextSnapshot: () => { messages: unknown[]; tools: NamedTool[] };
+  prepareRequest?: (
+    request: { context?: { messages?: unknown[]; tools?: NamedTool[] }; [key: string]: unknown },
+    signal?: AbortSignal,
+  ) => Promise<{ context?: { messages?: unknown[]; tools?: NamedTool[]; [key: string]: unknown }; [key: string]: unknown } | undefined>;
+  prepareNextTurnWithContext?: (
+    turn: { context: { messages?: unknown[]; tools?: NamedTool[]; [key: string]: unknown }; [key: string]: unknown },
+    signal?: AbortSignal,
+  ) => Promise<{ context?: { messages?: unknown[]; tools?: NamedTool[]; [key: string]: unknown }; [key: string]: unknown } | undefined>;
 };
 
 type SessionInternals = {
@@ -697,8 +777,34 @@ type SessionInternals = {
   _getCallableTools?: () => NamedTool[];
 };
 
+/** 从 session 取 deferred callables（无则空）。 */
+function sessionCallableTools(internals: SessionInternals, session: AgentSession): NamedTool[] {
+  return typeof internals._getCallableTools === "function"
+    ? internals._getCallableTools.call(session)
+    : [];
+}
+
 /**
- * B：会话建好后挂上——钉住套件写回 active；snapshot 并入平台 deferred；调用时 sticky。
+ * 把已 pin 的平台套件并进某次 loop context.tools（prepare* / snapshot 共用）。
+ * 先从 messages 补钉，再 resolve——盖写 active.slice() 之后仍能找回 navigate。
+ */
+export function mergePinnedIntoLoopContext<T extends { messages?: unknown[]; tools?: NamedTool[] }>(
+  context: T,
+  callables: readonly NamedTool[],
+  state: PlatformPinState,
+): T {
+  if (Array.isArray(context.messages)) seedPinsFromMessages(state, context.messages);
+  const declared = Array.isArray(context.tools) ? context.tools : [];
+  return {
+    ...context,
+    tools: resolvePinnedPlatformLoopTools(declared, callables, state.pinned),
+  };
+}
+
+/**
+ * 会话建好后挂上：pin = 执行权。
+ * 在 AgentSession 自身 wrap 之后再包 snapshot / prepareRequest / prepareNextTurn，
+ * 保证每次刷新 loop tools 都按 pin∪callables 合并（不被 active.slice() 盖掉）。
  * 测里若 mock 了无 agent 的 session，安静跳过。
  */
 export function installDeferredPlatformToolRescue(
@@ -719,27 +825,60 @@ export function installDeferredPlatformToolRescue(
   }
   ensurePinnedPlatformSuites(session, state.pinned);
 
-  const original = agent.createContextSnapshot.bind(agent);
+  const originalSnapshot = agent.createContextSnapshot.bind(agent);
   agent.createContextSnapshot = () => {
-    // 关窗 / 新回合前先把钉住的 browser 套件写回 active，避免 toolsRemoved → not found
+    // 关窗 / 新回合前先把钉住的套件写回 active（声明集）
     ensurePinnedPlatformSuites(session, state.pinned);
-    const snap = original();
-    // 历史里见过的平台工具名也钉住（active 被 toolsRemoved 清空后仍能写回）
-    seedPinsFromMessages(state, snap.messages ?? []);
+    const snap = originalSnapshot();
     ensurePinnedPlatformSuites(session, state.pinned);
-    const callables =
-      typeof internals._getCallableTools === "function"
-        ? internals._getCallableTools.call(session)
-        : [];
+    return mergePinnedIntoLoopContext(snap, sessionCallableTools(internals, session), state);
+  };
+
+  /** ensurePinned 后再读 agent.state.tools，避免仍用 prepare 里那份过期 active.slice()。 */
+  const pinMergeContext = (context: { messages?: unknown[]; tools?: NamedTool[]; [key: string]: unknown }) => {
+    ensurePinnedPlatformSuites(session, state.pinned);
+    const agentState = (internals.agent as { state?: { tools?: NamedTool[] } } | undefined)?.state;
+    const fresh = Array.isArray(agentState?.tools) ? agentState.tools.slice() : (context.tools ?? []);
+    return mergePinnedIntoLoopContext(
+      { ...context, tools: fresh },
+      sessionCallableTools(internals, session),
+      state,
+    );
+  };
+
+  // AgentSession._installAgentRequestProjection 已用 active.slice() 写 tools；我们最后再按 pin 并入
+  const previousPrepareRequest = agent.prepareRequest?.bind(agent);
+  agent.prepareRequest = async (request, signal) => {
+    const result = await previousPrepareRequest?.(request, signal);
+    if (!result) {
+      const ctx = request.context;
+      if (!ctx) return result;
+      return { context: pinMergeContext(ctx) };
+    }
+    const ctx = result.context ?? request.context;
+    if (!ctx) return result;
     return {
-      ...snap,
-      tools: mergePlatformDeferredCallables(snap.tools, callables),
+      ...result,
+      context: pinMergeContext(ctx),
+    };
+  };
+
+  const previousPrepareNext = agent.prepareNextTurnWithContext?.bind(agent);
+  agent.prepareNextTurnWithContext = async (turn, signal) => {
+    const result = await previousPrepareNext?.(turn, signal);
+    if (!result) {
+      return { context: pinMergeContext(turn.context) };
+    }
+    const ctx = result.context ?? turn.context;
+    return {
+      ...result,
+      context: pinMergeContext(ctx),
     };
   };
 
   if (typeof session.subscribe !== "function") return () => {};
 
-  // 真跑到平台工具时钉住 + sticky 激活整套
+  // 真跑到平台工具时钉住 + sticky 激活整套（声明集）；下一 prepare* 靠 pin 并执行集
   return session.subscribe((event) => {
     if (event.type !== "tool_execution_start") return;
     const prefix = platformMcpPrefix(event.toolName);

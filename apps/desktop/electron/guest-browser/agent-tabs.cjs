@@ -1,8 +1,9 @@
 /**
  * Agent Guest 多 Tab：与 Playwright browser_tabs 对齐的纯逻辑（可单测）。
- * id 约定：agent-active（主页）+ agent-tab-<uuid>（popup / tabs new）。
+ * id 约定：agent-active（无 scope 主页）+ agent-scope-*（按会话主页）+ agent-tab-<uuid>（popup）。
  */
 const { randomUUID } = require("node:crypto");
+const { AGENT_SCOPE_PREFIX } = require("./agent-scopes.cjs");
 
 const AGENT_TAB_ID = "agent-active";
 const AGENT_TAB_PREFIX = "agent-tab-";
@@ -10,7 +11,36 @@ const AGENT_TAB_PREFIX = "agent-tab-";
 /** @param {string | null | undefined} id */
 function isAgentGuestId(id) {
   if (typeof id !== "string" || !id) return false;
-  return id === AGENT_TAB_ID || id.startsWith(AGENT_TAB_PREFIX);
+  return (
+    id === AGENT_TAB_ID ||
+    id.startsWith(AGENT_TAB_PREFIX) ||
+    id.startsWith(AGENT_SCOPE_PREFIX)
+  );
+}
+
+/** 人工从选择器新建的侧栏 browser Tab（browser-<spaceTabId>）。 */
+function isHumanBrowserGuestId(id) {
+  return typeof id === "string" && id.startsWith("browser-");
+}
+
+/**
+ * 侧栏可操作浏览器 guest：Agent 池 + 人工 browser-*（产品：list/select/接管同一套）。
+ * preview-* 不进此池。
+ */
+function isSidebarBrowserGuestId(id) {
+  return isAgentGuestId(id) || isHumanBrowserGuestId(id);
+}
+
+/**
+ * 剧场 role 门控：仅 Agent 系。人工页靠宿主 entry.adopted（工具 select），不看「是否进过池」。
+ * @param {string | null | undefined} role entry.role（human | preview | agent）
+ * @param {string | null | undefined} id guest id
+ */
+function isTheaterGuestRole(role, id) {
+  if (role === "preview") return false;
+  if (role === "human") return false;
+  if (role === "agent") return true;
+  return isAgentGuestId(id);
 }
 
 function newAgentTabId() {
@@ -18,11 +48,12 @@ function newAgentTabId() {
 }
 
 /**
+ * 登记进 scope 操作池（含人工 browser-*，便于 Agent list/select/接管）。
  * @param {string[]} tabIds
  * @param {string} id
  */
 function registerAgentTabId(tabIds, id) {
-  if (!isAgentGuestId(id)) return tabIds;
+  if (!isSidebarBrowserGuestId(id)) return tabIds;
   if (tabIds.includes(id)) return tabIds;
   return [...tabIds, id];
 }
@@ -135,6 +166,9 @@ module.exports = {
   AGENT_TAB_PREFIX,
   WINDOW_OPEN_COALESCE_MS,
   isAgentGuestId,
+  isHumanBrowserGuestId,
+  isSidebarBrowserGuestId,
+  isTheaterGuestRole,
   newAgentTabId,
   registerAgentTabId,
   removeAgentTabId,

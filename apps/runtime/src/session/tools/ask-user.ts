@@ -5,7 +5,7 @@ import { defineTool, type ExtensionFactory } from "@earendil-works/pi-coding-age
 
 import { hitlScopeFields, type HitlExtensionContext, type HitlOrigin } from "../hitl/origin.js";
 import { readHitlPending, writeHitlAskUsers } from "../hitl/pending.js";
-import { hasDanglingToolCall, repairOrphanAskUser } from "../hitl/repair.js";
+import { hasDanglingToolCall, hasSettledToolCall, repairOrphanAskUser } from "../hitl/repair.js";
 
 export const ASK_USER_TOOL = "ask_user";
 
@@ -178,6 +178,7 @@ export class AskUserBroker {
 
   listPending(userId: string): AskUserRequest[] {
     if (this.userDataRoot) this.restoreUser(userId);
+    this.sweepSettled(userId);
     const byId = new Map<string, AskUserRequest>();
     for (const { request } of this.pending.values()) {
       if (request.userId === userId) byId.set(request.id, request);
@@ -186,6 +187,48 @@ export class AskUserBroker {
       if (request.userId === userId) byId.set(request.id, request);
     }
     return [...byId.values()];
+  }
+
+  /**
+   * 会话里 ask_user toolCall 已有结果的提问丢掉。
+   * 避免任务已写完 toolResult 后问卷 Dock / 侧栏角标仍挂着。
+   */
+  sweepSettled(userId: string): void {
+    if (!this.userDataRoot || !userId) return;
+    let changed = false;
+    for (const [id, entry] of [...this.pending.entries()]) {
+      if (entry.request.userId !== userId) continue;
+      if (
+        !hasSettledToolCall(
+          this.userDataRoot,
+          entry.request.userId,
+          entry.request.agentId,
+          entry.request.toolCallId,
+        )
+      ) {
+        continue;
+      }
+      this.pending.delete(id);
+      entry.cleanup();
+      entry.reject(askUserAbortError());
+      changed = true;
+    }
+    for (const [id, request] of [...this.orphans.entries()]) {
+      if (request.userId !== userId) continue;
+      if (
+        !hasSettledToolCall(
+          this.userDataRoot,
+          request.userId,
+          request.agentId,
+          request.toolCallId,
+        )
+      ) {
+        continue;
+      }
+      this.orphans.delete(id);
+      changed = true;
+    }
+    if (changed) this.persistUser(userId);
   }
 
   pendingToolCallIds(userId: string, agentId: string): Set<string> {

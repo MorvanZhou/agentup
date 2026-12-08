@@ -237,6 +237,10 @@ async function runInstall(
         { env, cwd: job.tmpDir!, stdio: ["ignore", "pipe", "pipe"], windowsHide: true },
       );
       job.child = child;
+      // cancel 可能抢在 spawn 赋值前：挂上后立刻补杀，避免 Win 上 npm 孤儿占 .tmp
+      if ((job.phase as InstallPhase) === "cancelled" && child.pid) {
+        killProcessTree(child.pid);
+      }
       let tail = "";
       const onChunk = (chunk: Buffer): void => {
         tail = `${tail}${chunk.toString("utf8")}`.slice(-4000);
@@ -321,6 +325,20 @@ export function cancelAgentSdkInstall(jobId: string): void {
   job.child = undefined;
   cleanupTmp(job);
   setAgentSdkState(job.userDataRoot, job.template_id, "not_installed");
+  // Win：taskkill 后句柄滞后；异步再清，避免只靠 close（npm 挂死时 close 永不来）
+  if (job.lastTmpDir) {
+    const dir = job.lastTmpDir;
+    void (async () => {
+      for (let i = 0; i < 20; i += 1) {
+        await new Promise((r) => setTimeout(r, 250));
+        if (!fs.existsSync(dir)) {
+          job.lastTmpDir = undefined;
+          return;
+        }
+        cleanupTmp(job);
+      }
+    })();
+  }
 }
 
 /** 卸载：删目录 + 清状态；目录是自管的，删它不会碰到用户项目。 */

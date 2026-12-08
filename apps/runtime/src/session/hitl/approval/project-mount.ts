@@ -97,6 +97,9 @@ export async function handleProjectMountGate(
     },
     signal,
   );
-  if (allowed === undefined) return undefined;
-  return allowed ? "continue" : { block: true, reason: "用户拒绝了这次工具调用" };
+  // abort / sweep 的 undefined|false 与显式拒绝同义：不放行挂载。
+  if (allowed !== true) {
+    return { block: true, reason: "用户拒绝了这次工具调用" };
+  }
+  return "continue";
 }

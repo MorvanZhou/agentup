@@ -157,4 +157,9 @@ export const en: Record<string, string> = {
   "schedule.fileLimitExceeded": "Too many task dependency files (maximum 50 files).",
   "schedule.commandRequired": "Execution command is required in script mode.",
   "schedule.scriptTimedOut": "Script execution timed out (exceeded 10m limit).",
+  "schedule.threadNotForScript": "Code tasks can only run in an isolated workspace, not in a chat thread.",
+  "schedule.threadBusy": "The owning conversation is busy. Try again later or run in an isolated workspace.",
+  "schedule.threadDispatched": "Dispatched to the owning conversation.",
+  "schedule.threadQueued": "Owning conversation is busy; queued for the next turn.",
+  "schedule.invalidLaunchTarget": "Invalid launch target (only isolated or thread).",
 };

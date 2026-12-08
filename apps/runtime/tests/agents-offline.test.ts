@@ -66,12 +66,16 @@ it("GET /agents falls back to disk-synced recruits when backend is down", async 
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "agentup-agents-offline-"));
   const agentRoot = path.join(root, "users", "guest", "agents", "Weaty01");
   fs.mkdirSync(path.join(agentRoot, "cwd", ".pi"), { recursive: true });
+  // 离线名片只读 instance，不从 SYSTEM.md 猜 name/role。
   fs.writeFileSync(
     path.join(agentRoot, "instance.json"),
     JSON.stringify({
       agent_id: "Weaty01",
       package_version: 3,
       package_digest: "digest-w",
+      name: "Weaty",
+      role: "气象员",
+      background: "获取气象信息",
     }),
   );
   fs.writeFileSync(

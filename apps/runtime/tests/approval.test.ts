@@ -616,14 +616,113 @@ it("releases a pending approval when the prompt is aborted", async () => {
     id = request.id;
     controller.abort();
   });
+  // abort → false（拒绝），绝不能 undefined（旧语义会被 extension 当成放行）
   await expect(broker.request({
     userId: "patient",
     agentId: "agent",
     toolCallId: "call-1",
     toolName: "mcp__hospital__write",
     args: {},
-  }, controller.signal)).resolves.toBeUndefined();
+  }, controller.signal)).resolves.toBe(false);
   expect(broker.decide(id, true)).toBe(false);
+});
+
+it("blocks the tool when approval wait is aborted before the user decides", async () => {
+  const broker = new ApprovalBroker();
+  const handler = await bindToolHandler(broker);
+  const controller = new AbortController();
+  broker.subscribe(() => {
+    controller.abort();
+  });
+  await expect(
+    handler(
+      { type: "tool_call", toolCallId: "bash-abort", toolName: "bash", input: { command: "pwd" } },
+      { signal: controller.signal },
+    ),
+  ).resolves.toEqual({ block: true, reason: "用户拒绝了这次工具调用" });
+});
+
+it("sweepSettled resolves false so a mid-wait heal cannot auto-allow bash", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "agentup-appr-sweep-"));
+  try {
+    const { SessionManager } = await import("@earendil-works/pi-coding-agent");
+    const visitRoot = path.join(root, "users", "patient", "agents", "weather");
+    const cwd = path.join(visitRoot, "cwd");
+    const sessionDir = path.join(visitRoot, "sessions");
+    fs.mkdirSync(cwd, { recursive: true });
+    fs.mkdirSync(sessionDir, { recursive: true });
+    const manager = SessionManager.create(cwd, sessionDir);
+    manager.appendMessage({
+      role: "assistant",
+      content: [
+        {
+          type: "toolCall",
+          id: "bash-live",
+          name: "bash",
+          arguments: { command: "pwd" },
+        },
+      ],
+      stopReason: "toolUse",
+      timestamp: Date.now(),
+    } as never);
+
+    const broker = new ApprovalBroker(root);
+    const handler = await bindToolHandler(broker, "patient", "weather");
+    const pending = handler(
+      {
+        type: "tool_call",
+        toolCallId: "bash-live",
+        toolName: "bash",
+        input: { command: "pwd" },
+      },
+      { signal: undefined },
+    );
+    // 等 request 入队（subscribe 同步后 handler 仍在 await）
+    await Promise.resolve();
+    expect(broker.listPending("patient")).toHaveLength(1);
+    // 模拟旧 projectSession 误愈合：先写 toolResult，再 listPending→sweepSettled
+    manager.appendMessage({
+      role: "toolResult",
+      toolCallId: "bash-live",
+      toolName: "bash",
+      content: [{ type: "text", text: "Tool call interrupted: the app exited before the tool finished." }],
+      isError: false,
+      timestamp: Date.now(),
+    } as never);
+    expect(broker.listPending("patient")).toEqual([]);
+    await expect(pending).resolves.toEqual({
+      block: true,
+      reason: "用户拒绝了这次工具调用",
+    });
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+it("listing pending for PA must not decide(true) a weather approval still waiting", async () => {
+  const broker = new ApprovalBroker();
+  const weatherPending = broker.request({
+    userId: "u1",
+    agentId: "weather",
+    toolCallId: "bash-w",
+    toolName: "bash",
+    args: { command: "curl wttr.in" },
+  });
+  await Promise.resolve();
+  expect(broker.listPending("u1")).toHaveLength(1);
+  // 切到私人助理开聊会 listPending / pendingToolCallIds（整用户扫）——不得放行天气员
+  expect(broker.pendingToolCallIds("u1", "personal-assistant").size).toBe(0);
+  expect(broker.listPending("u1").map((r) => r.agentId)).toEqual(["weather"]);
+  expect(broker.pendingToolCallIds("u1", "weather").has("bash-w")).toBe(true);
+  // 仍在等：Promise 未 settle
+  let settled = false;
+  void weatherPending.then(() => {
+    settled = true;
+  });
+  await Promise.resolve();
+  expect(settled).toBe(false);
+  expect(broker.decide(broker.listPending("u1")[0]!.id, false, "once")).toBe(true);
+  await expect(weatherPending).resolves.toBe(false);
 });
 
 it("persists opaque SDK tools by allowKey and does not cross template ids", async () => {

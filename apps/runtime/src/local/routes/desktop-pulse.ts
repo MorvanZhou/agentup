@@ -2,6 +2,7 @@ import type { Hono } from "hono";
 
 import type { BackgroundJob } from "../../session/background/index.js";
 import type { DelegationTask } from "../../session/delegation/index.js";
+import { sessionModelEpoch } from "../../session/model/notify.js";
 import { TRANSCRIPT_PAGE_SIZE } from "../../session/transcript-page.js";
 import {
   bearer,
@@ -89,6 +90,11 @@ export function registerDesktopPulseRoutes(app: Hono<LocalAppEnv>, deps: LocalAp
       return { ...room, lines: page.lines, linesHasMore: page.hasMore };
     });
 
+    // Tasks 权威名；schedules 为兼容别名（同一份 pulse，只消费一次）
+    const taskPulse = schedules
+      ? schedules.consumePulse(userId)
+      : { runningIds: [] as string[], recentFinished: [] as unknown[] };
+
     return json(c, 200, {
       attention: buildAttentionPayload(deps, userId),
       delegations: {
@@ -99,10 +105,11 @@ export function registerDesktopPulseRoutes(app: Hono<LocalAppEnv>, deps: LocalAp
         running: runningJobs.map(serializeBackgroundJob),
         unseen: unseenJobs.map(serializeBackgroundJob),
       },
-      schedules: schedules
-        ? schedules.consumePulse(userId)
-        : { runningIds: [], recentFinished: [] },
+      tasks: taskPulse,
+      schedules: taskPulse,
       groups,
+      // 远程 / 本机改会话模型后 bump；Desktop Composer 对照重拉
+      session_model_epoch: sessionModelEpoch(),
     });
   });
 }

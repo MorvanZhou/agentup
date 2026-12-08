@@ -126,6 +126,9 @@ function roundOpen(room: GroupRoom): boolean {
 /**
  * 改发一条用户消息：丢掉这一句和它之后的记录，再按新文本重新开口。
  * 这一句之前已经派出、且回复还留在记录里的工作单继续留着。
+ *
+ * 公开 lines 截断后权威已变：一律 `start_holder`（deliver 侧清私有会话 + 全量投影）。
+ * 若走 `resume_holder`，留任会话里仍留着被丢掉的旧回答，「重新生成」会让模型看见上一稿。
  */
 export function replaceUserMessage(
   room: GroupRoom,
@@ -136,7 +139,9 @@ export function replaceUserMessage(
   if (!target || target.role !== "user") throw new GroupError("消息不存在");
   const rewound = rewindBeforeUserLine(room, index);
   const posted = postUserMessage(rewound.room, { id: input.id, text: input.text, now: input.now });
-  return { ...posted, cancelledTaskIds: rewound.cancelledTaskIds };
+  const effect =
+    posted.effect.type === "start_holder" ? posted.effect : startEffect(posted.room, "start_holder");
+  return { room: posted.room, effect, cancelledTaskIds: rewound.cancelledTaskIds };
 }
 
 /**

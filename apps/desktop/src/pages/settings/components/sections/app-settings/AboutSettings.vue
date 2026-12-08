@@ -13,6 +13,7 @@ const {
   version,
   websiteUrl,
   downloadPageUrl,
+  contactEmail,
   updateStatus,
   isMac,
   canCheckUpdates,
@@ -21,6 +22,7 @@ const {
   cmdCopied,
   openWebsite,
   openDownloadPage,
+  openContactEmail,
   checkForUpdates,
   downloadUpdate,
   copyMacCmd,
@@ -53,9 +55,8 @@ const macCmd = computed(() => t("appUpdateMacCmd"));
       </div>
     </SettingsBlock>
 
-    <!-- 外链：字色/hover，不套边框小卡 -->
+    <!-- 外链 / 联系：字色/hover，不套边框小卡 -->
     <SettingsBlock
-      v-if="websiteUrl || downloadPageUrl"
       :title="t('aboutLinksAria')"
       :aria-label="t('aboutLinksAria')"
     >
@@ -83,6 +84,18 @@ const macCmd = computed(() => t("appUpdateMacCmd"));
             <ExternalLinkIcon class="size-3.5 text-muted-foreground transition duration-200 group-hover:text-accent" aria-hidden="true" />
           </span>
           <span class="truncate font-mono text-xs leading-snug text-muted-foreground">{{ downloadPageUrl }}</span>
+        </button>
+        <!-- 联系邮箱：系统邮件客户端 -->
+        <button
+          type="button"
+          class="group grid gap-1 rounded-lg text-left focus:outline-none focus-visible:ring-2 focus-visible:ring-accent/15"
+          @click="openContactEmail"
+        >
+          <span class="inline-flex items-center gap-1.5 text-sm font-medium text-foreground transition duration-200 group-hover:text-accent">
+            {{ t("aboutContact") }}
+            <ExternalLinkIcon class="size-3.5 text-muted-foreground transition duration-200 group-hover:text-accent" aria-hidden="true" />
+          </span>
+          <span class="truncate font-mono text-xs leading-snug text-muted-foreground">{{ contactEmail }}</span>
         </button>
       </div>
     </SettingsBlock>

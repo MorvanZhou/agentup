@@ -104,6 +104,7 @@ export function resolveBrowserUseProfileLaunch(
 export function browserStdioConfig(
   userDataRoot: string,
   host?: BrowserUseLaunchHost,
+  opts?: { browserScope?: string },
 ): {
   command: string;
   args: string[];
@@ -156,6 +157,12 @@ export function browserStdioConfig(
     AGENTUP_BROWSER_GUEST_UPSTREAM_ARGS_JSON: JSON.stringify(guestArgs),
     AGENTUP_BROWSER_SYSTEM_UPSTREAM_ARGS_JSON: JSON.stringify(systemArgs),
   };
+  const browserScope =
+    typeof opts?.browserScope === "string" ? opts.browserScope.trim() : "";
+  if (browserScope) {
+    // 与 Desktop visitId 对齐：多会话各绑 agent-scope-*，避免抢同一 current tab
+    env.AGENTUP_BROWSER_SCOPE = browserScope;
+  }
   if (systemLaunch.needsBundledChromium) {
     env.PLAYWRIGHT_BROWSERS_PATH = playwrightBrowsersDir(userDataRoot);
     env.AGENTUP_BROWSER_ENSURE_BROWSERS = "1";
@@ -172,8 +179,9 @@ export function browserStdioConfig(
 export function browserMcpEntry(
   userDataRoot: string,
   host?: BrowserUseLaunchHost,
+  opts?: { browserScope?: string },
 ): McpServerEntry {
-  const stdio = browserStdioConfig(userDataRoot, host);
+  const stdio = browserStdioConfig(userDataRoot, host, opts);
   return {
     name: BROWSER_MCP_NAME,
     source: "agentup:platform",
@@ -192,8 +200,9 @@ export function injectBrowserUseMcp<T extends { servers: McpServerEntry[] }>(
   config: T,
   userDataRoot: string,
   host?: BrowserUseLaunchHost,
+  opts?: { browserScope?: string },
 ): T {
-  const entry = browserMcpEntry(userDataRoot, host);
+  const entry = browserMcpEntry(userDataRoot, host, opts);
   const servers = config.servers.filter((server) => server.name !== BROWSER_MCP_NAME);
   servers.push(entry);
   // 与 playwright 共用本地包；预热安装，bridge 重拉上游时 launch 仍会 ensure

@@ -14,17 +14,29 @@ export const VISIT_USER_HEADER = "X-AgentUp-User-Id";
 /** AgentUp 默认：MCP 工具进 deferred，由 tool_search 发现后再声明（不打满 context）。 */
 export const DEFAULT_MCP_EXPOSURE = "deferred" as const;
 
-/** 平台 Playwright 注入需要 userDataRoot；开会话时由调用方传入。 */
+/** 平台 Playwright MCP 注入需要 userDataRoot；开会话时由调用方传入。 */
 let platformUserDataRoot: string | undefined;
+/** Browser Use 会话隔离键（与 Desktop visitId 对齐）；开会话时由调用方传入。 */
+let platformBrowserScope: string | undefined;
 
 export function setPlatformMcpUserDataRoot(root: string): void {
   // 空串清掉，便于测例隔离
   platformUserDataRoot = root.trim() ? root : undefined;
 }
 
+/** 设置 / 清空 Browser Use scope（群 = groupId，单聊 = agentId）。 */
+export function setPlatformBrowserScope(scope: string | undefined): void {
+  const next = typeof scope === "string" ? scope.trim() : "";
+  platformBrowserScope = next || undefined;
+}
+
 /** tool_search 等读盘诊断安装态（无会话 root 时返回 undefined）。 */
 export function getPlatformMcpUserDataRoot(): string | undefined {
   return platformUserDataRoot;
+}
+
+export function getPlatformBrowserScope(): string | undefined {
+  return platformBrowserScope;
 }
 
 export function readProjectMcp(cwd: string): LoadedMcpConfig {
@@ -66,8 +78,11 @@ export function projectVisitMcp(cwd: string, userId: string): LoadedMcpConfig {
 function withPlatformBrowserMcps(config: LoadedMcpConfig): LoadedMcpConfig {
   const root = platformUserDataRoot;
   if (!root) return config;
+  const browserScope = platformBrowserScope;
   return injectComputerUseMcp(
-    injectBrowserUseMcp(injectPlaywrightMcp(config, root), root),
+    injectBrowserUseMcp(injectPlaywrightMcp(config, root), root, undefined, {
+      ...(browserScope ? { browserScope } : {}),
+    }),
     root,
   );
 }

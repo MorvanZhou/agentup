@@ -21,22 +21,35 @@ export function visitHitlLiveIds(
   return new Set(attentionItems.filter((item) => !item.groupId).map((item) => item.id));
 }
 
+export type StaleVisitHitlOptions = {
+  /**
+   * 已空闲的 agent：流内刚挂上、attention 从未列出的 Dock 也可清掉，
+   * 避免回合已结束仍留审批/问卷浮层（脉冲空窗只在 busy 时保护）。
+   */
+  idleAgentIds?: ReadonlySet<string>;
+};
+
 /**
  * 返回本机 Dock 里已过期、应从 attention 清掉的 agentId 列表。
- * 只清「上一帧 attention 见过、这一帧没了」的 id。
+ * - 上一帧 attention 见过、这一帧没了 → 清（远程已决）
+ * - 从未进过 attention：仅当调用方显式传入 idleAgentIds（busy 下降沿）才清；
+ *   勿在每帧 pulse 把「当前不 busy」当成 idle——慢机上空 pulse 会拆掉刚挂上的流内 Dock。
  */
 export function staleVisitHitlAgentIds(
   local: Readonly<Record<string, VisitHitlLocalEntry | undefined>>,
   attentionItems: ReadonlyArray<VisitHitlAttentionItem>,
   previouslySeenIds: ReadonlySet<string>,
+  options?: StaleVisitHitlOptions,
 ): string[] {
   const liveIds = visitHitlLiveIds(attentionItems);
+  const idleAgentIds = options?.idleAgentIds;
   const stale: string[] = [];
   for (const [agentId, entry] of Object.entries(local)) {
     if (!entry) continue;
     if (liveIds.has(entry.id)) continue;
-    // 从未进过 attention：多半是本机 SSE 挂上的，等远程/脉冲认领后再谈清理
-    if (!previouslySeenIds.has(entry.id)) continue;
+    if (!previouslySeenIds.has(entry.id)) {
+      if (!idleAgentIds?.has(agentId)) continue;
+    }
     stale.push(agentId);
   }
   return stale;

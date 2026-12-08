@@ -19,10 +19,13 @@ import {
   AGENT_GUEST_BROWSER_ID,
   guestCleanupForClosedSpaceTab,
   guestIdForSpaceTab,
-  isAgentBrowserGuestId,
   type SpaceKind,
   type SpaceTab,
 } from "../../../model/space/space-kinds";
+import {
+  releaseGuestBrowserOwner,
+  shouldApplyGuestBrowserIpc,
+} from "../../../model/guest-browser-owner";
 import { DesktopApi, runtimeBaseUrl as defaultRuntimeBaseUrl } from "../../../../../shared/api/runtime";
 import type { GroupMember } from "../../../../../shared/api/runtime/groups";
 import {
@@ -162,8 +165,8 @@ const holder = computed(() => roomHolder(props.room));
 const clearing = ref(false);
 const deleting = ref(false);
 const clearingWorkspace = ref(false);
-/** 互动列多 Tab；群设置盖在对话列内。 */
-const spaces = useInteractionSpaces();
+/** 互动列多 Tab（按群 id 保活，切走卸载再进仍还原）；群设置盖在对话列内。 */
+const spaces = useInteractionSpaces(computed(() => props.room.id ?? ""));
 provide(interactionSpacesKey, spaces);
 const chatSettingsOpen = ref(false);
 const workspaceGeneration = ref(0);
@@ -186,6 +189,12 @@ const spaceOpen = computed(() => spaces.spaceOpen.value);
 const spaceTabs = computed(() => spaces.tabs.value);
 const spaceActiveTabId = computed(() => spaces.activeTabId.value);
 const spacePickerOpen = computed(() => spaces.pickerOpen.value);
+/** 人工 browser Tab 的 omnibox 种子；Agent 单例无此字段 */
+const activeBrowserInitialUrl = computed(() => {
+  const tab = spaces.activeTab.value;
+  if (!tab || tab.kind !== "browser") return undefined;
+  return tab.initialUrl;
+});
 /** 顶栏侧栏钮按下态：互动列开着（含仅新建选择页） */
 const workspaceOpen = spaceOpen;
 
@@ -248,14 +257,35 @@ function onCollapseSpace(): void {
   void window.agentUp?.guestBrowserHideAll?.();
 }
 
+/** 群挂载即前台；guest 按 room.id 归属，切走卸载后仍占 owner，防其它 Agent 吞 tab */
+const groupVisitId = () => (props.room.id ?? "").trim();
+
 /** Runtime 真 Browser Use 工具才 focus：打开/聚焦对应 guest（预热 /ensure 不发） */
 const unsubAgentFocus = window.agentUp?.onGuestBrowserAgentFocus?.((payload) => {
   const id = payload && typeof payload.id === "string" ? payload.id : "";
+  if (
+    !shouldApplyGuestBrowserIpc({
+      threadVisitId: groupVisitId(),
+      active: true,
+      guestId: id || AGENT_GUEST_BROWSER_ID,
+    })
+  ) {
+    return;
+  }
   if (id) spaces.openOrFocusAgentGuest(id);
   else spaces.openOrFocus("browser");
 });
 const unsubTabOpened = window.agentUp?.onGuestBrowserTabOpened?.((payload) => {
   const id = payload && typeof payload.id === "string" ? payload.id : "";
+  if (
+    !shouldApplyGuestBrowserIpc({
+      threadVisitId: groupVisitId(),
+      active: true,
+      guestId: id,
+    })
+  ) {
+    return;
+  }
   if (id) spaces.openOrFocusAgentGuest(id);
 });
 const unsubTabClosed = window.agentUp?.onGuestBrowserTabClosed?.((payload) => {
@@ -264,12 +294,16 @@ const unsubTabClosed = window.agentUp?.onGuestBrowserTabClosed?.((payload) => {
   const match = spaces.tabs.value.find(
     (tab) => tab.kind === "browser" && guestIdForSpaceTab(tab) === id,
   );
-  if (match) spaces.closeTab(match.id);
+  if (match) {
+    spaces.closeTab(match.id);
+    releaseGuestBrowserOwner(id, groupVisitId());
+  }
 });
 onBeforeUnmount(() => {
   unsubAgentFocus?.();
   unsubTabOpened?.();
   unsubTabClosed?.();
+  // 卸群不释放 owner：避免切到单聊后延迟 IPC 把群 guest 挂到天气员
   void window.agentUp?.guestBrowserHideAll?.();
 });
 
@@ -278,10 +312,7 @@ const activeGuestId = computed(() => {
   if (!tab || spaces.pickerOpen.value) return null;
   return guestIdForSpaceTab(tab);
 });
-watch(activeGuestId, (id) => {
-  if (!id || !isAgentBrowserGuestId(id)) return;
-  void window.agentUp?.guestBrowserSelectAgent?.(id);
-});
+// 人眼切 Tab 只靠 surface create/bounds；list 已∪人工页，勿把 UI focus 当成 adopt
 const previewGuestId = computed(() => {
   const tab = spaces.activeTab.value;
   if (tab?.kind === "preview") return guestIdForSpaceTab(tab) ?? `preview-${tab.id}`;
@@ -291,6 +322,13 @@ const previewGuestId = computed(() => {
 function onPickSpaceKind(kind: SpaceKind): void {
   // Picker 不含 preview；预览 Tab 只由 threadPreview.open 自动 openOrFocus
   spaces.addTab(kind, { forceNew: true });
+}
+
+/** picker omnibox：解析后的 URL / Bing 搜索页作种子开人工 browser */
+function onOpenBrowserFromPicker(url: string): void {
+  const seed = url.trim();
+  if (!seed) return;
+  spaces.addTab("browser", { forceNew: true, initialUrl: seed });
 }
 
 async function renameRoomTitle(title: string): Promise<void> {
@@ -834,6 +872,7 @@ provide(chatQueueBusyKey, computed(() => Boolean(props.busy)));
           @toggle-full-view="toggleSpaceFullView"
           @close-space="onCollapseSpace"
           @pick="onPickSpaceKind"
+          @open-browser="onOpenBrowserFromPicker"
           @overlay-click="onCollapseSpace"
         >
           <WorkspacePanel
@@ -860,6 +899,8 @@ provide(chatQueueBusyKey, computed(() => Boolean(props.busy)));
             v-else-if="activeSpaceKind === 'browser'"
             class="h-full w-full"
             :guest-id="activeGuestId || AGENT_GUEST_BROWSER_ID"
+            :browser-scope="room.id"
+            :initial-url="activeBrowserInitialUrl"
             :active="activeSpaceKind === 'browser' && !spacePickerOpen"
           />
           <RoutinesPanel

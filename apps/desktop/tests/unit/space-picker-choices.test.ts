@@ -7,7 +7,7 @@ import {
 
 describe("SPACE_PICKER_KINDS", () => {
   it("offers workspace / browser / routines but not preview", () => {
-    // 结果预览只由 present_preview 自动开 Tab，不进人手新建选择页
+    // 结果预览只由 present_preview 自动开 Tab；browser 在 UI 上走 omnibox
     expect([...SPACE_PICKER_KINDS]).toEqual(["workspace", "browser", "routines"]);
     expect(isSpacePickerKind("preview")).toBe(false);
     expect(isSpacePickerKind("browser")).toBe(true);

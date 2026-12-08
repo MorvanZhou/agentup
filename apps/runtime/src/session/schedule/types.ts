@@ -11,13 +11,45 @@ export type ScheduleScope =
       executorAgentId: string;
     };
 
-export type ScheduleTriggerKind = "cron" | "interval";
+export type ScheduleTriggerKind = "cron" | "interval" | "condition";
 
-export type ScheduleTrigger = {
-  kind: ScheduleTriggerKind;
+/** 定时类触发器（cron / interval）。 */
+export type ScheduleTimeTrigger = {
+  kind: "cron" | "interval";
   expr: string;
   timezone: string;
 };
+
+/**
+ * 条件探针触发器：按 interval 轮询本机 command；
+ * exit 0 = fire 后再跑 executor；非 0 / 超时不跑 executor。
+ */
+export type ScheduleConditionTrigger = {
+  kind: "condition";
+  command: string;
+  /** 探针轮询间隔（同 interval 语法，默认 1m）。 */
+  interval: string;
+};
+
+export type ScheduleTrigger = ScheduleTimeTrigger | ScheduleConditionTrigger;
+
+export function isTimeTrigger(trigger: ScheduleTrigger): trigger is ScheduleTimeTrigger {
+  return trigger.kind === "cron" || trigger.kind === "interval";
+}
+
+export function isConditionTrigger(
+  trigger: ScheduleTrigger,
+): trigger is ScheduleConditionTrigger {
+  return trigger.kind === "condition";
+}
+
+/** 日志/工具文案用的简短触发器描述。 */
+export function formatTriggerBrief(trigger: ScheduleTrigger): string {
+  if (isConditionTrigger(trigger)) {
+    return `condition "${trigger.command}" every ${trigger.interval}`;
+  }
+  return `${trigger.kind} "${trigger.expr}" (${trigger.timezone})`;
+}
 
 export type ScheduleModelSpec =
   | {
@@ -43,16 +75,44 @@ export type ScheduleRecord = {
   /** 当 `executionMode === "script"` 时在隔离运行工作区执行的 Shell 命令。 */
   command?: string;
   prompt: string;
+  /** 兼容视图：首个 schedule 触发器（与 triggers[0] 对齐）。 */
   trigger: ScheduleTrigger;
+  /**
+   * 全部触发器（OR：定时到点或条件 fire 即跑）。
+   * 缺省时视为 `[trigger]`。
+   */
+  triggers?: ScheduleTrigger[];
   model: ScheduleModelSpec;
   unattendedAckAt: string;
   /** 已在该任务上落地的对话提议键列表（用于对话卡片持久显示已创建/已更新）。 */
   appliedProposalKeys?: string[];
+  /** 定时类触发器的下次时刻；仅条件触发时可为空。 */
   nextRunAt: string | null;
+  /**
+   * 条件探针的下次轮询时刻（多条件取最早）。
+   * 无条件触发器时为 null / 缺省。
+   */
+  conditionNextAt?: string | null;
   lastRunAt: string | null;
   lastRunStatus: ScheduleRunStatus | null;
   createdAt: string;
   updatedAt: string;
+};
+
+/** 条件探针日志（与 runs 分离，不进执行历史）。 */
+export type ScheduleProbeLog = {
+  id: string;
+  scheduleId: string;
+  userId: string;
+  command: string;
+  interval: string;
+  fired: boolean;
+  exitCode: number | null;
+  stdout: string;
+  stderr: string;
+  error: string | null;
+  startedAt: string;
+  finishedAt: string;
 };
 
 export type ScheduleArtifactEntry = {
@@ -89,12 +149,17 @@ export const MAX_SCHEDULE_FILES = 50;
 export const MAX_SCHEDULE_SINGLE_FILE_BYTES = 10 * 1024 * 1024;
 export const MAX_SCHEDULE_TOTAL_FILES_BYTES = 20 * 1024 * 1024;
 
+/** 手动运行落点：独立 workspace，或投递到所属 Agent/群会话。定时触发恒为 isolated。 */
+export type ScheduleLaunchTarget = "isolated" | "thread";
+
 export type ScheduleRunMeta = {
   id: string;
   scheduleId: string;
   userId: string;
   status: ScheduleRunStatus;
   triggerSource: "timer" | "manual";
+  /** 本轮落点；缺省视为 isolated（旧 run 兼容）。 */
+  launchTarget?: ScheduleLaunchTarget;
   summary: string | null;
   error: string | null;
   modelRef: ModelRef | null;

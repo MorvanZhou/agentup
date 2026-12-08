@@ -54,13 +54,17 @@ it("theater-init 默认 Agent 遮罩抢点击，Human 接管后穿透", () => {
   expect(src).toContain("pointer-events:auto;");
 });
 
-it("theater-init 无效点击晃动 Take Control 钮", () => {
+it("theater-init 未接管时点/滚/键都晃动 Take Control 钮", () => {
   const src = fs.readFileSync(INIT, "utf8");
   expect(src).toContain(".take.nudge");
   expect(src).toContain("agentup-take-nudge");
   expect(src).toContain("function nudgeTake");
+  expect(src).toContain("__agentupTheaterNudgeTake");
   expect(src).toContain('host.addEventListener');
   expect(src).toContain('"pointerdown"');
+  expect(src).toContain('"wheel"');
+  // keydown 挡键并 nudge（系统窗）；Guest 主进程另调 __agentupTheaterNudgeTake
+  expect(src).toMatch(/keydown[\s\S]*nudgeTake\(\)/);
 });
 
 it("theater-init 未接管时假鼠标不跟随用户遮罩移动", () => {

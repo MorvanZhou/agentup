@@ -10,6 +10,7 @@ import { MAX_ATTACHMENT_BODY_BYTES, parsePromptAttachments, removeStagedAttachme
 import { clearPersonalContext, clearPersonalHistory, readPersonalHistory, readPersonalHistoryPage } from "../../session/history/history.js";
 import { parseTranscriptPageQuery } from "../../session/transcript-page.js";
 import { modelModeFromBody, writeVisitModelMode } from "../../session/model/assignment.js";
+import { notifySessionModelChanged } from "../../session/model/notify.js";
 import { resolveVisitModelConfig, setVisitSessionModel } from "../../session/model/session-model.js";
 import { listVisitSkills } from "../../session/skills/skills.js";
 import {
@@ -144,6 +145,11 @@ export function registerPersonalAssistantRoutes(app: Hono<LocalAppEnv>, deps: Lo
       const sessionDir = path.join(visit.root, "sessions");
       setVisitSessionModel(config.userDataRoot, cwd, sessionDir, ref);
       chats.invalidatePersonalAssistant(userId);
+      notifySessionModelChanged({
+        userId,
+        visitId: PERSONAL_ASSISTANT_ID,
+        kind: "personal",
+      });
       return json(c, 200, sessionModelBody(config.userDataRoot, cwd, sessionDir, locale));
     } catch (error) {
       if (error instanceof ConfigError) throw new LocalError(error.message, 400);
@@ -162,6 +168,11 @@ export function registerPersonalAssistantRoutes(app: Hono<LocalAppEnv>, deps: Lo
     const cwd = path.join(visit.root, "cwd");
     const sessionDir = path.join(visit.root, "sessions");
     writeVisitModelMode(sessionDir, mode);
+    notifySessionModelChanged({
+      userId,
+      visitId: PERSONAL_ASSISTANT_ID,
+      kind: "personal",
+    });
     return json(c, 200, sessionModelBody(config.userDataRoot, cwd, sessionDir, locale));
   });
 

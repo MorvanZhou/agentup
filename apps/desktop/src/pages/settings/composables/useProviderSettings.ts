@@ -460,6 +460,12 @@ export function useProviderSettings(api = new DesktopApi()) {
       if (!options.quiet) showToast(t("providerSdkModelsSynced"), "success");
       return true;
     } catch (caught) {
+      // 失败时 runtime 已写 lastError；回读一次，让面板常驻错误可见（勿只靠短 toast）
+      try {
+        settings.value = await api.providerSettings(session.value.token, locale());
+      } catch {
+        /* 回读失败仍提示原错 */
+      }
       showToast(messageOf(caught), "error");
       return false;
     } finally {

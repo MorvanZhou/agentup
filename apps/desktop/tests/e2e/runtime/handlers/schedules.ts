@@ -11,50 +11,62 @@ export async function trySchedules(
   path: string,
   url: URL,
 ): Promise<boolean> {
-      // 桌面合并脉冲：attention + fleets + 本机群；e2e 默认空快照即可。
+  // Desktop 已切 /tasks；兼容旧 /schedules mock 路径
+  const isTasksApi = path === "/tasks" || path.startsWith("/tasks/");
+  const apiPath = isTasksApi ? `/schedules${path.slice("/tasks".length)}` : path;
+  const listKey = isTasksApi ? "tasks" : "schedules";
+  const itemKey = isTasksApi ? "task" : "schedule";
+
+      // 桌面合并脉冲：attention + fleets + 本机群；busy/HITL 必须跟 mock 回合态对齐。
       if (request.method() === "GET" && path === "/desktop-pulse") {
-        // 消费轮是 wake 回合：桌面据此连 /turn-stream 直播（第一轮跑完且队列有货才开始）
-        const drainTurn =
-          deps.options?.prompt === "follow-up-drain" &&
-          deps.firstDrainTurnServed &&
-          (deps.drainWake || deps.followUpQueue.length > 0);
+        // 消费轮：第一轮落盘并打标后整段 wake（勿在首轮 SSE 前 wake，否则旁路 reload 冲掉旧回复）。
+        const drainScenarioBusy = deps.options?.prompt === "follow-up-drain";
+        const drainTurn = drainScenarioBusy && (deps.firstDrainTurnServed || deps.drainWake);
         if (drainTurn) deps.drainWake = true;
         const recruitedIds = deps.agents.filter((item) => item.recruited).map((item) => item.agent_id);
-        // drain 场景整段标 busy：否则空闲 12s 一拍，消费轮要干等下一拍才启动（这两条曾各 ~22s）
-        const drainScenarioBusy = deps.options?.prompt === "follow-up-drain";
-        const wakeTurns = drainTurn
-          ? recruitedIds.map((agentId) => ({
-              agent_id: agentId,
-              phase: "wake",
-              sources: [],
-            }))
-          : drainScenarioBusy
-            ? recruitedIds.map((agentId) => ({
-                agent_id: agentId,
-                phase: "prompt",
-                sources: [],
-              }))
-            : [];
+        const liveBusy = [...deps.busyAgentIds];
+        // drain 场景整段标 busy；wakeTurns 回落 liveBusy，避免 recruited 空时编排条消失
+        const drainBusyIds = Array.from(new Set([...recruitedIds, ...liveBusy]));
+        const busyAgentIds = drainScenarioBusy
+          ? drainBusyIds.length > 0
+            ? drainBusyIds
+            : ["weather"]
+          : liveBusy;
+        const turnIds = drainScenarioBusy
+          ? busyAgentIds
+          : liveBusy;
+        const wakeTurns = turnIds.map((agentId) => ({
+          agent_id: agentId,
+          // 首轮落盘后升 wake（orchAria=编排进行中）；Win 上 pulse 偶发仍停在 prompt
+          phase: drainTurn || deps.drainWake ? "wake" : "prompt",
+          sources: [],
+        }));
         await json(route, 200, {
           attention: {
-            busy_agent_ids: drainScenarioBusy ? recruitedIds : [],
+            busy_agent_ids: busyAgentIds,
             busy_turns: wakeTurns,
-            approvals: [],
-            ask_users: [],
+            approvals: [...deps.pendingApprovals.values()],
+            ask_users: [...deps.pendingAskUsers.values()],
             shell_hangs: [],
           },
           delegations: { running: [], unseen: [] },
           background_jobs: { running: [], unseen: [] },
-          schedules: {
-            runningIds: [],
-            recentFinished: deps.pendingScheduleNotices.splice(0, deps.pendingScheduleNotices.length),
-          },
+          ...(() => {
+            const pulse = {
+              runningIds: [] as string[],
+              recentFinished: deps.pendingScheduleNotices.splice(
+                0,
+                deps.pendingScheduleNotices.length,
+              ),
+            };
+            return { tasks: pulse, schedules: pulse };
+          })(),
           // 侧栏群列表真正吃的是桌面 pulse（显式 GET /groups 的结果会被 pulse 覆盖）
           groups: deps.groupRooms,
         });
         return true;
       }
-      if (path === "/schedules" && request.method() === "GET") {
+      if (apiPath === "/schedules" && request.method() === "GET") {
         const agentFilter = url.searchParams.get("agent_id");
         const groupFilter = url.searchParams.get("group_id");
         const filtered = deps.scheduleRecords.filter((item) => {
@@ -63,10 +75,10 @@ export async function trySchedules(
           if (groupFilter) return sc?.type === "group" && sc.groupId === groupFilter;
           return true;
         });
-        await json(route, 200, { schedules: filtered });
+        await json(route, 200, { [listKey]: filtered });
         return true;
       }
-      if (path === "/schedules" && request.method() === "POST") {
+      if (apiPath === "/schedules" && request.method() === "POST") {
         const body = request.postDataJSON() as Record<string, unknown>;
         if (body.unattendedAck !== true && body.unattended_ack !== true) {
           await json(route, 400, { error: "必须确认无人值守规则" });
@@ -128,10 +140,10 @@ export async function trySchedules(
           updatedAt: "2026-11-30T08:00:00.000Z",
         };
         deps.scheduleRecords.unshift(created);
-        await json(route, 201, { schedule: created });
+        await json(route, 201, { [itemKey]: created });
         return true;
       }
-      const scheduleFilesMatch = /^\/schedules\/([^/]+)\/files$/.exec(path);
+      const scheduleFilesMatch = /^\/schedules\/([^/]+)\/files$/.exec(apiPath);
       if (scheduleFilesMatch) {
         const sid = decodeURIComponent(scheduleFilesMatch[1]!);
         const sched = deps.scheduleRecords.find((s) => s.id === sid);
@@ -169,7 +181,7 @@ export async function trySchedules(
           return true;
         }
       }
-      const scheduleRunNowMatch = /^\/schedules\/([^/]+)\/run-now$/.exec(path);
+      const scheduleRunNowMatch = /^\/schedules\/([^/]+)\/run-now$/.exec(apiPath);
       if (scheduleRunNowMatch && request.method() === "POST") {
         const sid = decodeURIComponent(scheduleRunNowMatch[1]!);
         const sched = deps.scheduleRecords.find((s) => s.id === sid);
@@ -217,13 +229,13 @@ export async function trySchedules(
         await json(route, 202, { run });
         return true;
       }
-      const scheduleRunsMatch = /^\/schedules\/([^/]+)\/runs$/.exec(path);
+      const scheduleRunsMatch = /^\/schedules\/([^/]+)\/runs$/.exec(apiPath);
       if (scheduleRunsMatch && request.method() === "GET") {
         const sid = decodeURIComponent(scheduleRunsMatch[1]!);
         await json(route, 200, { runs: deps.scheduleRuns.get(sid) ?? [] });
         return true;
       }
-      const scheduleItemMatch = /^\/schedules\/([^/]+)$/.exec(path);
+      const scheduleItemMatch = /^\/schedules\/([^/]+)$/.exec(apiPath);
       if (scheduleItemMatch) {
         const sid = decodeURIComponent(scheduleItemMatch[1]!);
         const idx = deps.scheduleRecords.findIndex((s) => s.id === sid);
@@ -232,7 +244,7 @@ export async function trySchedules(
           return true;
         }
         if (request.method() === "GET") {
-          await json(route, 200, { schedule: deps.scheduleRecords[idx] });
+          await json(route, 200, { [itemKey]: deps.scheduleRecords[idx] });
           return true;
         }
         if (request.method() === "PATCH") {
@@ -290,7 +302,7 @@ export async function trySchedules(
             files: nextFiles,
           };
           deps.scheduleRecords[idx] = updated;
-          await json(route, 200, { schedule: updated });
+          await json(route, 200, { [itemKey]: updated });
           return true;
         }
         if (request.method() === "DELETE") {

@@ -1,7 +1,9 @@
 <script setup lang="ts">
-import { ClockIcon, CompassIcon, FolderIcon, type LucideIcon } from "@lucide/vue";
+import { nextTick, onMounted, ref } from "vue";
+import { ClockIcon, FolderIcon, SearchIcon, type LucideIcon } from "@lucide/vue";
 
 import { t } from "../../../../../shared/model/ui/ui-locale";
+import { resolveBrowserOmniboxInput } from "../../../model/space/browser-omnibox";
 import {
   SPACE_PICKER_KINDS,
   type SpacePickerKind,
@@ -10,50 +12,104 @@ import type { SpaceKind } from "../../../model/space/space-kinds";
 
 const emit = defineEmits<{
   pick: [kind: SpaceKind];
+  /** omnibox 解析后的绝对 URL（直访或 Bing） */
+  "open-browser": [url: string];
 }>();
 
+/** 快捷磁贴只留工作区 / 日常；浏览器走上方 omnibox。 */
+const cardKinds = SPACE_PICKER_KINDS.filter((kind) => kind !== "browser");
+
 const meta: {
-  [K in SpacePickerKind]: { icon: LucideIcon; titleKey: string; bodyKey: string };
+  [K in Exclude<SpacePickerKind, "browser">]: {
+    icon: LucideIcon;
+    titleKey: string;
+  };
 } = {
   workspace: {
     icon: FolderIcon,
     titleKey: "spaceKindWorkspace",
-    bodyKey: "spacePickWorkspaceBody",
-  },
-  browser: {
-    icon: CompassIcon,
-    titleKey: "spaceKindBrowser",
-    bodyKey: "spacePickBrowserBody",
   },
   routines: {
     icon: ClockIcon,
     titleKey: "spaceKindRoutines",
-    bodyKey: "spacePickRoutinesBody",
   },
 };
 
-const choices = SPACE_PICKER_KINDS.map((kind) => ({ kind, ...meta[kind] }));
+const choices = cardKinds.map((kind) => ({ kind, ...meta[kind] }));
+
+const omnibox = ref("");
+const omniboxInputEl = ref<HTMLInputElement | null>(null);
+
+// 打开选择页即聚焦，贴近空白页体验
+onMounted(() => {
+  void nextTick(() => omniboxInputEl.value?.focus());
+});
+
+function onOmniboxSubmit(): void {
+  const url = resolveBrowserOmniboxInput(omnibox.value);
+  if (!url) {
+    void nextTick(() => omniboxInputEl.value?.focus());
+    return;
+  }
+  emit("open-browser", url);
+}
+
+function onOmniboxKeydown(event: KeyboardEvent): void {
+  if (event.key !== "Enter") return;
+  event.preventDefault();
+  onOmniboxSubmit();
+}
 </script>
 
 <template>
-  <!-- 新建互动 Tab：不含结果预览（由 Agent recipe 自动开） -->
+  <!-- 新建互动 Tab：Cursor 式空白页——顶栏 omnibox + Open 快捷磁贴 -->
   <div
-    class="flex h-full min-h-0 flex-col items-stretch justify-center overflow-y-auto bg-paper px-4 py-6 text-foreground"
+    class="flex h-full min-h-0 flex-col items-stretch justify-center overflow-y-auto bg-paper px-6 py-8 text-foreground"
   >
-    <div class="mx-auto w-full max-w-md grid grid-cols-1 gap-2 sm:grid-cols-2">
-      <button
-        v-for="item in choices"
-        :key="item.kind"
-        type="button"
-        class="flex flex-col items-start gap-2 rounded-xl border border-rule bg-bubble p-3.5 text-left outline-none transition duration-200 hover:bg-muted focus-visible:ring-2 focus-visible:ring-accent/40"
-        @click="emit('pick', item.kind)"
+    <div class="mx-auto flex w-full max-w-2xl flex-col gap-8">
+      <!-- 大圆角搜索/网址栏 -->
+      <label class="sr-only" for="space-picker-omnibox">{{ t("spacePickOmniboxPlaceholder") }}</label>
+      <div
+        class="flex items-center gap-3 rounded-full bg-muted px-4 py-3 ring-1 ring-transparent transition duration-150 focus-within:ring-foreground/25"
       >
-        <span class="grid size-9 place-items-center rounded-lg bg-paper text-foreground">
-          <component :is="item.icon" class="size-4" aria-hidden="true" />
-        </span>
-        <span class="text-sm font-semibold">{{ t(item.titleKey) }}</span>
-        <span class="text-xs leading-snug text-muted-foreground">{{ t(item.bodyKey) }}</span>
-      </button>
+        <SearchIcon class="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+        <input
+          id="space-picker-omnibox"
+          ref="omniboxInputEl"
+          v-model="omnibox"
+          type="text"
+          enterkeyhint="go"
+          autocomplete="off"
+          spellcheck="false"
+          class="min-w-0 flex-1 bg-transparent text-sm text-foreground outline-none placeholder:text-muted-foreground"
+          :placeholder="t('spacePickOmniboxPlaceholder')"
+          @keydown="onOmniboxKeydown"
+        />
+      </div>
+
+      <!-- Open：工作区 / 日常任务快捷入口 -->
+      <div class="flex flex-col gap-3">
+        <div class="flex items-center justify-between px-0.5">
+          <h2 class="text-sm font-medium text-muted-foreground">{{ t("spacePickOpenSection") }}</h2>
+        </div>
+        <!-- 与顶栏同宽；仅两枚时两列铺满，以后加种类可改三列 -->
+        <div class="grid grid-cols-2 gap-3 sm:grid-cols-3">
+          <button
+            v-for="item in choices"
+            :key="item.kind"
+            type="button"
+            class="flex min-h-[5.25rem] flex-col items-start justify-center gap-2 rounded-2xl bg-muted px-4 text-left outline-none transition duration-150 hover:brightness-95 focus-visible:ring-2 focus-visible:ring-foreground/25 dark:hover:brightness-110"
+            @click="emit('pick', item.kind)"
+          >
+            <component
+              :is="item.icon"
+              class="size-4 shrink-0 text-foreground"
+              aria-hidden="true"
+            />
+            <span class="truncate text-sm font-medium text-foreground">{{ t(item.titleKey) }}</span>
+          </button>
+        </div>
+      </div>
     </div>
   </div>
 </template>

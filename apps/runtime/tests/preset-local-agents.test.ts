@@ -126,6 +126,31 @@ it("dismissed preset is not recreated on ensure", async () => {
   expect(keys.filter(Boolean)).toHaveLength(2);
 });
 
+it("ensure reaps dismissed preset dirs left on disk so sidebar has no empty twin", async () => {
+  const userDataRoot = tempRoot();
+  const root = presetsRoot();
+  await ensurePresetLocalAgents(userDataRoot, "u1", "zh", { presetsRoot: root });
+  dismissPresetLocalAgent(userDataRoot, "u1", "browser-assistant");
+  // 模拟「只 dismiss、目录残留」：不 delete，再 ensure
+  expect(
+    fs.existsSync(
+      path.join(
+        userDataRoot,
+        "users",
+        "u1",
+        "agents",
+        PRESET_LOCAL_AGENT_IDS["browser-assistant"],
+        "instance.json",
+      ),
+    ),
+  ).toBe(true);
+
+  await ensurePresetLocalAgents(userDataRoot, "u1", "zh", { presetsRoot: root });
+  expect(
+    listLocalAgents(userDataRoot, "u1").map((c) => c.agentId),
+  ).not.toContain(PRESET_LOCAL_AGENT_IDS["browser-assistant"]);
+});
+
 it("migrate-user carries preset local agents and ledger", async () => {
   const userDataRoot = tempRoot();
   const root = presetsRoot();

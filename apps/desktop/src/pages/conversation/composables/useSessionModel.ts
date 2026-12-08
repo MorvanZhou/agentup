@@ -3,6 +3,7 @@ import { computed, onActivated, onMounted, ref, watch, type Ref } from "vue";
 import { useDesktop } from "../../../app/desktop";
 import { DesktopApi, DesktopApiError } from "../../../shared/api/runtime";
 import { providerConfigEpoch } from "../../../shared/model/runtime/provider-config";
+import { sessionModelEpoch } from "../../../shared/model/runtime/session-model-epoch";
 import type {
   ModelAssignmentMode,
   SessionModelOption,
@@ -98,6 +99,10 @@ export function useSessionModel(agentId: Ref<string>, api = new DesktopApi()) {
   watch([agentId, () => session.value?.userId, uiLocale], () => void load());
   /** Settings 删服务商 / 启停模型后，KeepAlive 对话页也要立刻同步候选与当前项。 */
   watch(providerConfigEpoch, () => {
+    if (loaded.value) void load();
+  });
+  /** 远程 /app 改本机会话模型后，pulse epoch 上涨即重拉。 */
+  watch(sessionModelEpoch, () => {
     if (loaded.value) void load();
   });
 

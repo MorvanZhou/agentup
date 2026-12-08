@@ -223,7 +223,7 @@ it(`AGENTS.md 超长按 ${MAX_AGENTS_MD_CHARS} 截断`, () => {
   const context = buildExternalAgentContext({ visit: current, cwd: path.join(current.root, "cwd") });
   expect(context.systemAppend).toContain("(truncated)");
   // 协作 / Environment / Preview（含 playwright/browser/computer 平台 MCP 指引）会占额外预算；只锁「AGENTS 截断后不失控」
-  expect(context.systemAppend.length).toBeLessThan(MAX_AGENTS_MD_CHARS + 5_000);
+  expect(context.systemAppend.length).toBeLessThan(MAX_AGENTS_MD_CHARS + 6_000);
 });
 
 it("文件缺失不报错：人设与规则都为空也能拼出边界块", () => {

@@ -5,6 +5,7 @@ const {
   clampGuestBounds,
   isIgnorableGuestLoadError,
   normalizeGuestBrowserUrl,
+  shouldSkipPlaceholderBlankNavigate,
   shouldSkipAgentBlankNavigate,
   shouldBlockGuestKeyInput,
 } = createRequire(import.meta.url)("../../electron/guest-browser/url.cjs") as {
@@ -19,6 +20,7 @@ const {
     raw: string,
     opts?: { isFileAllowed?: (filePath: string) => boolean },
   ): { ok: true; url: string } | { ok: false; error: string };
+  shouldSkipPlaceholderBlankNavigate(currentUrl: string, nextUrl: string): boolean;
   shouldSkipAgentBlankNavigate(currentUrl: string, nextUrl: string): boolean;
   shouldBlockGuestKeyInput(humanControl: boolean, inputType?: string): boolean;
 };
@@ -58,15 +60,19 @@ describe("clampGuestBounds", () => {
   });
 });
 
-describe("shouldSkipAgentBlankNavigate", () => {
-  it("已打开 https 时忽略再次 create(about:blank)", () => {
+describe("shouldSkipPlaceholderBlankNavigate", () => {
+  it("已打开 https 时忽略再次 create(about:blank)（人工 / Agent 同契约）", () => {
+    expect(shouldSkipPlaceholderBlankNavigate("https://example.com/", "about:blank")).toBe(true);
+    expect(shouldSkipPlaceholderBlankNavigate("http://127.0.0.1:4173/", "about:srcdoc")).toBe(true);
+    // 旧名仍指向同一实现
     expect(shouldSkipAgentBlankNavigate("https://example.com/", "about:blank")).toBe(true);
-    expect(shouldSkipAgentBlankNavigate("http://127.0.0.1:4173/", "about:srcdoc")).toBe(true);
   });
 
   it("本来就在 blank / 显式换站不跳过", () => {
-    expect(shouldSkipAgentBlankNavigate("about:blank", "about:blank")).toBe(false);
-    expect(shouldSkipAgentBlankNavigate("https://example.com/", "https://iana.org/")).toBe(false);
+    expect(shouldSkipPlaceholderBlankNavigate("about:blank", "about:blank")).toBe(false);
+    expect(shouldSkipPlaceholderBlankNavigate("https://example.com/", "https://iana.org/")).toBe(
+      false,
+    );
   });
 });
 

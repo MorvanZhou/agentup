@@ -13,11 +13,20 @@ export type ScheduleScopeDto =
       executorAgentId: string;
     };
 
-export type ScheduleTriggerDto = {
+export type ScheduleTimeTriggerDto = {
   kind: "cron" | "interval";
   expr: string;
   timezone: string;
 };
+
+/** 条件探针：interval 轮询 command，exit 0 才跑 executor */
+export type ScheduleConditionTriggerDto = {
+  kind: "condition";
+  command: string;
+  interval: string;
+};
+
+export type ScheduleTriggerDto = ScheduleTimeTriggerDto | ScheduleConditionTriggerDto;
 
 export type ScheduleModelSpecDto =
   | { mode: "inherit" }
@@ -63,11 +72,15 @@ export type ScheduleDto = {
   command?: string;
   prompt: string;
   trigger: ScheduleTriggerDto;
+  /** 多触发器 OR；缺省视为 [trigger]。 */
+  triggers?: ScheduleTriggerDto[];
   model: ScheduleModelSpecDto;
   unattendedAckAt: string;
   /** 已落地的对话提议键（用于跨切页/重启恢复卡片已创建、已更新态）。 */
   appliedProposalKeys?: string[];
   nextRunAt: string | null;
+  /** 条件探针下次轮询；无条件触发器时缺省/null */
+  conditionNextAt?: string | null;
   lastRunAt: string | null;
   lastRunStatus: ScheduleRunStatusDto | null;
   createdAt: string;
@@ -80,12 +93,17 @@ export type ScheduleArtifactDto = {
   size: number;
 };
 
+/** 手动运行落点：独立工作区，或所属 Agent/群会话。 */
+export type ScheduleLaunchTargetDto = "isolated" | "thread";
+
 export type ScheduleRunDto = {
   id: string;
   scheduleId: string;
   userId: string;
   status: ScheduleRunStatusDto;
   triggerSource: "timer" | "manual";
+  /** 本轮落点；旧记录可能缺省，视为 isolated */
+  launchTarget?: ScheduleLaunchTargetDto;
   summary: string | null;
   error: string | null;
   modelRef: ProviderModelRef | null;
@@ -112,6 +130,7 @@ export type ScheduleCreateInput = {
   command?: string;
   prompt: string;
   trigger: ScheduleTriggerDto;
+  triggers?: ScheduleTriggerDto[];
   model?: ScheduleModelSpecDto;
   unattendedAck: boolean;
   proposalKey?: string;
@@ -127,6 +146,7 @@ export type ScheduleUpdateInput = {
   command?: string;
   prompt?: string;
   trigger?: ScheduleTriggerDto;
+  triggers?: ScheduleTriggerDto[];
   model?: ScheduleModelSpecDto;
   proposalKey?: string;
   workspaceFiles?: ScheduleWorkspaceFileSpecDto[];
@@ -150,13 +170,43 @@ function parseScope(raw: unknown): ScheduleScopeDto {
   return { type: "agent", agentId: "personal-assistant" };
 }
 
-function parseTrigger(raw: unknown): ScheduleTriggerDto {
+/**
+ * 解析触发器：兼容两套线格式。
+ * - Schedule 兼容面：`{ kind:'condition'|'cron'|'interval', … }`
+ * - Task 权威面（`/tasks` enrich）：`{ type:'condition', command, interval }`
+ *   或 `{ type:'schedule', kind:'cron'|'interval', expr, timezone }`
+ * 若不认 `type:'condition'`，会误落成空 cron，编辑页就只剩「Cron 触发器」。
+ */
+export function parseTrigger(raw: unknown): ScheduleTriggerDto {
   const obj = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
-  const kind = obj.kind === "interval" ? "interval" : "cron";
+  const isCondition =
+    obj.kind === "condition" ||
+    obj.type === "condition";
+  if (isCondition) {
+    return {
+      kind: "condition",
+      command: typeof obj.command === "string" ? obj.command : "",
+      interval:
+        typeof obj.interval === "string" && obj.interval.trim() ? obj.interval.trim() : "1m",
+    };
+  }
+  const kind =
+    obj.kind === "interval" || obj.kind === "cron"
+      ? obj.kind
+      : // 无 kind 时勿默成 cron（否则 Task condition 丢字段会静默变 Cron）
+        null;
+  if (!kind || typeof obj.expr !== "string" || !obj.expr.trim()) {
+    // 坏数据兜底：仍给可展示的 daily，避免整页崩；调用方应以 condition 分支为准
+    return {
+      kind: "cron",
+      expr: typeof obj.expr === "string" && obj.expr.trim() ? obj.expr.trim() : "0 9 * * *",
+      timezone: typeof obj.timezone === "string" && obj.timezone.trim() ? obj.timezone : "UTC",
+    };
+  }
   return {
     kind,
-    expr: typeof obj.expr === "string" ? obj.expr : "",
-    timezone: typeof obj.timezone === "string" ? obj.timezone : "UTC",
+    expr: obj.expr.trim(),
+    timezone: typeof obj.timezone === "string" && obj.timezone.trim() ? obj.timezone : "UTC",
   };
 }
 
@@ -229,12 +279,21 @@ export function parseSchedule(raw: unknown): ScheduleDto {
     command: typeof obj.command === "string" ? obj.command : "",
     prompt: typeof obj.prompt === "string" ? obj.prompt : "",
     trigger: parseTrigger(obj.trigger),
+    triggers: Array.isArray(obj.triggers)
+      ? obj.triggers.map((item) => parseTrigger(item))
+      : undefined,
     model: parseModelSpec(obj.model),
     unattendedAckAt: typeof obj.unattendedAckAt === "string" ? obj.unattendedAckAt : "",
     appliedProposalKeys: Array.isArray(obj.appliedProposalKeys)
       ? obj.appliedProposalKeys.filter((x): x is string => typeof x === "string" && Boolean(x.trim()))
       : [],
     nextRunAt: typeof obj.nextRunAt === "string" ? obj.nextRunAt : null,
+    conditionNextAt:
+      typeof obj.conditionNextAt === "string"
+        ? obj.conditionNextAt
+        : obj.conditionNextAt === null
+          ? null
+          : undefined,
     lastRunAt: typeof obj.lastRunAt === "string" ? obj.lastRunAt : null,
     lastRunStatus: parseStatus(obj.lastRunStatus),
     createdAt: typeof obj.createdAt === "string" ? obj.createdAt : "",
@@ -273,12 +332,17 @@ export function parseScheduleRun(raw: unknown): ScheduleRunDto {
       };
     }
   }
+  const launchTarget: ScheduleLaunchTargetDto | undefined =
+    obj.launchTarget === "thread" || obj.launchTarget === "isolated"
+      ? obj.launchTarget
+      : undefined;
   return {
     id: typeof obj.id === "string" ? obj.id : "",
     scheduleId: typeof obj.scheduleId === "string" ? obj.scheduleId : "",
     userId: typeof obj.userId === "string" ? obj.userId : "",
     status: parseStatus(obj.status) ?? "failed",
     triggerSource: obj.triggerSource === "manual" ? "manual" : "timer",
+    ...(launchTarget ? { launchTarget } : {}),
     summary: typeof obj.summary === "string" ? obj.summary : null,
     error: typeof obj.error === "string" ? obj.error : null,
     modelRef,
@@ -340,8 +404,12 @@ export async function listSchedules(
   const params = new URLSearchParams({ user_id: userId });
   if (filter?.agentId) params.set("agent_id", filter.agentId);
   if (filter?.groupId) params.set("group_id", filter.groupId);
-  const payload = await http.request(`/schedules?${params.toString()}`, token);
-  const list = Array.isArray(payload.schedules) ? payload.schedules : [];
+  const payload = await http.request(`/tasks?${params.toString()}`, token);
+  const list = Array.isArray(payload.tasks)
+    ? payload.tasks
+    : Array.isArray(payload.schedules)
+      ? payload.schedules
+      : [];
   return list.map(parseSchedule);
 }
 
@@ -353,11 +421,11 @@ export async function getSchedule(
   locale?: UiLocale,
 ): Promise<ScheduleDto> {
   const url = withLang(
-    `/schedules/${encodeURIComponent(scheduleId)}?user_id=${encodeURIComponent(userId)}`,
+    `/tasks/${encodeURIComponent(scheduleId)}?user_id=${encodeURIComponent(userId)}`,
     locale,
   );
   const payload = await http.request(url, token);
-  return parseSchedule(payload.schedule);
+  return parseSchedule(payload.task ?? payload.schedule);
 }
 
 export async function createSchedule(
@@ -368,7 +436,7 @@ export async function createSchedule(
   locale?: UiLocale,
 ): Promise<ScheduleDto> {
   const payload = await http.request(
-    withLang("/schedules", locale),
+    withLang("/tasks", locale),
     token,
     {
       user_id: userId,
@@ -376,7 +444,7 @@ export async function createSchedule(
     },
     "POST",
   );
-  return parseSchedule(payload.schedule);
+  return parseSchedule(payload.task ?? payload.schedule);
 }
 
 export async function updateSchedule(
@@ -388,7 +456,7 @@ export async function updateSchedule(
   locale?: UiLocale,
 ): Promise<ScheduleDto> {
   const payload = await http.request(
-    withLang(`/schedules/${encodeURIComponent(scheduleId)}`, locale),
+    withLang(`/tasks/${encodeURIComponent(scheduleId)}`, locale),
     token,
     {
       user_id: userId,
@@ -396,7 +464,7 @@ export async function updateSchedule(
     },
     "PATCH",
   );
-  return parseSchedule(payload.schedule);
+  return parseSchedule(payload.task ?? payload.schedule);
 }
 
 export async function deleteSchedule(
@@ -407,7 +475,7 @@ export async function deleteSchedule(
   locale?: UiLocale,
 ): Promise<void> {
   const url = withLang(
-    `/schedules/${encodeURIComponent(scheduleId)}?user_id=${encodeURIComponent(userId)}`,
+    `/tasks/${encodeURIComponent(scheduleId)}?user_id=${encodeURIComponent(userId)}`,
     locale,
   );
   await http.request(url, token, undefined, "DELETE");
@@ -426,7 +494,7 @@ export async function listScheduleRuns(
     limit: String(limit),
   });
   const url = withLang(
-    `/schedules/${encodeURIComponent(scheduleId)}/runs?${params.toString()}`,
+    `/tasks/${encodeURIComponent(scheduleId)}/runs?${params.toString()}`,
     locale,
   );
   const payload = await http.request(url, token);
@@ -443,7 +511,7 @@ export async function getScheduleRun(
   locale?: UiLocale,
 ): Promise<ScheduleRunDto> {
   const url = withLang(
-    `/schedules/${encodeURIComponent(scheduleId)}/runs/${encodeURIComponent(runId)}?user_id=${encodeURIComponent(userId)}`,
+    `/tasks/${encodeURIComponent(scheduleId)}/runs/${encodeURIComponent(runId)}?user_id=${encodeURIComponent(userId)}`,
     locale,
   );
   const payload = await http.request(url, token);
@@ -456,11 +524,16 @@ export async function runScheduleNow(
   userId: string,
   scheduleId: string,
   locale?: UiLocale,
+  launchTarget?: ScheduleLaunchTargetDto,
 ): Promise<ScheduleRunDto> {
   const payload = await http.request(
-    withLang(`/schedules/${encodeURIComponent(scheduleId)}/run-now`, locale),
+    withLang(`/tasks/${encodeURIComponent(scheduleId)}/run-now`, locale),
     token,
-    { user_id: userId },
+    {
+      user_id: userId,
+      // 手动落点：缺省 isolated；thread 仅模型型
+      ...(launchTarget ? { launch_target: launchTarget } : {}),
+    },
     "POST",
   );
   return parseScheduleRun(payload.run);
@@ -478,7 +551,7 @@ export async function addScheduleFiles(
   locale?: UiLocale,
 ): Promise<ScheduleFileDto[]> {
   const payload = await http.request(
-    withLang(`/schedules/${encodeURIComponent(scheduleId)}/files`, locale),
+    withLang(`/tasks/${encodeURIComponent(scheduleId)}/files`, locale),
     token,
     {
       user_id: userId,
@@ -502,7 +575,7 @@ export async function deleteScheduleFile(
     path: relPath,
   });
   const url = withLang(
-    `/schedules/${encodeURIComponent(scheduleId)}/files?${params.toString()}`,
+    `/tasks/${encodeURIComponent(scheduleId)}/files?${params.toString()}`,
     locale,
   );
   const payload = await http.request(url, token, undefined, "DELETE");

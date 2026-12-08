@@ -13,7 +13,11 @@ import {
 import { computed, type Component } from "vue";
 
 import { t } from "../../../../../shared/model/ui/ui-locale";
-import type { SpaceKind, SpaceTab } from "../../../model/space/space-kinds";
+import {
+  spaceTabDisplayLabel,
+  type SpaceKind,
+  type SpaceTab,
+} from "../../../model/space/space-kinds";
 
 const props = defineProps<{
   tabs: SpaceTab[];
@@ -45,6 +49,11 @@ function kindLabel(kind: SpaceKind): string {
   return t("spaceKindRoutines");
 }
 
+/** browser/preview 优先页面 title，否则种类名 */
+function tabLabel(tab: SpaceTab): string {
+  return spaceTabDisplayLabel(tab, kindLabel);
+}
+
 const showCloseSpace = computed(() => props.tabs.length > 0 || props.pickerOpen);
 </script>
 
@@ -68,7 +77,7 @@ const showCloseSpace = computed(() => props.tabs.length > 0 || props.pickerOpen)
         @click="emit('select', tab.id)"
       >
         <component :is="kindIcon[tab.kind]" class="size-3.5 shrink-0" aria-hidden="true" />
-        <span class="min-w-0 truncate">{{ kindLabel(tab.kind) }}</span>
+        <span class="min-w-0 truncate" :title="tabLabel(tab)">{{ tabLabel(tab) }}</span>
         <span
           role="button"
           tabindex="0"

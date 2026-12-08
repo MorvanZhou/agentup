@@ -68,7 +68,8 @@ const props = withDefaults(
 /** 触发钮：默认紧凑；emphasis 抬高触控面与字重，作首屏决策控件 */
 const triggerClass = computed(() =>
   [
-    "flex w-full min-w-0 items-center gap-2.5 rounded-lg border text-left outline-none transition duration-200 focus:border-accent focus:bg-background focus:ring-2 focus:ring-accent/15 disabled:opacity-60",
+    // 禁用：灰底 + 弱字，不用半透明糊掉整块
+    "flex w-full min-w-0 items-center gap-2.5 rounded-lg border text-left outline-none transition duration-200 focus:border-accent focus:bg-background focus:ring-2 focus:ring-accent/15 disabled:cursor-not-allowed disabled:border-rule/50 disabled:bg-muted disabled:text-muted-foreground disabled:hover:bg-muted",
     props.emphasis
       ? "min-h-11 border-foreground/15 bg-background px-3 py-2 text-sm font-medium text-foreground hover:bg-muted"
       : "min-h-9 border-rule bg-paper px-2.5 py-1.5 text-sm font-normal text-foreground hover:bg-background",
@@ -81,6 +82,7 @@ const open = ref(false);
 /** 级联时左右各自开合，互斥，避免两个菜单叠开 */
 const openSide = ref<"group" | "item" | null>(null);
 const rootRef = ref<HTMLElement | null>(null);
+const menuRef = ref<HTMLElement | null>(null);
 const singleTriggerRef = ref<HTMLButtonElement | null>(null);
 const groupTriggerRef = ref<HTMLButtonElement | null>(null);
 const itemTriggerRef = ref<HTMLButtonElement | null>(null);
@@ -94,15 +96,11 @@ const query = ref("");
 
 /** 打开时按视口算翻转与限高；默认往下、256px */
 const menuLayout = ref<MenuPlacement>({ placement: "below", maxHeightPx: 256 });
+/** Teleport 到 body 后的视口定位，避开父级 overflow 裁切 */
+const menuFixedStyle = ref<Record<string, string> | null>(null);
 
-const menuShellClass = computed(() => [
-  "absolute left-0 z-20 flex min-w-full w-max max-w-[min(20rem,calc(100vw-2rem))] flex-col overflow-hidden rounded-xl border border-rule bg-background shadow-sm",
-  menuLayout.value.placement === "below" ? "top-full mt-1" : "bottom-full mb-1",
-]);
-
-const menuPanelStyle = computed(() => ({
-  maxHeight: `${Math.max(0, menuLayout.value.maxHeightPx)}px`,
-}));
+const menuShellClass =
+  "fixed z-50 flex w-max flex-col overflow-hidden rounded-xl border border-rule bg-background shadow-sm";
 
 const selected = computed(
   () => props.options.find((item) => item.value === props.modelValue) ?? null,
@@ -216,6 +214,7 @@ watch(
 function refreshMenuLayout(trigger: HTMLElement | null): void {
   if (!trigger) {
     menuLayout.value = { placement: "below", maxHeightPx: 256 };
+    menuFixedStyle.value = null;
     return;
   }
   const rect = trigger.getBoundingClientRect();
@@ -224,6 +223,18 @@ function refreshMenuLayout(trigger: HTMLElement | null): void {
     triggerBottom: rect.bottom,
     viewportHeight: window.innerHeight,
   });
+  const maxHeight = Math.max(0, menuLayout.value.maxHeightPx);
+  const gap = 4;
+  const base = {
+    left: `${rect.left}px`,
+    minWidth: `${rect.width}px`,
+    maxWidth: "min(20rem, calc(100vw - 2rem))",
+    maxHeight: `${maxHeight}px`,
+  };
+  menuFixedStyle.value =
+    menuLayout.value.placement === "above"
+      ? { ...base, bottom: `${window.innerHeight - rect.top + gap}px` }
+      : { ...base, top: `${rect.bottom + gap}px` };
 }
 
 function activeTrigger(): HTMLElement | null {
@@ -271,8 +282,10 @@ function selectGroup(group: string): void {
 
 function onDocPointer(event: PointerEvent): void {
   const anyOpen = props.cascade ? openSide.value !== null : open.value;
-  if (!anyOpen || !rootRef.value) return;
-  if (rootRef.value.contains(event.target as Node)) return;
+  if (!anyOpen) return;
+  const target = event.target as Node;
+  // 菜单 Teleport 到 body，点选项不算「外部」
+  if (rootRef.value?.contains(target) || menuRef.value?.contains(target)) return;
   open.value = false;
   openSide.value = null;
 }
@@ -332,39 +345,42 @@ onBeforeUnmount(() => {
               aria-hidden="true"
             />
           </button>
-          <!-- 左侧菜单：接入方式（项少，不做搜索） -->
-          <div
-            v-if="openSide === 'group'"
-            :class="menuShellClass"
-            :style="menuPanelStyle"
-            :data-placement="menuLayout.placement"
-          >
-            <ul class="m-0 min-h-0 list-none flex-1 overflow-auto p-1.5" role="listbox">
-              <li v-for="group in groupNames" :key="group" class="m-0 p-0">
-                <button
-                  type="button"
-                  role="option"
-                  :aria-selected="group === selectedGroup"
-                  class="flex w-full items-center gap-2.5 rounded-lg border-0 px-2.5 py-2.5 text-left text-sm transition duration-150"
-                  :class="
-                    group === selectedGroup
-                      ? 'bg-muted text-foreground'
-                      : 'bg-transparent text-foreground hover:bg-muted/70'
-                  "
-                  @click.stop="selectGroup(group)"
-                >
-                  <span class="min-w-0 flex-1 truncate font-medium">{{ group }}</span>
-                  <span class="grid size-4 shrink-0 place-items-center">
-                    <CheckIcon
-                      v-if="group === selectedGroup"
-                      class="size-4 text-success-foreground"
-                      aria-hidden="true"
-                    />
-                  </span>
-                </button>
-              </li>
-            </ul>
-          </div>
+          <!-- 左侧菜单：Teleport 到 body，避开 overflow 裁切 -->
+          <Teleport to="body">
+            <div
+              v-if="openSide === 'group' && menuFixedStyle"
+              ref="menuRef"
+              :class="menuShellClass"
+              :style="menuFixedStyle"
+              :data-placement="menuLayout.placement"
+            >
+              <ul class="m-0 min-h-0 list-none flex-1 overflow-auto p-1.5" role="listbox">
+                <li v-for="group in groupNames" :key="group" class="m-0 p-0">
+                  <button
+                    type="button"
+                    role="option"
+                    :aria-selected="group === selectedGroup"
+                    class="flex w-full items-center gap-2.5 rounded-lg border-0 px-2.5 py-2.5 text-left text-sm transition duration-150"
+                    :class="
+                      group === selectedGroup
+                        ? 'bg-muted text-foreground'
+                        : 'bg-transparent text-foreground hover:bg-muted/70'
+                    "
+                    @click.stop="selectGroup(group)"
+                  >
+                    <span class="min-w-0 flex-1 truncate font-medium">{{ group }}</span>
+                    <span class="grid size-4 shrink-0 place-items-center">
+                      <CheckIcon
+                        v-if="group === selectedGroup"
+                        class="size-4 text-success-foreground"
+                        aria-hidden="true"
+                      />
+                    </span>
+                  </button>
+                </li>
+              </ul>
+            </div>
+          </Teleport>
         </div>
       </div>
 
@@ -404,26 +420,154 @@ onBeforeUnmount(() => {
               aria-hidden="true"
             />
           </button>
-          <!-- 右侧菜单：接入商列表（可搜） -->
+          <!-- 右侧菜单：接入商列表（可搜）；Teleport 避开 overflow 裁切 -->
+          <Teleport to="body">
+            <div
+              v-if="openSide === 'item' && menuFixedStyle"
+              ref="menuRef"
+              :class="menuShellClass"
+              :style="menuFixedStyle"
+              :data-placement="menuLayout.placement"
+            >
+              <div
+                v-if="searchable"
+                class="shrink-0 border-b border-rule bg-background p-1.5"
+                @pointerdown.stop
+              >
+                <label class="relative block" :for="`${searchInputId}-item`">
+                  <span class="sr-only">{{ searchPlaceholder }}</span>
+                  <SearchIcon
+                    class="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground"
+                    aria-hidden="true"
+                  />
+                  <input
+                    :id="`${searchInputId}-item`"
+                    ref="searchInputRef"
+                    v-model="query"
+                    type="search"
+                    :placeholder="searchPlaceholder"
+                    class="min-h-8 w-full rounded-lg border border-rule bg-paper py-1.5 pl-8 pr-2.5 text-sm font-normal text-foreground outline-none transition duration-200 focus:border-accent focus:bg-background focus:ring-2 focus:ring-accent/15"
+                    @keydown.stop
+                  />
+                </label>
+              </div>
+              <ul class="m-0 min-h-0 list-none flex-1 overflow-auto p-1.5" role="listbox">
+                <template v-for="(section, index) in sections" :key="index">
+                  <li v-for="option in section.items" :key="option.value" class="m-0 p-0">
+                    <button
+                      type="button"
+                      role="option"
+                      :aria-selected="option.value === modelValue"
+                      :aria-label="
+                        option.active && activeHint ? `${option.label}, ${activeHint}` : undefined
+                      "
+                      :title="option.active ? activeHint : undefined"
+                      class="flex w-full items-center gap-2.5 rounded-lg border-0 px-2.5 py-2.5 text-left text-sm transition duration-150"
+                      :class="
+                        option.value === modelValue
+                          ? 'bg-muted text-foreground'
+                          : 'bg-transparent text-foreground hover:bg-muted/70'
+                      "
+                      @click.stop="select(option.value)"
+                    >
+                      <span
+                        class="size-1.5 shrink-0 rounded-full"
+                        :class="option.active ? 'bg-emerald-500' : 'bg-transparent'"
+                        aria-hidden="true"
+                      />
+                      <ProviderLogo
+                        v-if="option.icon"
+                        size="md"
+                        :vendor-id="option.icon"
+                        :label="option.label"
+                      />
+                      <span class="min-w-0 flex-1 truncate font-medium">{{ option.label }}</span>
+                      <span v-if="option.hint" class="shrink-0 text-xs text-muted-foreground">
+                        {{ option.hint }}
+                      </span>
+                      <span class="grid size-4 shrink-0 place-items-center">
+                        <CheckIcon
+                          v-if="option.value === modelValue"
+                          class="size-4 text-success-foreground"
+                          aria-hidden="true"
+                        />
+                      </span>
+                    </button>
+                  </li>
+                </template>
+              </ul>
+              <p
+                v-if="searchable && !hasFilteredOptions"
+                class="m-0 shrink-0 px-3 py-2.5 text-sm text-muted-foreground"
+                role="status"
+              >
+                {{ searchEmpty }}
+              </p>
+            </div>
+          </Teleport>
+        </div>
+      </div>
+    </div>
+
+    <!-- 单列：原行为；hideLabel 时不占标签行，便于与外层必填星号标签对齐 -->
+    <div v-else class="grid min-w-0" :class="hideLabel ? 'gap-0' : 'gap-1.5'">
+      <span v-if="!hideLabel" :id="labelId">{{ label }}</span>
+      <div class="relative min-w-0">
+        <button
+          ref="singleTriggerRef"
+          type="button"
+          :disabled="disabled"
+          :aria-expanded="open"
+          :aria-haspopup="true"
+          :aria-labelledby="hideLabel ? undefined : labelId"
+          :aria-label="hideLabel ? label : undefined"
+          :title="selected?.label"
+          :class="triggerClass"
+          @click="toggle"
+        >
+          <span
+            v-if="selected?.active"
+            class="size-1.5 shrink-0 rounded-full bg-emerald-500"
+            :aria-label="activeHint"
+            :title="activeHint"
+          />
+          <ProviderLogo
+            v-if="selected?.icon"
+            size="sm"
+            :vendor-id="selected.icon"
+            :label="selected.label"
+          />
+          <span class="min-w-0 flex-1 truncate">{{ selected?.label ?? "" }}</span>
+          <ChevronDownIcon
+            class="size-3.5 shrink-0 text-muted-foreground transition duration-200"
+            :class="open && 'rotate-180'"
+            aria-hidden="true"
+          />
+        </button>
+
+        <!-- 菜单可宽于触发器；Teleport 到 body，贴底翻上并用视口限高 -->
+        <Teleport to="body">
           <div
-            v-if="openSide === 'item'"
+            v-if="open && menuFixedStyle"
+            ref="menuRef"
             :class="menuShellClass"
-            :style="menuPanelStyle"
+            :style="menuFixedStyle"
             :data-placement="menuLayout.placement"
           >
+            <!-- 搜索条：钉在菜单顶，列表在下方滚动 -->
             <div
               v-if="searchable"
               class="shrink-0 border-b border-rule bg-background p-1.5"
               @pointerdown.stop
             >
-              <label class="relative block" :for="`${searchInputId}-item`">
+              <label class="relative block" :for="searchInputId">
                 <span class="sr-only">{{ searchPlaceholder }}</span>
                 <SearchIcon
                   class="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground"
                   aria-hidden="true"
                 />
                 <input
-                  :id="`${searchInputId}-item`"
+                  :id="searchInputId"
                   ref="searchInputRef"
                   v-model="query"
                   type="search"
@@ -435,6 +579,14 @@ onBeforeUnmount(() => {
             </div>
             <ul class="m-0 min-h-0 list-none flex-1 overflow-auto p-1.5" role="listbox">
               <template v-for="(section, index) in sections" :key="index">
+                <!-- 分组标题：只做视觉分组，不可选 -->
+                <li
+                  v-if="section.group"
+                  class="m-0 px-2 pb-0.5 pt-1.5 text-xs font-medium tracking-wider text-muted-foreground"
+                  role="presentation"
+                >
+                  {{ section.group }}
+                </li>
                 <li v-for="option in section.items" :key="option.value" class="m-0 p-0">
                   <button
                     type="button"
@@ -486,137 +638,7 @@ onBeforeUnmount(() => {
               {{ searchEmpty }}
             </p>
           </div>
-        </div>
-      </div>
-    </div>
-
-    <!-- 单列：原行为；hideLabel 时不占标签行，便于与外层必填星号标签对齐 -->
-    <div v-else class="grid min-w-0" :class="hideLabel ? 'gap-0' : 'gap-1.5'">
-      <span v-if="!hideLabel" :id="labelId">{{ label }}</span>
-      <div class="relative min-w-0">
-        <button
-          ref="singleTriggerRef"
-          type="button"
-          :disabled="disabled"
-          :aria-expanded="open"
-          :aria-haspopup="true"
-          :aria-labelledby="hideLabel ? undefined : labelId"
-          :aria-label="hideLabel ? label : undefined"
-          :title="selected?.label"
-          :class="triggerClass"
-          @click="toggle"
-        >
-          <span
-            v-if="selected?.active"
-            class="size-1.5 shrink-0 rounded-full bg-emerald-500"
-            :aria-label="activeHint"
-            :title="activeHint"
-          />
-          <ProviderLogo
-            v-if="selected?.icon"
-            size="sm"
-            :vendor-id="selected.icon"
-            :label="selected.label"
-          />
-          <span class="min-w-0 flex-1 truncate">{{ selected?.label ?? "" }}</span>
-          <ChevronDownIcon
-            class="size-3.5 shrink-0 text-muted-foreground transition duration-200"
-            :class="open && 'rotate-180'"
-            aria-hidden="true"
-          />
-        </button>
-
-        <!-- 菜单可宽于触发器；贴底时翻到上方并用视口限高 -->
-        <div
-          v-if="open"
-          :class="menuShellClass"
-          :style="menuPanelStyle"
-          :data-placement="menuLayout.placement"
-        >
-          <!-- 搜索条：钉在菜单顶，列表在下方滚动 -->
-          <div
-            v-if="searchable"
-            class="shrink-0 border-b border-rule bg-background p-1.5"
-            @pointerdown.stop
-          >
-            <label class="relative block" :for="searchInputId">
-              <span class="sr-only">{{ searchPlaceholder }}</span>
-              <SearchIcon
-                class="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground"
-                aria-hidden="true"
-              />
-              <input
-                :id="searchInputId"
-                ref="searchInputRef"
-                v-model="query"
-                type="search"
-                :placeholder="searchPlaceholder"
-                class="min-h-8 w-full rounded-lg border border-rule bg-paper py-1.5 pl-8 pr-2.5 text-sm font-normal text-foreground outline-none transition duration-200 focus:border-accent focus:bg-background focus:ring-2 focus:ring-accent/15"
-                @keydown.stop
-              />
-            </label>
-          </div>
-          <ul class="m-0 min-h-0 list-none flex-1 overflow-auto p-1.5" role="listbox">
-            <template v-for="(section, index) in sections" :key="index">
-              <!-- 分组标题：只做视觉分组，不可选 -->
-              <li
-                v-if="section.group"
-                class="m-0 px-2 pb-0.5 pt-1.5 text-xs font-medium tracking-wider text-muted-foreground"
-                role="presentation"
-              >
-                {{ section.group }}
-              </li>
-              <li v-for="option in section.items" :key="option.value" class="m-0 p-0">
-                <button
-                  type="button"
-                  role="option"
-                  :aria-selected="option.value === modelValue"
-                  :aria-label="
-                    option.active && activeHint ? `${option.label}, ${activeHint}` : undefined
-                  "
-                  :title="option.active ? activeHint : undefined"
-                  class="flex w-full items-center gap-2.5 rounded-lg border-0 px-2.5 py-2.5 text-left text-sm transition duration-150"
-                  :class="
-                    option.value === modelValue
-                      ? 'bg-muted text-foreground'
-                      : 'bg-transparent text-foreground hover:bg-muted/70'
-                  "
-                  @click.stop="select(option.value)"
-                >
-                  <span
-                    class="size-1.5 shrink-0 rounded-full"
-                    :class="option.active ? 'bg-emerald-500' : 'bg-transparent'"
-                    aria-hidden="true"
-                  />
-                  <ProviderLogo
-                    v-if="option.icon"
-                    size="md"
-                    :vendor-id="option.icon"
-                    :label="option.label"
-                  />
-                  <span class="min-w-0 flex-1 truncate font-medium">{{ option.label }}</span>
-                  <span v-if="option.hint" class="shrink-0 text-xs text-muted-foreground">
-                    {{ option.hint }}
-                  </span>
-                  <span class="grid size-4 shrink-0 place-items-center">
-                    <CheckIcon
-                      v-if="option.value === modelValue"
-                      class="size-4 text-success-foreground"
-                      aria-hidden="true"
-                    />
-                  </span>
-                </button>
-              </li>
-            </template>
-          </ul>
-          <p
-            v-if="searchable && !hasFilteredOptions"
-            class="m-0 shrink-0 px-3 py-2.5 text-sm text-muted-foreground"
-            role="status"
-          >
-            {{ searchEmpty }}
-          </p>
-        </div>
+        </Teleport>
       </div>
     </div>
   </div>

@@ -51,13 +51,51 @@ async function probeCdpAlive(endpoint) {
   }
 }
 
+/** @param {unknown} raw */
+function normalizeBrowserScope(raw) {
+  return typeof raw === "string" ? raw.trim() : "";
+}
+
+/** 群 private `group:agent` → 共享键 `group`（与 browser-scope.ts 对齐）。 */
+function sharedBrowserScopeOf(scope) {
+  const s = normalizeBrowserScope(scope);
+  if (!s) return "";
+  const i = s.indexOf(":");
+  return i > 0 ? s.slice(0, i) : s;
+}
+
+/**
+ * @param {{ current?: string, privateDefault?: string } | null | undefined} scopeRef
+ * @param {unknown} legacyScope
+ */
+function resolveClientBrowserScope(scopeRef, legacyScope) {
+  if (scopeRef && typeof scopeRef === "object") {
+    return normalizeBrowserScope(scopeRef.current);
+  }
+  return normalizeBrowserScope(legacyScope || process.env.AGENTUP_BROWSER_SCOPE);
+}
+
+/**
+ * Desktop 控制面 JSON 头：带 scope 时路由到该会话主 Tab。
+ * @param {string} [scope]
+ * @param {Record<string, string>} [extra]
+ */
+function guestControlHeaders(scope, extra) {
+  /** @type {Record<string, string>} */
+  const headers = { ...(extra || {}) };
+  const s = normalizeBrowserScope(scope);
+  if (s) headers["X-AgentUp-Browser-Scope"] = s;
+  return headers;
+}
+
 /**
  * 读 Desktop 状态文件并 POST /ensure，得到 loopback CDP。
  * 文件里的死端口（Desktop 崩溃残留）一律丢弃。
  * @param {string} root
+ * @param {string} [scope]
  * @returns {Promise<string | null>}
  */
-async function ensureDesktopGuestCdp(root) {
+async function ensureDesktopGuestCdp(root, scope = "") {
   const statePath = path.join(root, "runtime", STATE_FILE);
   /** @type {{ controlPort?: number, cdpEndpoint?: string } | null} */
   let state = null;
@@ -69,7 +107,11 @@ async function ensureDesktopGuestCdp(root) {
   const port = typeof state?.controlPort === "number" ? state.controlPort : 0;
   if (port > 0) {
     try {
-      const response = await fetch(`http://127.0.0.1:${port}/ensure`, { method: "POST" });
+      const response = await fetch(`http://127.0.0.1:${port}/ensure`, {
+        method: "POST",
+        headers: guestControlHeaders(scope, { "Content-Type": "application/json" }),
+        body: JSON.stringify({ scope: normalizeBrowserScope(scope) }),
+      });
       if (response.ok) {
         const body = /** @type {{ cdpEndpoint?: string }} */ (await response.json());
         if (
@@ -111,20 +153,26 @@ function readGuestControlPort(root) {
  * Guest 宿主导航（避开 Playwright page.goto Frame detached）。
  * @param {string} root
  * @param {string} targetUrl
+ * @param {string} [scope]
  */
-async function desktopGuestNavigate(root, targetUrl) {
+async function desktopGuestNavigate(root, targetUrl, scope = "") {
   const port = readGuestControlPort(root);
   if (!(port > 0)) {
     throw new Error("Desktop guest browser control unavailable");
   }
-  const ensure = await fetch(`http://127.0.0.1:${port}/ensure`, { method: "POST" });
+  const s = normalizeBrowserScope(scope);
+  const ensure = await fetch(`http://127.0.0.1:${port}/ensure`, {
+    method: "POST",
+    headers: guestControlHeaders(s, { "Content-Type": "application/json" }),
+    body: JSON.stringify({ scope: s }),
+  });
   if (!ensure.ok) {
     throw new Error(`guest /ensure failed: HTTP ${ensure.status}`);
   }
   const response = await fetch(`http://127.0.0.1:${port}/navigate`, {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ url: targetUrl }),
+    headers: guestControlHeaders(s, { "Content-Type": "application/json" }),
+    body: JSON.stringify({ url: targetUrl, scope: s }),
   });
   if (!response.ok) {
     const text = await response.text().catch(() => "");
@@ -138,17 +186,27 @@ async function desktopGuestNavigate(root, targetUrl) {
 /**
  * Guest 宿主 AX snapshot（避开 Playwright MCP 空树 / 卡死）。
  * @param {string} root
+ * @param {string} [scope]
  */
-async function desktopGuestSnapshot(root) {
+async function desktopGuestSnapshot(root, scope = "") {
   const port = readGuestControlPort(root);
   if (!(port > 0)) {
     throw new Error("Desktop guest browser control unavailable");
   }
-  const ensure = await fetch(`http://127.0.0.1:${port}/ensure`, { method: "POST" });
+  const s = normalizeBrowserScope(scope);
+  const ensure = await fetch(`http://127.0.0.1:${port}/ensure`, {
+    method: "POST",
+    headers: guestControlHeaders(s, { "Content-Type": "application/json" }),
+    body: JSON.stringify({ scope: s }),
+  });
   if (!ensure.ok) {
     throw new Error(`guest /ensure failed: HTTP ${ensure.status}`);
   }
-  const response = await fetch(`http://127.0.0.1:${port}/snapshot`, { method: "POST" });
+  const response = await fetch(`http://127.0.0.1:${port}/snapshot`, {
+    method: "POST",
+    headers: guestControlHeaders(s, { "Content-Type": "application/json" }),
+    body: JSON.stringify({ scope: s }),
+  });
   if (!response.ok) {
     const text = await response.text().catch(() => "");
     throw new Error(`guest /snapshot failed: HTTP ${response.status} ${text}`);
@@ -162,16 +220,18 @@ async function desktopGuestSnapshot(root) {
  * Guest 多 Tab（对齐 Playwright browser_tabs）。
  * @param {string} root
  * @param {Record<string, unknown>} body
+ * @param {string} [scope]
  */
-async function desktopGuestTabs(root, body) {
+async function desktopGuestTabs(root, body, scope = "") {
   const port = readGuestControlPort(root);
   if (!(port > 0)) {
     throw new Error("Desktop guest browser control unavailable");
   }
+  const s = normalizeBrowserScope(scope);
   const response = await fetch(`http://127.0.0.1:${port}/tabs`, {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(body || {}),
+    headers: guestControlHeaders(s, { "Content-Type": "application/json" }),
+    body: JSON.stringify({ ...(body || {}), scope: s }),
   });
   if (!response.ok) {
     const text = await response.text().catch(() => "");
@@ -186,16 +246,18 @@ async function desktopGuestTabs(root, body) {
  * Guest 宿主按 ref 操作。
  * @param {string} root
  * @param {Record<string, unknown>} body
+ * @param {string} [scope]
  */
-async function desktopGuestAct(root, body) {
+async function desktopGuestAct(root, body, scope = "") {
   const port = readGuestControlPort(root);
   if (!(port > 0)) {
     throw new Error("Desktop guest browser control unavailable");
   }
+  const s = normalizeBrowserScope(scope);
   const response = await fetch(`http://127.0.0.1:${port}/act`, {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(body || {}),
+    headers: guestControlHeaders(s, { "Content-Type": "application/json" }),
+    body: JSON.stringify({ ...(body || {}), scope: s }),
   });
   if (!response.ok) {
     const text = await response.text().catch(() => "");
@@ -210,20 +272,26 @@ async function desktopGuestAct(root, body) {
  * Guest 宿主 evaluate（避开 Playwright MCP CDP 卡死）。
  * @param {string} root
  * @param {{ function?: string, ref?: string }} body
+ * @param {string} [scope]
  */
-async function desktopGuestEvaluate(root, body) {
+async function desktopGuestEvaluate(root, body, scope = "") {
   const port = readGuestControlPort(root);
   if (!(port > 0)) {
     throw new Error("Desktop guest browser control unavailable");
   }
-  const ensure = await fetch(`http://127.0.0.1:${port}/ensure`, { method: "POST" });
+  const s = normalizeBrowserScope(scope);
+  const ensure = await fetch(`http://127.0.0.1:${port}/ensure`, {
+    method: "POST",
+    headers: guestControlHeaders(s, { "Content-Type": "application/json" }),
+    body: JSON.stringify({ scope: s }),
+  });
   if (!ensure.ok) {
     throw new Error(`guest /ensure failed: HTTP ${ensure.status}`);
   }
   const response = await fetch(`http://127.0.0.1:${port}/evaluate`, {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(body || {}),
+    headers: guestControlHeaders(s, { "Content-Type": "application/json" }),
+    body: JSON.stringify({ ...(body || {}), scope: s }),
   });
   if (!response.ok) {
     const text = await response.text().catch(() => "");
@@ -234,13 +302,25 @@ async function desktopGuestEvaluate(root, body) {
   );
 }
 
-/** @param {string} root */
-async function desktopGuestBack(root) {
+/**
+ * @param {string} root
+ * @param {string} [scope]
+ */
+async function desktopGuestBack(root, scope = "") {
   const port = readGuestControlPort(root);
   if (!(port > 0)) throw new Error("Desktop guest browser control unavailable");
-  const ensure = await fetch(`http://127.0.0.1:${port}/ensure`, { method: "POST" });
+  const s = normalizeBrowserScope(scope);
+  const ensure = await fetch(`http://127.0.0.1:${port}/ensure`, {
+    method: "POST",
+    headers: guestControlHeaders(s, { "Content-Type": "application/json" }),
+    body: JSON.stringify({ scope: s }),
+  });
   if (!ensure.ok) throw new Error(`guest /ensure failed: HTTP ${ensure.status}`);
-  const response = await fetch(`http://127.0.0.1:${port}/back`, { method: "POST" });
+  const response = await fetch(`http://127.0.0.1:${port}/back`, {
+    method: "POST",
+    headers: guestControlHeaders(s, { "Content-Type": "application/json" }),
+    body: JSON.stringify({ scope: s }),
+  });
   if (!response.ok) {
     const text = await response.text().catch(() => "");
     throw new Error(`guest /back failed: HTTP ${response.status} ${text}`);
@@ -251,16 +331,22 @@ async function desktopGuestBack(root) {
 /**
  * @param {string} root
  * @param {Record<string, unknown>} body
+ * @param {string} [scope]
  */
-async function desktopGuestWait(root, body) {
+async function desktopGuestWait(root, body, scope = "") {
   const port = readGuestControlPort(root);
   if (!(port > 0)) throw new Error("Desktop guest browser control unavailable");
-  const ensure = await fetch(`http://127.0.0.1:${port}/ensure`, { method: "POST" });
+  const s = normalizeBrowserScope(scope);
+  const ensure = await fetch(`http://127.0.0.1:${port}/ensure`, {
+    method: "POST",
+    headers: guestControlHeaders(s, { "Content-Type": "application/json" }),
+    body: JSON.stringify({ scope: s }),
+  });
   if (!ensure.ok) throw new Error(`guest /ensure failed: HTTP ${ensure.status}`);
   const response = await fetch(`http://127.0.0.1:${port}/wait`, {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(body || {}),
+    headers: guestControlHeaders(s, { "Content-Type": "application/json" }),
+    body: JSON.stringify({ ...(body || {}), scope: s }),
   });
   if (!response.ok) {
     const text = await response.text().catch(() => "");
@@ -272,16 +358,22 @@ async function desktopGuestWait(root, body) {
 /**
  * @param {string} root
  * @param {Record<string, unknown>} body
+ * @param {string} [scope]
  */
-async function desktopGuestScreenshot(root, body) {
+async function desktopGuestScreenshot(root, body, scope = "") {
   const port = readGuestControlPort(root);
   if (!(port > 0)) throw new Error("Desktop guest browser control unavailable");
-  const ensure = await fetch(`http://127.0.0.1:${port}/ensure`, { method: "POST" });
+  const s = normalizeBrowserScope(scope);
+  const ensure = await fetch(`http://127.0.0.1:${port}/ensure`, {
+    method: "POST",
+    headers: guestControlHeaders(s, { "Content-Type": "application/json" }),
+    body: JSON.stringify({ scope: s }),
+  });
   if (!ensure.ok) throw new Error(`guest /ensure failed: HTTP ${ensure.status}`);
   const response = await fetch(`http://127.0.0.1:${port}/screenshot`, {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(body || {}),
+    headers: guestControlHeaders(s, { "Content-Type": "application/json" }),
+    body: JSON.stringify({ ...(body || {}), scope: s }),
   });
   if (!response.ok) {
     const text = await response.text().catch(() => "");
@@ -292,10 +384,71 @@ async function desktopGuestScreenshot(root, body) {
   );
 }
 
-/** @param {string} root */
-async function guestFollowSnapshotText(root) {
+/**
+ * Guest 宿主 network 列表（避开 Playwright MCP Network 缓冲卡死）。
+ * @param {string} root
+ * @param {string} [scope]
+ */
+async function desktopGuestNetwork(root, scope = "") {
+  const port = readGuestControlPort(root);
+  if (!(port > 0)) throw new Error("Desktop guest browser control unavailable");
+  const s = normalizeBrowserScope(scope);
+  const ensure = await fetch(`http://127.0.0.1:${port}/ensure`, {
+    method: "POST",
+    headers: guestControlHeaders(s, { "Content-Type": "application/json" }),
+    body: JSON.stringify({ scope: s }),
+  });
+  if (!ensure.ok) throw new Error(`guest /ensure failed: HTTP ${ensure.status}`);
+  const response = await fetch(`http://127.0.0.1:${port}/network`, {
+    method: "POST",
+    headers: guestControlHeaders(s, { "Content-Type": "application/json" }),
+    body: JSON.stringify({ scope: s }),
+  });
+  if (!response.ok) {
+    const text = await response.text().catch(() => "");
+    throw new Error(`guest /network failed: HTTP ${response.status} ${text}`);
+  }
+  return /** @type {{ text?: string, count?: number, url?: string }} */ (await response.json());
+}
+
+/**
+ * Guest 宿主 console 列表。
+ * @param {string} root
+ * @param {{ onlyErrors?: boolean }} [body]
+ * @param {string} [scope]
+ */
+async function desktopGuestConsole(root, body = {}, scope = "") {
+  const port = readGuestControlPort(root);
+  if (!(port > 0)) throw new Error("Desktop guest browser control unavailable");
+  const s = normalizeBrowserScope(scope);
+  const ensure = await fetch(`http://127.0.0.1:${port}/ensure`, {
+    method: "POST",
+    headers: guestControlHeaders(s, { "Content-Type": "application/json" }),
+    body: JSON.stringify({ scope: s }),
+  });
+  if (!ensure.ok) throw new Error(`guest /ensure failed: HTTP ${ensure.status}`);
+  const response = await fetch(`http://127.0.0.1:${port}/console`, {
+    method: "POST",
+    headers: guestControlHeaders(s, { "Content-Type": "application/json" }),
+    body: JSON.stringify({
+      onlyErrors: body && body.onlyErrors === true,
+      scope: s,
+    }),
+  });
+  if (!response.ok) {
+    const text = await response.text().catch(() => "");
+    throw new Error(`guest /console failed: HTTP ${response.status} ${text}`);
+  }
+  return /** @type {{ text?: string, count?: number, url?: string }} */ (await response.json());
+}
+
+/**
+ * @param {string} root
+ * @param {string} [scope]
+ */
+async function guestFollowSnapshotText(root, scope = "") {
   try {
-    const shot = await desktopGuestSnapshot(root);
+    const shot = await desktopGuestSnapshot(root, scope);
     return typeof shot.text === "string" && shot.text ? `\n${shot.text}` : "";
   } catch {
     return "";
@@ -380,6 +533,7 @@ async function resolveSpawnArgs(baseArgs) {
     return guestArgs && guestArgs.length > 0 ? guestArgs : baseArgs;
   }
   let args = guestArgs && guestArgs.length > 0 ? [...guestArgs] : stripLegacyBrowserArgs([...baseArgs]);
+  // CDP relay 仍单份；scope 只影响后续工具打哪张 guest tab
   const endpoint = await ensureDesktopGuestCdp(root);
   if (!endpoint) {
     throw new Error(
@@ -872,7 +1026,17 @@ export function createUpstreamHub(opts) {
    * @param {any} message
    * @param {(msg: any) => void} reply
    */
-  async function handleClientMessage(message, reply) {
+  /**
+   * @param {unknown} message
+   * @param {(msg: unknown) => void} reply
+   * @param {{ browserScope?: string, scopeRef?: { current: string, privateDefault: string } }} [opts]
+   */
+  async function handleClientMessage(message, reply, opts = {}) {
+    // TCP scopeRef（可被 browser_tabs share/private 改）优先；standalone 回落 env
+    const browserScope = resolveClientBrowserScope(
+      opts && opts.scopeRef,
+      opts && opts.browserScope,
+    );
     const run = async () => {
       try {
         await ensureUpstream();
@@ -1027,6 +1191,50 @@ export function createUpstreamHub(opts) {
           return;
         }
 
+        // Guest 弱工具：勿再进 PW（易 60s 超时）；明确文案让模型改路
+        if (
+          guestMode &&
+          (toolName === "browser_resize" ||
+            toolName === "browser_handle_dialog" ||
+            toolName === "browser_file_upload" ||
+            toolName === "browser_pdf_save" ||
+            toolName === "browser_install")
+        ) {
+          /** @type {Record<string, string>} */
+          const unsupported = {
+            browser_resize:
+              "OK (guest viewport follows the theater pane; browser_resize is ignored). " +
+              "Adjust the Desktop pane width, or switch Browser Use to system browser.",
+            browser_handle_dialog:
+              "Guest browser does not surface JS alert/confirm/prompt to " +
+              "browser_handle_dialog yet. Dismiss in-page, use Take Control, or switch to system browser.",
+            browser_file_upload:
+              "Guest browser does not support browser_file_upload (no file chooser bridge). " +
+              "Use Take Control to pick files, or switch to system browser.",
+            browser_pdf_save:
+              "Guest browser does not support browser_pdf_save. " +
+              "Use system browser / Take Control to print, or capture via browser_take_screenshot.",
+            browser_install:
+              "OK (guest uses Desktop Chromium; browser_install is a no-op).",
+          };
+          const text = unsupported[toolName] || `Unsupported on guest: ${toolName}`;
+          const asError =
+            toolName === "browser_handle_dialog" ||
+            toolName === "browser_file_upload" ||
+            toolName === "browser_pdf_save";
+          if (clientId != null) {
+            reply({
+              jsonrpc: "2.0",
+              id: clientId,
+              result: {
+                content: [{ type: "text", text: `### Result\n${text}\n` }],
+                ...(asError ? { isError: true } : {}),
+              },
+            });
+          }
+          return;
+        }
+
         // 用户点了页内「接管控制」：Guest / 系统窗同一落盘，暂停自动化
         if (root && readHumanControl(root) && HUMAN_CONTROL_BLOCKED_TOOLS.has(toolName)) {
           if (clientId != null) {
@@ -1053,7 +1261,7 @@ export function createUpstreamHub(opts) {
             try {
               // 宿主 loadURL 完成即结束工具：右侧已可见时不必再卡 Playwright snapshot
               // （旧逻辑改走 snapshot，PW 冷启动/aria 慢时会出现「页已开、工具不结束」）
-              const nav = await desktopGuestNavigate(root, targetUrl);
+              const nav = await desktopGuestNavigate(root, targetUrl, browserScope);
               const finalUrl =
                 typeof nav.url === "string" && nav.url ? nav.url : targetUrl;
               const title = typeof nav.title === "string" ? nav.title : "";
@@ -1097,7 +1305,7 @@ export function createUpstreamHub(opts) {
         if (guestMode && toolName === "browser_snapshot") {
           // 本质修复：宿主导航后 PW MCP snapshot 会空树或卡死；改走宿主 AX + data-agentup-ref
           try {
-            const shot = await desktopGuestSnapshot(root);
+            const shot = await desktopGuestSnapshot(root, browserScope);
             const text =
               typeof shot.text === "string" && shot.text
                 ? shot.text
@@ -1139,10 +1347,14 @@ export function createUpstreamHub(opts) {
             if (!fn.trim()) {
               throw new Error("browser_evaluate requires function");
             }
-            const evaluated = await desktopGuestEvaluate(root, {
-              function: fn,
-              ref: typeof args.ref === "string" ? args.ref : undefined,
-            });
+            const evaluated = await desktopGuestEvaluate(
+              root,
+              {
+                function: fn,
+                ref: typeof args.ref === "string" ? args.ref : undefined,
+              },
+              browserScope,
+            );
             const text =
               typeof evaluated.text === "string" && evaluated.text
                 ? evaluated.text
@@ -1171,8 +1383,8 @@ export function createUpstreamHub(opts) {
 
         if (guestMode && toolName === "browser_navigate_back") {
           try {
-            const nav = await desktopGuestBack(root);
-            const follow = await guestFollowSnapshotText(root);
+            const nav = await desktopGuestBack(root, browserScope);
+            const follow = await guestFollowSnapshotText(root, browserScope);
             if (clientId != null) {
               reply({
                 jsonrpc: "2.0",
@@ -1217,7 +1429,7 @@ export function createUpstreamHub(opts) {
               time: typeof args.time === "number" ? args.time : undefined,
               text: typeof args.text === "string" ? args.text : undefined,
               textGone: typeof args.textGone === "string" ? args.textGone : undefined,
-            });
+            }, browserScope);
             if (clientId != null) {
               reply({
                 jsonrpc: "2.0",
@@ -1260,14 +1472,14 @@ export function createUpstreamHub(opts) {
             // 有 ref 时先宿主 hover，尽量带动剧场假鼠标
             if (typeof args.ref === "string" && args.ref) {
               try {
-                await desktopGuestAct(root, { op: "hover", ref: args.ref });
+                await desktopGuestAct(root, { op: "hover", ref: args.ref }, browserScope);
               } catch {
                 /* 截图仍继续 */
               }
             }
             const shot = await desktopGuestScreenshot(root, {
               fullPage: args.fullPage === true,
-            });
+            }, browserScope);
             /** @type {Array<{ type: string, text?: string, data?: string, mimeType?: string }>} */
             const content = [];
             if (typeof shot.data === "string" && shot.data) {
@@ -1302,6 +1514,84 @@ export function createUpstreamHub(opts) {
           return;
         }
 
+        if (guestMode && toolName === "browser_network_requests") {
+          try {
+            const listed = await desktopGuestNetwork(root, browserScope);
+            if (clientId != null) {
+              reply({
+                jsonrpc: "2.0",
+                id: clientId,
+                result: {
+                  content: [
+                    {
+                      type: "text",
+                      text:
+                        typeof listed.text === "string" && listed.text
+                          ? listed.text
+                          : "### Result\n(no network requests since last navigation)\n",
+                    },
+                  ],
+                },
+              });
+            }
+          } catch (error) {
+            if (clientId != null) {
+              reply({
+                jsonrpc: "2.0",
+                id: clientId,
+                error: {
+                  code: -32000,
+                  message: error instanceof Error ? error.message : String(error),
+                },
+              });
+            }
+          }
+          return;
+        }
+
+        if (guestMode && toolName === "browser_console_messages") {
+          const args =
+            toUpstream.params.arguments && typeof toUpstream.params.arguments === "object"
+              ? toUpstream.params.arguments
+              : {};
+          try {
+            const listed = await desktopGuestConsole(
+              root,
+              { onlyErrors: args.onlyErrors === true },
+              browserScope,
+            );
+            if (clientId != null) {
+              reply({
+                jsonrpc: "2.0",
+                id: clientId,
+                result: {
+                  content: [
+                    {
+                      type: "text",
+                      text:
+                        typeof listed.text === "string" && listed.text
+                          ? listed.text
+                          : "### Result\n(no console messages since last navigation)\n",
+                    },
+                  ],
+                },
+              });
+            }
+          } catch (error) {
+            if (clientId != null) {
+              reply({
+                jsonrpc: "2.0",
+                id: clientId,
+                error: {
+                  code: -32000,
+                  message: error instanceof Error ? error.message : String(error),
+                },
+              });
+            }
+          }
+          return;
+        }
+
         if (guestMode && toolName === "browser_tabs") {
           const args =
             toUpstream.params.arguments && typeof toUpstream.params.arguments === "object"
@@ -1309,7 +1599,56 @@ export function createUpstreamHub(opts) {
               : {};
           try {
             if (!root) throw new Error("AGENTUP_BROWSER_USER_DATA_ROOT required");
-            const tabs = await desktopGuestTabs(root, args);
+            const action = typeof args.action === "string" ? args.action : "list";
+            // 群成员门：share=整群共用一页；private=回到本人 groupId:agentId
+            if (action === "share" || action === "private") {
+              const scopeRef = opts && opts.scopeRef;
+              const privateDefault = normalizeBrowserScope(
+                scopeRef && scopeRef.privateDefault
+                  ? scopeRef.privateDefault
+                  : process.env.AGENTUP_BROWSER_SCOPE,
+              );
+              const next =
+                action === "share"
+                  ? sharedBrowserScopeOf(privateDefault || browserScope)
+                  : privateDefault || browserScope;
+              if (scopeRef && typeof scopeRef === "object") {
+                scopeRef.current = next;
+              }
+              // ensure 目标 scope 主 Tab；snapshot 带 focus 打开侧栏（勿 navigate blank 抹页）
+              const listed = await desktopGuestTabs(root, { action: "list" }, next);
+              try {
+                await desktopGuestSnapshot(root, next);
+              } catch {
+                /* 空页亦可 */
+              }
+              if (clientId != null) {
+                reply({
+                  jsonrpc: "2.0",
+                  id: clientId,
+                  result: {
+                    content: [
+                      {
+                        type: "text",
+                        text:
+                          `### Result\n` +
+                          `Browser scope → ${action} (scope=${next || "(default)"})\n` +
+                          `Subsequent mcp__browser__* tools use this scope until you switch again.\n` +
+                          (typeof listed.text === "string" && listed.text
+                            ? `\n${listed.text}`
+                            : ""),
+                      },
+                    ],
+                  },
+                });
+              }
+              return;
+            }
+            const liveScope = resolveClientBrowserScope(
+              opts && opts.scopeRef,
+              browserScope,
+            );
+            const tabs = await desktopGuestTabs(root, args, liveScope);
             if (clientId != null) {
               reply({
                 jsonrpc: "2.0",
@@ -1403,8 +1742,8 @@ export function createUpstreamHub(opts) {
                 submit: args.submit === true,
               };
             }
-            const acted = await desktopGuestAct(root, actBody);
-            const follow = await guestFollowSnapshotText(root);
+            const acted = await desktopGuestAct(root, actBody, browserScope);
+            const follow = await guestFollowSnapshotText(root, browserScope);
             if (clientId != null) {
               reply({
                 jsonrpc: "2.0",

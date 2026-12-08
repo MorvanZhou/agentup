@@ -78,3 +78,27 @@ export function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T | nul
       });
   });
 }
+
+/** 列模型用：超时 / 上游错误都要抛出，禁吞成 null（否则只剩笼统「无法获取」）。 */
+export class DeadlineError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "DeadlineError";
+  }
+}
+
+export function withDeadline<T>(promise: Promise<T>, ms: number, timeoutMessage: string): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new DeadlineError(timeoutMessage)), ms);
+    promise.then(
+      (value) => {
+        clearTimeout(timer);
+        resolve(value);
+      },
+      (error) => {
+        clearTimeout(timer);
+        reject(error);
+      },
+    );
+  });
+}

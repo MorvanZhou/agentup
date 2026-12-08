@@ -34,6 +34,13 @@ type HumanPending = {
   resolve: (decision: ShellHangDecision | undefined) => void;
 };
 
+/** HTTP / RPC / 取消共用：settle 后人审 Dock 应对齐清除。 */
+export type ShellHangResolved = {
+  request: ShellHangRequest;
+  decision: ShellHangDecision | undefined;
+  via: "decide" | "cancel";
+};
+
 type ParkedSlot = {
   hang: ParkedShellHang;
   child: ChildProcess;
@@ -55,6 +62,7 @@ export class ShellHangBroker {
   private readonly byToolCall = new Map<string, string>();
   private readonly humanPending = new Map<string, HumanPending>();
   private readonly listeners = new Set<(request: ShellHangRequest) => void>();
+  private readonly resolvedListeners = new Set<(event: ShellHangResolved) => void>();
   private humanEscalateMs = 60_000;
 
   setHumanEscalateMs(ms: number): void {
@@ -153,6 +161,7 @@ export class ShellHangBroker {
     if (human) {
       this.humanPending.delete(id);
       human.resolve(decision);
+      this.emitResolved(human.request, decision, "decide");
     }
 
     const slot = this.parked.get(id);
@@ -255,6 +264,7 @@ export class ShellHangBroker {
       if (pending.request.toolCallId !== toolCallId) continue;
       this.humanPending.delete(id);
       pending.resolve(undefined);
+      this.emitResolved(pending.request, undefined, "cancel");
     }
   }
 
@@ -272,6 +282,23 @@ export class ShellHangBroker {
     return () => {
       this.listeners.delete(listener);
     };
+  }
+
+  subscribeResolved(listener: (event: ShellHangResolved) => void): () => void {
+    this.resolvedListeners.add(listener);
+    return () => {
+      this.resolvedListeners.delete(listener);
+    };
+  }
+
+  private emitResolved(
+    request: ShellHangRequest,
+    decision: ShellHangDecision | undefined,
+    via: ShellHangResolved["via"],
+  ): void {
+    if (this.resolvedListeners.size === 0) return;
+    const event: ShellHangResolved = { request, decision, via };
+    for (const listener of this.resolvedListeners) listener(event);
   }
 
   /** 会话结束：杀掉所有本 agent 的 park。 */
@@ -356,5 +383,6 @@ export class ShellHangBroker {
     if (!pending) return;
     this.humanPending.delete(id);
     pending.resolve(undefined);
+    this.emitResolved(pending.request, undefined, "cancel");
   }
 }

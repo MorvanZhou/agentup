@@ -132,8 +132,9 @@ async function waitLoaded(host: HTMLElement): Promise<void> {
   await vi.waitFor(() => expect(host.querySelector('input[type="search"]')).not.toBeNull());
 }
 
-function optionTexts(host: HTMLElement): string[] {
-  return [...host.querySelectorAll('[role="option"]')].map((el) => el.textContent ?? "");
+/** 菜单 Teleport 到 body，不能在挂载根里查 option。 */
+function optionTexts(_host?: HTMLElement): string[] {
+  return [...document.querySelectorAll('[role="option"]')].map((el) => el.textContent ?? "");
 }
 
 /**

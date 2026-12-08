@@ -12,8 +12,8 @@ type StreamSlot = {
 const RETAIN_MS = 5 * 60_000;
 
 /**
- * 主会话 turn 旁路 UIMessage 流（wake / 未来其它无 prompt 客户端的回合）。
- * 键：`${userId}/${agentId}`；晚订阅先回放缓冲。
+ * 主会话 turn 旁路 UIMessage 流（wake / prompt / 远程排空后晚订阅）。
+ * 键：`${userId}/${agentId}`；晚订阅先回放缓冲；`finish` 不清 listeners 以便同 key 续轮。
  */
 export class TurnStreamHub {
   private readonly streams = new Map<string, StreamSlot>();
@@ -22,11 +22,12 @@ export class TurnStreamHub {
     return `${userId}/${agentId}`;
   }
 
-  /** 回合开始：打开槽位，供桌面在首个 chunk 前就连上。 */
+  /** 回合开始：打开槽位，供桌面在首个 chunk 前就连上。新一轮清空缓冲（上一轮已 finish 的仍可曾回放）。 */
   begin(key: string): void {
     const slot = this.ensure(key);
     slot.closed = false;
     slot.retainUntil = 0;
+    slot.chunks = [];
   }
 
   write(key: string, chunks: readonly UIMessageChunk[]): void {
@@ -50,7 +51,7 @@ export class TurnStreamHub {
     if (!slot) return;
     slot.closed = true;
     slot.retainUntil = Date.now() + RETAIN_MS;
-    slot.listeners.clear();
+    // 保留 listeners：同 key 下一轮 begin（如 prompt→followUp）可继续扇出
     this.prune();
   }
 

@@ -32,7 +32,12 @@ import ScheduleCreatePage from "../../src/pages/schedules/ScheduleCreatePage.vue
 import ScheduleDetailPage from "../../src/pages/schedules/ScheduleDetailPage.vue";
 import SchedulesPage from "../../src/pages/schedules/SchedulesPage.vue";
 import type { GroupRoom } from "../../src/shared/api/runtime/groups";
-import type { ScheduleDto, ScheduleRunDto } from "../../src/shared/api/runtime/schedules";
+import {
+  parseSchedule,
+  parseTrigger,
+  type ScheduleDto,
+  type ScheduleRunDto,
+} from "../../src/shared/api/runtime/schedules";
 import type { AgentCard } from "../../src/shared/model/runtime/runtime";
 import {
   totalAttentionBadge,
@@ -211,6 +216,7 @@ function buildDesktopProvide(overrides?: Record<string, unknown>) {
         unread: ref({}),
         setBannerSurface: vi.fn(),
         pullPulse: vi.fn(async () => undefined),
+        openAgentChat: vi.fn(),
         ...overrides,
       },
     ],
@@ -272,6 +278,113 @@ describe("schedules L0 helpers & proposal parser contracts", () => {
     expect(interval.preset).toBe("interval");
     expect(interval.intervalAmount).toBe(45);
     expect(interval.intervalUnit).toBe("m");
+  });
+
+  it("parseTrigger/parseSchedule 认 /tasks 权威面 type:condition，避免编辑页落成 Cron", () => {
+    // /tasks enrich 后 triggers 是 Task 线：{ type:'condition', command, interval }（无 kind）
+    expect(
+      parseTrigger({
+        type: "condition",
+        command: "python3 ATTACHMENTS/probe.py --probe",
+        interval: "30m",
+      }),
+    ).toEqual({
+      kind: "condition",
+      command: "python3 ATTACHMENTS/probe.py --probe",
+      interval: "30m",
+    });
+    expect(
+      parseTrigger({
+        type: "schedule",
+        kind: "cron",
+        expr: "0 9 * * *",
+        timezone: "UTC",
+      }),
+    ).toEqual({ kind: "cron", expr: "0 9 * * *", timezone: "UTC" });
+
+    const dto = parseSchedule({
+      id: "gxzVQ2Ds",
+      userId: "u1",
+      title: "metool探针",
+      enabled: true,
+      scope: { type: "agent", agentId: "a1" },
+      executionMode: "script",
+      command: "python3 ATTACHMENTS/watch.py",
+      prompt: "探测新帖",
+      // 兼容首字段仍可能是 kind
+      trigger: {
+        kind: "condition",
+        command: "python3 ATTACHMENTS/watch.py --probe",
+        interval: "30m",
+      },
+      // 权威面 enrich 覆盖后的 triggers
+      triggers: [
+        {
+          type: "condition",
+          command: "python3 ATTACHMENTS/watch.py --probe",
+          interval: "30m",
+        },
+      ],
+      model: { mode: "inherit" },
+      unattendedAckAt: "2026-01-01T00:00:00.000Z",
+    });
+    expect(dto.triggers?.[0]).toEqual({
+      kind: "condition",
+      command: "python3 ATTACHMENTS/watch.py --probe",
+      interval: "30m",
+    });
+    expect(dto.trigger.kind).toBe("condition");
+  });
+
+  it("parses hybrid condition triggers from propose_schedule tool parts (kind + condition_command)", () => {
+    // 模型常发混搭：既不是 raw {command} 也不是 flat {preset:'condition'}；勿默成 daily
+    const hybrid = resolveMessageScheduleProposals(undefined, [
+      {
+        type: "tool-call",
+        toolName: "mcp__agentup__propose_schedule",
+        args: {
+          action: "update",
+          schedule_id: "sch-cond-hybrid",
+          title: "metool反馈巡检",
+          execution_mode: "script",
+          command: "python3 ATTACHMENTS/watch.py",
+          triggers: [
+            {
+              kind: "condition",
+              condition_command: "python3 ATTACHMENTS/watch.py --probe",
+              condition_interval: "30m",
+            },
+          ],
+        },
+        result: "Scheduled task proposal prepared (update)",
+      },
+    ]);
+    expect(hybrid?.proposals).toHaveLength(1);
+    expect(hybrid?.proposals[0]?.trigger).toEqual({
+      kind: "condition",
+      command: "python3 ATTACHMENTS/watch.py --probe",
+      interval: "30m",
+    });
+    expect(hybrid?.proposals[0]?.hasExplicitTrigger).toBe(true);
+
+    const inferredOnly = resolveMessageScheduleProposals(undefined, [
+      {
+        type: "tool-call",
+        toolName: "mcp__agentup__propose_schedule",
+        args: {
+          title: "仅有探针字段",
+          prompt: "就绪再跑",
+          condition_command: "test -f /tmp/ready",
+          condition_interval: "5m",
+        },
+        result: "Scheduled task proposal prepared",
+      },
+    ]);
+    expect(inferredOnly?.proposals[0]?.trigger).toEqual({
+      kind: "condition",
+      command: "test -f /tmp/ready",
+      interval: "5m",
+    });
   });
 
   it("resolves schedule proposals from both Pi metadata and SDK MCP tool parts", () => {
@@ -374,21 +487,27 @@ describe("schedules L0 helpers & proposal parser contracts", () => {
 
 describe("schedules Vue component mount checks (full & sparse)", () => {
   it("mounts AppNav with schedules entry", () => {
-    const host = mountView(AppNav, { provide: buildDesktopProvide() });
-    expect(host.querySelector("[aria-label='定时任务']")).not.toBeNull();
+    const host = mountView(AppNav, {
+      provide: buildDesktopProvide({ beginBrowserLogin: vi.fn() }),
+    });
+    expect(host.querySelector("[aria-label='任务']")).not.toBeNull();
+    // 手机远程入口在设置上方；设置链仍在
+    expect(host.querySelector("[data-testid='nav-remote-trigger']")).not.toBeNull();
+    expect(host.querySelector("[aria-label='设置']")).not.toBeNull();
   });
 
-  it("mounts SchedulesPage with full list and bundled file count", async () => {
+  it("mounts SchedulesPage with compact list cards", async () => {
     const fullHost = mountView(SchedulesPage, { provide: buildDesktopProvide() });
     await nextTick();
     await new Promise((r) => setTimeout(r, 10));
     await nextTick();
     expect(fullHost.textContent).toContain("晨间技术早报");
     expect(fullHost.textContent).toContain("群周报归档");
-    expect(fullHost.textContent).toContain("已执行 3 次");
-    expect(fullHost.textContent).toContain("1 个依赖文件");
-    expect(fullHost.textContent).toContain(formatScheduleModelLabel({ mode: "inherit" }));
-    expect(fullHost.textContent).toContain("qwen2.5:7b");
+    // 列表卡只留标题 / 归属 / 下次运行 / 状态，不堆次数·模型·依赖文件
+    expect(fullHost.textContent).not.toContain("已执行 3 次");
+    expect(fullHost.textContent).not.toContain("1 个依赖文件");
+    expect(fullHost.querySelector("[data-testid='schedule-row-run-count']")).toBeNull();
+    expect(fullHost.querySelector("[data-testid='schedule-row-model']")).toBeNull();
     expect(fullHost.querySelector("[data-testid='schedule-row-menu-sch-1']")).not.toBeNull();
   });
 
@@ -430,7 +549,11 @@ describe("schedules Vue component mount checks (full & sparse)", () => {
       },
     });
     await nextTick();
-    // 依赖文件区块显示且不标红星
+    // 编辑页 pipeline：触发 → 执行 → 归属导航 + 各阶锚点
+    expect(host.querySelector("[data-testid='schedule-form-pipeline']")).not.toBeNull();
+    expect(host.querySelector("[data-testid='schedule-pipeline-nav-trigger']")).not.toBeNull();
+    expect(host.querySelector("[data-pipeline-stage='scope']")).not.toBeNull();
+    // 依赖文件归入执行阶，且不标红星
     expect(host.querySelector("[data-testid='schedule-files-section']")).not.toBeNull();
     expect(host.querySelector("[data-testid='schedule-workspace-file-pipeline.mjs']")).not.toBeNull();
     expect(latestCanSubmit).toBe(false);
@@ -659,7 +782,7 @@ describe("schedules Vue component mount checks (full & sparse)", () => {
     expect(pageHost.querySelector("[data-testid='schedule-create-test-button']")).not.toBeNull();
   });
 
-  it("mounts ScheduleDetailPage with bundled files, runs, and artifacts", async () => {
+  it("mounts ScheduleDetailPage with compact flow overview, runs, and artifacts", async () => {
     const fullHost = mountView(ScheduleDetailPage, {
       props: { scheduleId: "sch-1" },
       provide: buildDesktopProvide(),
@@ -668,7 +791,11 @@ describe("schedules Vue component mount checks (full & sparse)", () => {
     await new Promise((r) => setTimeout(r, 20));
     await nextTick();
     expect(fullHost.textContent).toContain("晨间技术早报");
-    expect(fullHost.textContent).toContain("ATTACHMENTS/pipeline.mjs");
+    // 上半区只留类型流，不堆 prompt / 依赖文件详情
+    expect(fullHost.querySelector("[data-testid='schedule-detail-flow']")).not.toBeNull();
+    expect(fullHost.querySelector("[data-testid='schedule-flow-trigger']")).not.toBeNull();
+    expect(fullHost.querySelector("[data-testid='schedule-flow-executor']")).not.toBeNull();
+    expect(fullHost.querySelector("[data-testid='schedule-detail-files']")).toBeNull();
     expect(fullHost.textContent).toContain("digest.md");
   });
 
@@ -678,6 +805,266 @@ describe("schedules Vue component mount checks (full & sparse)", () => {
     await new Promise((r) => setTimeout(r, 10));
     await nextTick();
     expect(sparseHost.textContent).toBeTruthy();
+  });
+
+  it("exposes condition probe plugin on ScheduleForm and formats condition triggers", async () => {
+    // 摘要只含间隔，不含探针命令（长命令会把提议卡顶栏撑爆叠字）
+    const conditionLabel = formatScheduleTrigger({
+      kind: "condition",
+      command: "python3 ATTACHMENTS/metool_feedback_watch.py --state \"$HOME/.local/state/seen.json\" --probe",
+      interval: "5m",
+    });
+    expect(conditionLabel).toContain("5m");
+    expect(conditionLabel).not.toContain("python3");
+    expect(conditionLabel).not.toContain("ATTACHMENTS");
+
+    const host = mountView(ScheduleForm, {
+      props: {
+        formId: "sched-condition-form",
+        agents: sampleAgents,
+        groups: sampleGroups,
+        enabledModels: [],
+      },
+      provide: buildDesktopProvide(),
+    });
+    await nextTick();
+    // 底栏添加：Portal 加号菜单挂到 body，含定时/Cron/条件且不互斥
+    const addRail = host.querySelector<HTMLButtonElement>(
+      "[data-testid='schedule-add-trigger']",
+    );
+    expect(addRail).not.toBeNull();
+    expect(addRail!.textContent).toContain("添加触发器");
+    addRail!.click();
+    await nextTick();
+    // 定时与 Cron 同属一种触发器；菜单只留定时 + 条件
+    expect(document.querySelector("[data-testid='schedule-add-time-trigger']")).not.toBeNull();
+    expect(document.querySelector("[data-testid='schedule-add-cron-trigger']")).toBeNull();
+    expect(document.querySelector("[data-testid='schedule-add-condition-trigger']")).not.toBeNull();
+  });
+
+  it("keeps Cron as a frequency tab on schedule triggers instead of a separate add entry", async () => {
+    const host = mountView(ScheduleForm, {
+      props: {
+        formId: "sched-unified-cron",
+        agents: sampleAgents,
+        groups: sampleGroups,
+        enabledModels: [],
+      },
+      provide: buildDesktopProvide(),
+    });
+    await nextTick();
+    // 默认每天定时卡：频率页签含自定义 Cron
+    const primary = host.querySelector("[data-testid='schedule-trigger-primary']");
+    expect(primary).not.toBeNull();
+    expect(primary!.textContent).toContain("自定义 Cron");
+  });
+
+  it("renders collapsed trigger peers as same-family cards with summary; clicking expands editor", async () => {
+    const host = mountView(ScheduleForm, {
+      props: {
+        formId: "sched-trigger-accordion",
+        mode: "create",
+        agents: sampleAgents,
+        groups: sampleGroups,
+        enabledModels: [],
+      },
+      provide: buildDesktopProvide(),
+    });
+    await nextTick();
+
+    // 默认一张展开；先加第二张定时，原卡应收起成摘要行
+    host.querySelector<HTMLButtonElement>("[data-testid='schedule-add-trigger']")!.click();
+    await nextTick();
+    document.querySelector<HTMLElement>("[data-testid='schedule-add-time-trigger']")!.click();
+    await nextTick();
+
+    const collapsed = [
+      ...host.querySelectorAll<HTMLButtonElement>("[data-testid^='schedule-trigger-chip-']"),
+    ];
+    expect(collapsed.length).toBeGreaterThanOrEqual(1);
+    // 收起卡：有摘要、带「点击编辑」语义，不是仅图标芯片
+    expect(collapsed[0]!.textContent).toMatch(/点击编辑|Click to edit/);
+    expect(collapsed[0]!.getAttribute("aria-expanded")).toBe("false");
+    expect(host.querySelector("[data-testid='schedule-trigger-primary']")).not.toBeNull();
+
+    collapsed[0]!.click();
+    await nextTick();
+    // 点收起卡后：该卡展开，编辑主卡仍在（切换焦点）
+    expect(host.querySelector("[data-testid='schedule-trigger-primary']")).not.toBeNull();
+    expect(
+      host.querySelectorAll("[data-testid^='schedule-trigger-chip-']").length,
+    ).toBeGreaterThanOrEqual(1);
+  });
+
+  it("hides timezone UI but still submits trigger.timezone; script command is textarea; busy uses disabled field chrome", async () => {
+    // 1. 编辑预填带时区：表单不展示「时区」/ IANA，提交仍写入 trigger.timezone
+    const submitted: unknown[] = [];
+    const formHost = mountView(ScheduleForm, {
+      props: {
+        formId: "sched-form-ux",
+        mode: "edit",
+        agents: sampleAgents,
+        groups: sampleGroups,
+        enabledModels: [],
+        initial: {
+          ...sampleSchedules[0]!,
+          title: "时区隐藏编辑",
+          trigger: { kind: "cron", expr: "26 0 * * *", timezone: "Asia/Shanghai" },
+        },
+        onSubmit: (payload: unknown) => submitted.push(payload),
+      },
+    });
+    await nextTick();
+    expect(formHost.textContent ?? "").not.toContain("时区");
+    expect(formHost.textContent ?? "").not.toContain("Timezone");
+    expect(formHost.textContent ?? "").not.toContain("Asia/Shanghai");
+
+    const titleInput = formHost.querySelector<HTMLInputElement>("#schedule-title-input")!;
+    titleInput.value = "时区隐藏编辑-保存";
+    titleInput.dispatchEvent(new Event("input"));
+    await nextTick();
+    formHost.querySelector("form")!.dispatchEvent(new Event("submit", { cancelable: true }));
+    await nextTick();
+    expect(submitted).toHaveLength(1);
+    expect(submitted[0]).toMatchObject({
+      title: "时区隐藏编辑-保存",
+      trigger: expect.objectContaining({ timezone: "Asia/Shanghai" }),
+    });
+
+    // 2. 纯脚本：命令控件必须是多行 textarea（单行 input 会红）
+    const scriptHost = mountView(ScheduleForm, {
+      props: {
+        formId: "sched-form-script-ux",
+        mode: "create",
+        agents: sampleAgents,
+        groups: sampleGroups,
+        enabledModels: [],
+      },
+    });
+    await nextTick();
+    scriptHost.querySelector<HTMLButtonElement>("[data-testid='schedule-mode-script']")!.click();
+    await nextTick();
+    const cmd = scriptHost.querySelector("[data-testid='schedule-command-input']");
+    expect(cmd).not.toBeNull();
+    expect(cmd!.tagName).toBe("TEXTAREA");
+
+    // 3. busy：标题框禁用且走灰底禁用面（非仅 opacity）
+    const busyHost = mountView(ScheduleForm, {
+      props: {
+        formId: "sched-form-busy-ux",
+        mode: "create",
+        busy: true,
+        agents: sampleAgents,
+        groups: sampleGroups,
+        enabledModels: [],
+      },
+    });
+    await nextTick();
+    const busyTitle = busyHost.querySelector<HTMLInputElement>("#schedule-title-input")!;
+    expect(busyTitle.disabled).toBe(true);
+    expect(busyTitle.className).toContain("disabled:cursor-not-allowed");
+    expect(busyTitle.className).toContain("disabled:bg-muted");
+  });
+
+  it("shows Approval-style run split button for model tasks and hides thread menu for script tasks", async () => {
+    // 模型型：主按钮 + 下拉（含进会话）
+    const modelHost = mountView(ScheduleDetailPage, {
+      props: { scheduleId: "sch-1" },
+      provide: buildDesktopProvide(),
+    });
+    await nextTick();
+    await new Promise((r) => setTimeout(r, 20));
+    await nextTick();
+    expect(modelHost.querySelector("[data-testid='schedule-run-now-button']")).not.toBeNull();
+    expect(modelHost.querySelector("[data-testid='schedule-run-now-menu']")).not.toBeNull();
+
+    // 代码型：仅独立运行，无进会话下拉
+    const scriptSchedule: ScheduleDto = {
+      ...sampleSchedules[0]!,
+      id: "sch-script",
+      executionMode: "script",
+      command: "echo ok",
+      prompt: "",
+    };
+    const scriptHost = mountView(ScheduleDetailPage, {
+      props: { scheduleId: "sch-script" },
+      provide: buildDesktopProvide({
+        api: {
+          listSchedules: vi.fn(async () => [scriptSchedule]),
+          getSchedule: vi.fn(async () => scriptSchedule),
+          listScheduleRuns: vi.fn(async () => []),
+          listGroups: vi.fn(async () => sampleGroups),
+          providerSettings: vi.fn(async () => ({ availableModels: [] })),
+          updateSchedule: vi.fn(async () => scriptSchedule),
+          createSchedule: vi.fn(async () => scriptSchedule),
+          deleteSchedule: vi.fn(async () => undefined),
+          runScheduleNow: vi.fn(async () => sampleRuns[0]),
+          addScheduleFiles: vi.fn(async () => []),
+          deleteScheduleFile: vi.fn(async () => []),
+        },
+      }),
+    });
+    await nextTick();
+    await new Promise((r) => setTimeout(r, 20));
+    await nextTick();
+    expect(scriptHost.querySelector("[data-testid='schedule-run-now-button']")).not.toBeNull();
+    expect(scriptHost.querySelector("[data-testid='schedule-run-now-menu']")).toBeNull();
+  });
+
+  it("ScheduleProposalCard 条件探针：顶栏只显示间隔摘要，命令进独立代码块不叠字", async () => {
+    resetSessionSchedulesBucketsForTest();
+    const provideEntries = buildDesktopProvide();
+    const desktopCtx = provideEntries[0]![1] as { api: Record<string, unknown> };
+    desktopCtx.api.listSchedules = vi.fn(async () => []);
+
+    const longProbe =
+      'python3 ATTACHMENTS/metool_feedback_watch.py --state "$HOME/.local/state/metool_feedback/seen.json" --probe';
+    const host = mountView(ScheduleProposalCard, {
+      props: {
+        messageId: "msg-condition-1",
+        proposal: {
+          proposals: [
+            {
+              id: "p-cond-1",
+              action: "update",
+              scheduleId: "sch-cond-1",
+              title: "metool反馈巡检",
+              executionMode: "script",
+              command:
+                'python3 ATTACHMENTS/metool_feedback_watch.py --state "$HOME/.local/state/metool_feedback/seen.json"',
+              prompt: "每 30 分钟静默探测是否有新帖",
+              trigger: {
+                kind: "condition",
+                interval: "30m",
+                command: longProbe,
+              },
+              files: [
+                {
+                  sourcePath: "WORK/metool_feedback_watch.py",
+                  bundlePath: "metool_feedback_watch.py",
+                  size: 128,
+                },
+              ],
+            },
+          ],
+        },
+      },
+      provide: [...provideEntries, [threadAgentIdKey, "personal-assistant"]],
+    });
+    await nextTick();
+    await new Promise((r) => setTimeout(r, 15));
+    await nextTick();
+
+    const triggerEl = host.querySelector("[data-testid='schedule-proposal-trigger']");
+    expect(triggerEl?.textContent).toContain("30m");
+    expect(triggerEl?.textContent).not.toContain("python3");
+    expect(
+      host.querySelector("[data-testid='schedule-proposal-condition-command']")?.textContent,
+    ).toContain("metool_feedback_watch.py");
+    expect(host.querySelector("[data-testid='schedule-proposal-command']")?.textContent).toContain(
+      "python3 ATTACHMENTS/metool_feedback_watch.py",
+    );
+    expect(host.querySelector("[data-testid='schedule-proposal-file-chip']")).not.toBeNull();
   });
 
   it("supports script executionMode across model label, proposal parser, ScheduleProposalCard, and ScheduleForm toggle while keeping agent mode intact", async () => {
@@ -782,7 +1169,8 @@ describe("schedules Vue component mount checks (full & sparse)", () => {
     const titleInput = formHost.querySelector<HTMLInputElement>("#schedule-title-input")!;
     titleInput.value = "手建纯脚本任务";
     titleInput.dispatchEvent(new Event("input"));
-    const cmdInput = formHost.querySelector<HTMLInputElement>("[data-testid='schedule-command-input']")!;
+    const cmdInput = formHost.querySelector<HTMLTextAreaElement>("[data-testid='schedule-command-input']")!;
+    expect(cmdInput.tagName).toBe("TEXTAREA");
     cmdInput.value = "node ATTACHMENTS/run.mjs";
     cmdInput.dispatchEvent(new Event("input"));
     const ackBox = formHost.querySelector<HTMLInputElement>("#schedule-unattended-ack")!;

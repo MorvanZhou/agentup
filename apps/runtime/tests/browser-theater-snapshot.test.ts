@@ -67,7 +67,7 @@ describe("guest host snapshot control plane", () => {
     }
   });
 
-  it("控制面还暴露 /wait /screenshot /back（theater 旁路用）", async () => {
+  it("控制面还暴露 /wait /screenshot /back /network /console（theater 旁路用）", async () => {
     const seen: string[] = [];
     const server = http.createServer((req, res) => {
       seen.push(`${req.method} ${req.url}`);
@@ -84,6 +84,14 @@ describe("guest host snapshot control plane", () => {
         res.end(JSON.stringify({ ok: true, url: "https://example.com/" }));
         return;
       }
+      if (req.url === "/network") {
+        res.end(JSON.stringify({ ok: true, text: "### Result\n[GET] https://example.com/ => [200] OK\n" }));
+        return;
+      }
+      if (req.url === "/console") {
+        res.end(JSON.stringify({ ok: true, text: "### Result\n[LOG] hi\n" }));
+        return;
+      }
       res.end(JSON.stringify({ ok: true }));
     });
     await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
@@ -97,10 +105,14 @@ describe("guest host snapshot control plane", () => {
       });
       await fetch(`http://127.0.0.1:${port}/screenshot`, { method: "POST", body: "{}" });
       await fetch(`http://127.0.0.1:${port}/back`, { method: "POST" });
+      await fetch(`http://127.0.0.1:${port}/network`, { method: "POST", body: "{}" });
+      await fetch(`http://127.0.0.1:${port}/console`, { method: "POST", body: "{}" });
       expect(seen).toEqual([
         "POST /wait",
         "POST /screenshot",
         "POST /back",
+        "POST /network",
+        "POST /console",
       ]);
     } finally {
       await new Promise<void>((resolve) => server.close(() => resolve()));

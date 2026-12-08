@@ -61,8 +61,14 @@ export class SchedulesClient {
     return schedulesApi.getScheduleRun(this.http, token, userId, scheduleId, runId, locale);
   }
 
-  runScheduleNow(token: string, userId: string, scheduleId: string, locale?: UiLocale) {
-    return schedulesApi.runScheduleNow(this.http, token, userId, scheduleId, locale);
+  runScheduleNow(
+    token: string,
+    userId: string,
+    scheduleId: string,
+    locale?: UiLocale,
+    launchTarget?: schedulesApi.ScheduleLaunchTargetDto,
+  ) {
+    return schedulesApi.runScheduleNow(this.http, token, userId, scheduleId, locale, launchTarget);
   }
 
   addScheduleFiles(
