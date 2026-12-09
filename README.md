@@ -31,10 +31,10 @@ https://github.com/user-attachments/assets/652cb721-8c1a-4974-b0e9-52519f7d7cdf
 
 | | |
 |---|---|
-| **Shared entity** | Recruit the same Agent, not a clone |
-| **Split by role** | Narrow asks keep a clean context |
-| **On your machine** | Runtime on-device, not a cloud VM |
-| **Agent-first IM** | Message people, not open a tool |
+| **AI group chat** | Lead + specialists, one thread for the whole job |
+| **Local CLI or API** | Cursor / Claude Code / Codex or a key — switch in chat |
+| **Phone remote** | Desktop runs it; phone sends, approves, reads |
+| **Browser + PC** | Real browser & apps; every move as a screenshot card |
 
 ---
 
