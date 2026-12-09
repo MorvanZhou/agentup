@@ -29,6 +29,7 @@ import type {
   ScheduleArtifactDto,
   ScheduleDto,
   ScheduleLaunchTargetDto,
+  ScheduleProbeDto,
   ScheduleRunDto,
   ScheduleTriggerDto,
 } from "../../shared/api/runtime/schedules";
@@ -53,10 +54,13 @@ import {
 import {
   formatFileSize,
   formatRunDuration,
+  formatScheduleProbeOutcomeLabel,
+  formatScheduleProbeSkipReasonLabel,
   formatScheduleStatusLabel,
   formatScheduleTimestamp,
   parseTriggerToPreset,
   resolveScheduleTargetDisplay,
+  scheduleHasConditionTrigger,
 } from "./model/schedule-view";
 
 /** 配置流节点：触发 / 执行类型，一眼可读；归属在左侧 meta */
@@ -100,7 +104,11 @@ const scheduleId = computed(() =>
 
 const schedule = ref<ScheduleDto | null>(null);
 const runs = ref<ScheduleRunDto[]>([]);
+const probes = ref<ScheduleProbeDto[]>([]);
 const selectedRunId = ref<string>("");
+const selectedProbeId = ref<string>("");
+/** 详情下半区：执行 run 历史 / 条件探针日志 */
+const logSection = ref<"runs" | "probes">("runs");
 const localGroups = ref<GroupRoom[]>([]);
 const loading = ref(true);
 const loadError = ref("");
@@ -126,6 +134,13 @@ const isRunning = computed(() => {
 const selectedRun = computed<ScheduleRunDto | null>(() => {
   if (runs.value.length === 0) return null;
   return runs.value.find((r) => r.id === selectedRunId.value) ?? runs.value[0] ?? null;
+});
+
+const hasConditionTrigger = computed(() => scheduleHasConditionTrigger(schedule.value));
+
+const selectedProbe = computed<ScheduleProbeDto | null>(() => {
+  if (probes.value.length === 0) return null;
+  return probes.value.find((p) => p.id === selectedProbeId.value) ?? probes.value[0] ?? null;
 });
 
 const targetDisplay = computed(() =>
@@ -241,6 +256,30 @@ async function loadDetail(silent = false): Promise<void> {
     if (!selectedRunId.value || !runList.some((r) => r.id === selectedRunId.value)) {
       selectedRunId.value = runList[0]?.id ?? "";
     }
+    // 有条件触发器时顺带拉探针；切到探针段或 silent 刷新时保持最新
+    if (scheduleHasConditionTrigger(sched)) {
+      try {
+        const probeList = await api.listScheduleProbes(
+          cur.token,
+          cur.userId,
+          id,
+          50,
+          uiLocale.value,
+        );
+        if (ticket !== detailTicket) return;
+        probes.value = probeList;
+        if (!selectedProbeId.value || !probeList.some((p) => p.id === selectedProbeId.value)) {
+          selectedProbeId.value = probeList[0]?.id ?? "";
+        }
+      } catch {
+        if (ticket !== detailTicket) return;
+        probes.value = [];
+      }
+    } else {
+      probes.value = [];
+      selectedProbeId.value = "";
+      if (logSection.value === "probes") logSection.value = "runs";
+    }
     // 从创建页「创建并测试」带入 ?test=1：首屏加载完自动触发一次，并清掉 query 避免刷新重复跑
     if (
       !silent &&
@@ -269,7 +308,10 @@ watch(
   ([, id]) => {
     schedule.value = null;
     runs.value = [];
+    probes.value = [];
     selectedRunId.value = "";
+    selectedProbeId.value = "";
+    logSection.value = "runs";
     autoTestConsumed = false;
     if (id) {
       setBannerSurface({ kind: "schedule", id });
@@ -420,6 +462,13 @@ function openArtifact(art: ScheduleArtifactDto): void {
   } else if (typeof bridge?.openPath === "function") {
     void bridge.openPath(art.fullPath);
   }
+}
+
+function probeOutcomeBadgeClass(outcome: ScheduleProbeDto["outcome"]): string {
+  if (outcome === "fired") return "bg-muted text-foreground";
+  if (outcome === "error") return "bg-destructive/15 text-destructive";
+  if (outcome === "skipped_busy") return "bg-muted text-muted-foreground";
+  return "bg-muted text-muted-foreground";
 }
 
 function runStatusBadgeClass(status: ScheduleRunDto["status"]): string {
@@ -646,24 +695,200 @@ function runStatusBadgeClass(status: ScheduleRunDto["status"]): string {
             </div>
           </section>
 
-          <!-- 下半区：历史运行主从分栏（页面焦点） -->
+          <!-- 下半区：执行 / 条件探针日志（有条件触发时分段） -->
           <section class="flex min-h-0 flex-1 flex-col gap-3">
-            <h2 class="m-0 shrink-0 text-sm font-semibold text-foreground">
-              {{ t("schedulesDetailRuns") }}
-            </h2>
+            <div class="flex shrink-0 flex-wrap items-center justify-between gap-2">
+              <h2 class="m-0 text-sm font-semibold text-foreground">
+                {{
+                  logSection === "probes"
+                    ? t("schedulesDetailLogProbes")
+                    : t("schedulesDetailRuns")
+                }}
+              </h2>
+              <!-- 灰阶分段：仅条件任务显示探针 -->
+              <div
+                v-if="hasConditionTrigger"
+                class="inline-flex rounded-lg border border-rule bg-paper p-0.5"
+                role="tablist"
+                data-testid="schedule-log-section-tabs"
+                :aria-label="t('schedulesDetailLogAria')"
+              >
+                <button
+                  type="button"
+                  role="tab"
+                  data-testid="schedule-log-section-runs"
+                  class="min-h-7 rounded-md px-2.5 text-xs font-medium outline-none transition focus-visible:ring-2 focus-visible:ring-accent/40"
+                  :class="
+                    logSection === 'runs'
+                      ? 'bg-muted text-foreground'
+                      : 'text-muted-foreground hover:bg-muted/60 hover:text-foreground'
+                  "
+                  :aria-selected="logSection === 'runs'"
+                  @click="logSection = 'runs'"
+                >
+                  {{ t("schedulesDetailLogRuns") }}
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  data-testid="schedule-log-section-probes"
+                  class="min-h-7 rounded-md px-2.5 text-xs font-medium outline-none transition focus-visible:ring-2 focus-visible:ring-accent/40"
+                  :class="
+                    logSection === 'probes'
+                      ? 'bg-muted text-foreground'
+                      : 'text-muted-foreground hover:bg-muted/60 hover:text-foreground'
+                  "
+                  :aria-selected="logSection === 'probes'"
+                  @click="logSection = 'probes'"
+                >
+                  {{ t("schedulesDetailLogProbes") }}
+                </button>
+              </div>
+            </div>
 
-            <!-- 尚无历史运行记录 -->
+            <!-- 执行：尚无历史运行记录 -->
             <div
-              v-if="runs.length === 0"
+              v-if="logSection === 'runs' && runs.length === 0"
               data-testid="schedule-runs-empty"
               class="flex min-h-0 flex-1 items-center justify-center rounded-xl border border-rule bg-paper px-6 py-16 text-center text-xs text-muted-foreground"
             >
               {{ t("schedulesRunsEmpty") }}
             </div>
 
-            <!-- 左列表卡堆叠 · 右详情抬升面 -->
+            <!-- 探针：尚无记录 -->
             <div
-              v-else
+              v-else-if="logSection === 'probes' && probes.length === 0"
+              data-testid="schedule-probes-empty"
+              class="flex min-h-0 flex-1 items-center justify-center rounded-xl border border-rule bg-paper px-6 py-16 text-center text-xs text-muted-foreground"
+            >
+              {{ t("schedulesProbesEmpty") }}
+            </div>
+
+            <!-- 探针：左列表 · 右详情 -->
+            <div
+              v-else-if="logSection === 'probes'"
+              class="grid min-h-0 flex-1 gap-3 md:grid-cols-[18rem_minmax(0,1fr)]"
+            >
+              <div
+                class="flex min-h-0 flex-col gap-2 overflow-y-auto pr-0.5"
+                role="list"
+                :aria-label="t('schedulesDetailLogProbes')"
+              >
+                <button
+                  v-for="probe in probes"
+                  :key="probe.id"
+                  type="button"
+                  role="listitem"
+                  :data-testid="`schedule-probe-item-${probe.id}`"
+                  class="flex shrink-0 flex-col gap-1.5 rounded-xl border border-rule px-3.5 py-3 text-left outline-none transition focus-visible:ring-2 focus-visible:ring-accent/40"
+                  :class="
+                    selectedProbe?.id === probe.id
+                      ? 'bg-muted text-foreground'
+                      : 'bg-paper text-foreground hover:bg-muted'
+                  "
+                  @click="selectedProbeId = probe.id"
+                >
+                  <div class="flex items-start justify-between gap-2">
+                    <span class="text-xs font-medium leading-snug">
+                      {{ formatScheduleTimestamp(probe.startedAt) }}
+                    </span>
+                    <span
+                      class="shrink-0 rounded-md px-1.5 py-0.5 text-[11px] font-medium"
+                      :class="probeOutcomeBadgeClass(probe.outcome)"
+                    >
+                      {{ formatScheduleProbeOutcomeLabel(probe.outcome) }}
+                    </span>
+                  </div>
+                  <span class="truncate text-[11px] text-muted-foreground" :title="probe.command">
+                    {{ probe.command || "—" }}
+                  </span>
+                </button>
+              </div>
+
+              <div
+                v-if="selectedProbe"
+                data-testid="schedule-probe-detail"
+                class="flex min-h-0 min-w-0 flex-col overflow-y-auto rounded-xl border border-rule bg-bubble"
+              >
+                <div
+                  class="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-rule px-5 py-3.5"
+                >
+                  <div class="flex flex-wrap items-center gap-2">
+                    <span
+                      class="rounded-md px-2 py-0.5 text-xs font-medium"
+                      :class="probeOutcomeBadgeClass(selectedProbe.outcome)"
+                    >
+                      {{ formatScheduleProbeOutcomeLabel(selectedProbe.outcome) }}
+                    </span>
+                    <span class="text-xs text-muted-foreground">
+                      {{ formatScheduleTimestamp(selectedProbe.startedAt) }}
+                    </span>
+                  </div>
+                  <span
+                    v-if="selectedProbe.exitCode != null"
+                    class="text-xs text-muted-foreground"
+                  >
+                    {{ t("schedulesProbeExitCode") }}: {{ selectedProbe.exitCode }}
+                  </span>
+                </div>
+
+                <div class="flex flex-col gap-5 px-5 py-4">
+                  <div class="flex flex-col gap-2">
+                    <h3 class="m-0 text-xs font-semibold text-muted-foreground">
+                      {{ t("schedulesProbeCommand") }}
+                    </h3>
+                    <pre
+                      class="m-0 max-h-32 overflow-auto whitespace-pre-wrap break-all rounded-lg border border-rule bg-paper px-3 py-2 font-mono text-[11px] text-foreground"
+                    >{{ selectedProbe.command || "—" }}</pre>
+                    <p class="m-0 text-[11px] text-muted-foreground">
+                      {{ t("schedulesProbeInterval") }}: {{ selectedProbe.interval || "—" }}
+                    </p>
+                  </div>
+
+                  <div
+                    v-if="selectedProbe.outcome === 'skipped_busy'"
+                    class="flex flex-col gap-1"
+                  >
+                    <h3 class="m-0 text-xs font-semibold text-muted-foreground">
+                      {{ t("schedulesProbeSkipReason") }}
+                    </h3>
+                    <p class="m-0 text-sm text-foreground">
+                      {{ formatScheduleProbeSkipReasonLabel(selectedProbe.skipReason) || "—" }}
+                    </p>
+                  </div>
+
+                  <div
+                    v-if="selectedProbe.error"
+                    class="rounded-lg border border-destructive/30 bg-destructive/10 px-3.5 py-2.5 text-xs text-destructive"
+                  >
+                    <span class="font-medium">{{ t("schedulesProbeError") }}：</span>
+                    {{ selectedProbe.error }}
+                  </div>
+
+                  <div class="flex flex-col gap-2">
+                    <h3 class="m-0 text-xs font-semibold text-muted-foreground">
+                      {{ t("schedulesProbeStdout") }}
+                    </h3>
+                    <pre
+                      class="m-0 max-h-40 overflow-auto whitespace-pre-wrap break-all rounded-lg border border-rule bg-paper px-3 py-2 font-mono text-[11px] text-foreground"
+                    >{{ selectedProbe.stdout || t("schedulesProbeNoOutput") }}</pre>
+                  </div>
+
+                  <div class="flex flex-col gap-2 border-t border-rule pt-4">
+                    <h3 class="m-0 text-xs font-semibold text-muted-foreground">
+                      {{ t("schedulesProbeStderr") }}
+                    </h3>
+                    <pre
+                      class="m-0 max-h-40 overflow-auto whitespace-pre-wrap break-all rounded-lg border border-rule bg-paper px-3 py-2 font-mono text-[11px] text-foreground"
+                    >{{ selectedProbe.stderr || t("schedulesProbeNoOutput") }}</pre>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <!-- 执行：左列表卡堆叠 · 右详情抬升面 -->
+            <div
+              v-else-if="logSection === 'runs'"
               class="grid min-h-0 flex-1 gap-3 md:grid-cols-[18rem_minmax(0,1fr)]"
             >
               <!-- Runs 列表：独立卡 + 灰阶激活 -->

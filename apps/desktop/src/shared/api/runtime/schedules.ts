@@ -112,6 +112,28 @@ export type ScheduleRunDto = {
   finishedAt: string | null;
 };
 
+/** 条件探针结果（与 runs 分离） */
+export type ScheduleProbeOutcomeDto = "fired" | "not_fired" | "error" | "skipped_busy";
+
+export type ScheduleProbeSkipReasonDto = "executor_running" | "probe_in_flight";
+
+export type ScheduleProbeDto = {
+  id: string;
+  scheduleId: string;
+  userId: string;
+  command: string;
+  interval: string;
+  fired: boolean;
+  outcome: ScheduleProbeOutcomeDto;
+  skipReason?: ScheduleProbeSkipReasonDto;
+  exitCode: number | null;
+  stdout: string;
+  stderr: string;
+  error: string | null;
+  startedAt: string;
+  finishedAt: string;
+};
+
 export type ScheduleFinishedNoticeDto = {
   scheduleId: string;
   scheduleTitle: string;
@@ -298,6 +320,46 @@ export function parseSchedule(raw: unknown): ScheduleDto {
     lastRunStatus: parseStatus(obj.lastRunStatus),
     createdAt: typeof obj.createdAt === "string" ? obj.createdAt : "",
     updatedAt: typeof obj.updatedAt === "string" ? obj.updatedAt : "",
+  };
+}
+
+export function parseScheduleProbe(raw: unknown): ScheduleProbeDto {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    throw new DesktopApiError("无效的条件探针记录");
+  }
+  const obj = raw as Record<string, unknown>;
+  const fired = obj.fired === true;
+  let outcome: ScheduleProbeOutcomeDto =
+    obj.outcome === "fired" ||
+    obj.outcome === "not_fired" ||
+    obj.outcome === "error" ||
+    obj.outcome === "skipped_busy"
+      ? obj.outcome
+      : fired
+        ? "fired"
+        : typeof obj.error === "string" && obj.error
+          ? "error"
+          : "not_fired";
+  const skipReason: ScheduleProbeSkipReasonDto | undefined =
+    obj.skipReason === "executor_running" || obj.skipReason === "probe_in_flight"
+      ? obj.skipReason
+      : undefined;
+  return {
+    id: typeof obj.id === "string" ? obj.id : "",
+    scheduleId: typeof obj.scheduleId === "string" ? obj.scheduleId : "",
+    userId: typeof obj.userId === "string" ? obj.userId : "",
+    command: typeof obj.command === "string" ? obj.command : "",
+    interval: typeof obj.interval === "string" ? obj.interval : "",
+    fired: outcome === "fired",
+    outcome,
+    ...(outcome === "skipped_busy" && skipReason ? { skipReason } : {}),
+    exitCode:
+      typeof obj.exitCode === "number" && Number.isFinite(obj.exitCode) ? obj.exitCode : null,
+    stdout: typeof obj.stdout === "string" ? obj.stdout : "",
+    stderr: typeof obj.stderr === "string" ? obj.stderr : "",
+    error: typeof obj.error === "string" ? obj.error : null,
+    startedAt: typeof obj.startedAt === "string" ? obj.startedAt : "",
+    finishedAt: typeof obj.finishedAt === "string" ? obj.finishedAt : "",
   };
 }
 
@@ -500,6 +562,27 @@ export async function listScheduleRuns(
   const payload = await http.request(url, token);
   const list = Array.isArray(payload.runs) ? payload.runs : [];
   return list.map(parseScheduleRun);
+}
+
+export async function listScheduleProbes(
+  http: RuntimeHttp,
+  token: string,
+  userId: string,
+  scheduleId: string,
+  limit = 50,
+  locale?: UiLocale,
+): Promise<ScheduleProbeDto[]> {
+  const params = new URLSearchParams({
+    user_id: userId,
+    limit: String(limit),
+  });
+  const url = withLang(
+    `/tasks/${encodeURIComponent(scheduleId)}/probes?${params.toString()}`,
+    locale,
+  );
+  const payload = await http.request(url, token);
+  const list = Array.isArray(payload.probes) ? payload.probes : [];
+  return list.map(parseScheduleProbe);
 }
 
 export async function getScheduleRun(

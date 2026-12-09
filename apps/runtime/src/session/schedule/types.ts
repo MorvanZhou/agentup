@@ -99,6 +99,12 @@ export type ScheduleRecord = {
   updatedAt: string;
 };
 
+/** 条件探针结果：与 executor run 分离，不进执行历史。 */
+export type ScheduleProbeOutcome = "fired" | "not_fired" | "error" | "skipped_busy";
+
+/** 忙时跳过探针的原因（仅 outcome=skipped_busy）。 */
+export type ScheduleProbeSkipReason = "executor_running" | "probe_in_flight";
+
 /** 条件探针日志（与 runs 分离，不进执行历史）。 */
 export type ScheduleProbeLog = {
   id: string;
@@ -106,7 +112,11 @@ export type ScheduleProbeLog = {
   userId: string;
   command: string;
   interval: string;
+  /** 兼容旧字段：outcome=fired 时为 true。 */
   fired: boolean;
+  /** 读盘缺省时由 fired/error 回推。 */
+  outcome: ScheduleProbeOutcome;
+  skipReason?: ScheduleProbeSkipReason;
   exitCode: number | null;
   stdout: string;
   stderr: string;
@@ -114,6 +124,35 @@ export type ScheduleProbeLog = {
   startedAt: string;
   finishedAt: string;
 };
+
+/** 旧探针 JSON 缺 outcome 时由 fired/error 回推。 */
+export function normalizeScheduleProbeLog(
+  raw: Omit<ScheduleProbeLog, "outcome" | "skipReason"> & {
+    outcome?: ScheduleProbeOutcome;
+    skipReason?: ScheduleProbeSkipReason;
+  },
+): ScheduleProbeLog {
+  let outcome = raw.outcome;
+  if (
+    outcome !== "fired" &&
+    outcome !== "not_fired" &&
+    outcome !== "error" &&
+    outcome !== "skipped_busy"
+  ) {
+    if (raw.fired) outcome = "fired";
+    else if (raw.error) outcome = "error";
+    else outcome = "not_fired";
+  }
+  return {
+    ...raw,
+    fired: outcome === "fired",
+    outcome,
+    ...(outcome === "skipped_busy" &&
+    (raw.skipReason === "executor_running" || raw.skipReason === "probe_in_flight")
+      ? { skipReason: raw.skipReason }
+      : {}),
+  };
+}
 
 export type ScheduleArtifactEntry = {
   /** 相对于 ARTIFACT/ 的路径（正斜杠）。 */

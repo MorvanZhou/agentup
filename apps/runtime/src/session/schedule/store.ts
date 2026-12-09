@@ -22,6 +22,7 @@ import {
   MAX_SCHEDULE_TOTAL_FILES_BYTES,
   ScheduleError,
   isConditionTrigger,
+  normalizeScheduleProbeLog,
   type ScheduleArtifactEntry,
   type ScheduleExecutionMode,
   type ScheduleFileEntry,
@@ -196,7 +197,10 @@ export class ScheduleStore {
   }
 
   saveProbe(log: ScheduleProbeLog): void {
-    atomicWriteJson(this.probeFile(log.userId, log.scheduleId, log.id), log);
+    atomicWriteJson(
+      this.probeFile(log.userId, log.scheduleId, log.id),
+      normalizeScheduleProbeLog(log),
+    );
   }
 
   listProbes(userId: string, scheduleId: string, limit = 50): ScheduleProbeLog[] {
@@ -206,7 +210,7 @@ export class ScheduleStore {
     for (const entry of fs.readdirSync(root, { withFileTypes: true })) {
       if (!entry.isFile() || !entry.name.endsWith(".json")) continue;
       const raw = readJsonSafe<ScheduleProbeLog>(path.join(root, entry.name));
-      if (raw && typeof raw.id === "string") logs.push(raw);
+      if (raw && typeof raw.id === "string") logs.push(normalizeScheduleProbeLog(raw));
     }
     logs.sort((a, b) => b.startedAt.localeCompare(a.startedAt));
     return logs.slice(0, Math.max(1, limit));

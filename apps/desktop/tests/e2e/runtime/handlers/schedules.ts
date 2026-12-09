@@ -235,6 +235,13 @@ export async function trySchedules(
         await json(route, 200, { runs: deps.scheduleRuns.get(sid) ?? [] });
         return true;
       }
+      // 条件探针日志（与 runs 分离）
+      const scheduleProbesMatch = /^\/schedules\/([^/]+)\/probes$/.exec(apiPath);
+      if (scheduleProbesMatch && request.method() === "GET") {
+        const sid = decodeURIComponent(scheduleProbesMatch[1]!);
+        await json(route, 200, { probes: deps.scheduleProbes.get(sid) ?? [] });
+        return true;
+      }
       const scheduleItemMatch = /^\/schedules\/([^/]+)$/.exec(apiPath);
       if (scheduleItemMatch) {
         const sid = decodeURIComponent(scheduleItemMatch[1]!);
@@ -308,6 +315,7 @@ export async function trySchedules(
         if (request.method() === "DELETE") {
           deps.scheduleRecords.splice(idx, 1);
           deps.scheduleRuns.delete(sid);
+          deps.scheduleProbes.delete(sid);
           await json(route, 200, { ok: true });
           return true;
         }

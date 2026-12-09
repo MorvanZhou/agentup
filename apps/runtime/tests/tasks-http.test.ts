@@ -142,3 +142,127 @@ it("serves /tasks CRUD with tasks/task keys, dual /schedules view, and pulse.tas
     await server.close();
   }
 });
+
+it("GET /tasks/:id/probes returns condition probe logs including skipped_busy", async () => {
+  const { startLocalServer } = await import("../src/local/server.js");
+  const server = await startLocalServer(
+    {
+      host: "127.0.0.1",
+      port: 0,
+      userDataRoot: dataRoot,
+      backendUrl: "http://127.0.0.1:65530",
+    },
+    {
+      scheduleExecuteRun: async ({ schedule }) => ({
+        summary: `task ok：${schedule.title}`,
+      }),
+    },
+  );
+
+  try {
+    const headers = {
+      authorization: "Bearer guest",
+      "content-type": "application/json",
+    };
+
+    const createRes = await fetch(`${server.url}/tasks`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        user_id: "guest",
+        title: "条件探针 HTTP",
+        scope: { type: "agent", agentId: "personal-assistant" },
+        prompt: "条件为真时跑",
+        triggers: [
+          {
+            kind: "condition",
+            command: process.platform === "win32" ? "cmd /c exit 1" : "false",
+            interval: "1m",
+          },
+        ],
+        model: { mode: "inherit" },
+        unattendedAck: true,
+      }),
+    });
+    expect(createRes.status).toBe(201);
+    const created = (await createRes.json()) as { task: { id: string } };
+
+    // 落两条探针：旧 JSON（无 outcome）+ skipped_busy，验 GET 归一化与排序
+    const probesDir = path.join(
+      dataRoot,
+      "users",
+      "guest",
+      ".runtime",
+      "tasks",
+      created.task.id,
+      "probes",
+    );
+    fs.mkdirSync(probesDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(probesDir, "probeNotFire.json"),
+      JSON.stringify({
+        id: "probeNotFire",
+        scheduleId: created.task.id,
+        userId: "guest",
+        command: "false",
+        interval: "1m",
+        fired: false,
+        exitCode: 1,
+        stdout: "",
+        stderr: "",
+        error: null,
+        startedAt: "2026-12-03T12:00:00.000Z",
+        finishedAt: "2026-12-03T12:00:00.100Z",
+      }),
+      "utf8",
+    );
+    fs.writeFileSync(
+      path.join(probesDir, "probeSkip.json"),
+      JSON.stringify({
+        id: "probeSkip",
+        scheduleId: created.task.id,
+        userId: "guest",
+        command: "false",
+        interval: "1m",
+        fired: false,
+        outcome: "skipped_busy",
+        skipReason: "executor_running",
+        exitCode: null,
+        stdout: "",
+        stderr: "",
+        error: null,
+        startedAt: "2026-12-03T12:01:00.000Z",
+        finishedAt: "2026-12-03T12:01:00.000Z",
+      }),
+      "utf8",
+    );
+
+    const probesRes = await fetch(
+      `${server.url}/tasks/${created.task.id}/probes?user_id=guest&limit=20`,
+      { headers },
+    );
+    expect(probesRes.status).toBe(200);
+    const probesJson = (await probesRes.json()) as {
+      probes: Array<{ id: string; outcome: string; skipReason?: string; fired: boolean }>;
+    };
+    expect(probesJson.probes.map((p) => p.id)).toEqual(["probeSkip", "probeNotFire"]);
+    expect(probesJson.probes[0]).toMatchObject({
+      outcome: "skipped_busy",
+      skipReason: "executor_running",
+      fired: false,
+    });
+    // 旧 JSON 无 outcome → 回推 not_fired
+    expect(probesJson.probes[1]).toMatchObject({
+      outcome: "not_fired",
+      fired: false,
+    });
+
+    const legacyRes = await fetch(
+      `${server.url}/schedules/${created.task.id}/probes?user_id=guest`,
+      { headers },
+    );
+    expect(legacyRes.status).toBe(200);
+  } finally {
+    await server.close();
+  }
+});

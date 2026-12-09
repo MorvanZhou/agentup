@@ -478,3 +478,77 @@ test("定时任务后台完成接入通知系统：弹出系统横幅、点亮�
   await page.getByRole("link", { name: /^任务/ }).click();
   await expect(page.getByTestId("schedule-row-unread-sch-weather")).toHaveCount(0);
 });
+
+test("条件任务详情可切到探针日志并查看 outcome", async ({ page }) => {
+  await installRuntime(page, {
+    recruited: ["weather"],
+    localVersions: { weather: 1 },
+    schedules: [
+      {
+        id: "sch-cond",
+        title: "条件探针巡检",
+        scope: { type: "agent", agentId: "weather" },
+        prompt: "条件为真时跑",
+        trigger: {
+          kind: "condition",
+          command: "python3 ATTACHMENTS/watch.py --probe",
+          interval: "1m",
+        },
+        triggers: [
+          {
+            kind: "condition",
+            command: "python3 ATTACHMENTS/watch.py --probe",
+            interval: "1m",
+          },
+        ],
+        conditionNextAt: "2026-12-01T09:00:00.000Z",
+        nextRunAt: null,
+        probes: [
+          {
+            id: "probe-e2e-1",
+            scheduleId: "sch-cond",
+            userId: "patient-a",
+            command: "python3 ATTACHMENTS/watch.py --probe",
+            interval: "1m",
+            fired: false,
+            outcome: "not_fired",
+            exitCode: 1,
+            stdout: "",
+            stderr: "gate closed",
+            error: null,
+            startedAt: "2026-12-01T08:59:00.000Z",
+            finishedAt: "2026-12-01T08:59:00.100Z",
+          },
+          {
+            id: "probe-e2e-skip",
+            scheduleId: "sch-cond",
+            userId: "patient-a",
+            command: "python3 ATTACHMENTS/watch.py --probe",
+            interval: "1m",
+            fired: false,
+            outcome: "skipped_busy",
+            skipReason: "executor_running",
+            exitCode: null,
+            stdout: "",
+            stderr: "",
+            error: null,
+            startedAt: "2026-12-01T08:58:00.000Z",
+            finishedAt: "2026-12-01T08:58:00.000Z",
+          },
+        ],
+      },
+    ],
+  });
+
+  await signIn(page);
+  await page.getByRole("link", { name: /^任务/ }).click();
+  await page.getByTestId("schedule-row-sch-cond").click();
+  await expect(page.getByRole("heading", { name: "条件探针巡检", level: 1 })).toBeVisible();
+  await expect(page.getByTestId("schedule-log-section-tabs")).toBeVisible();
+  await page.getByTestId("schedule-log-section-probes").click();
+  await expect(page.getByTestId("schedule-probe-item-probe-e2e-1")).toBeVisible();
+  await expect(page.getByTestId("schedule-probe-detail")).toContainText("条件未满足");
+  await page.getByTestId("schedule-probe-item-probe-e2e-skip").click();
+  await expect(page.getByTestId("schedule-probe-detail")).toContainText("正忙，本次跳过");
+  await expect(page.getByTestId("schedule-probe-detail")).toContainText("任务正在运行");
+});

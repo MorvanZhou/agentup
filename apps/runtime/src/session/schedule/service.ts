@@ -30,9 +30,11 @@ import {
 } from "./thread-run.js";
 import {
   ScheduleError,
+  normalizeScheduleProbeLog,
   type ScheduleFileEntry,
   type ScheduleLaunchTarget,
   type ScheduleProbeLog,
+  type ScheduleProbeSkipReason,
   type ScheduleRecord,
   type ScheduleRunMeta,
   type ScheduleScope,
@@ -489,13 +491,40 @@ export class ScheduleService {
           nextConditionAt = null;
         }
 
-        if (this.isRunning(userId, working.id) || this.activeProbes.has(this.slotKey(userId, working.id))) {
+        // executor 运行中或探针已在飞：推进下次探针并落 skipped_busy，不叠跑
+        const busySkipReason: ScheduleProbeSkipReason | null = this.isRunning(userId, working.id)
+          ? "executor_running"
+          : this.activeProbes.has(this.slotKey(userId, working.id))
+            ? "probe_in_flight"
+            : null;
+        if (busySkipReason) {
           working = {
             ...working,
             conditionNextAt: nextConditionAt,
             updatedAt: nowIso,
           };
           this.store.save(working);
+          for (const trigger of conditions) {
+            const probeId = this.store.allocateProbeId(userId, working.id);
+            this.store.saveProbe(
+              normalizeScheduleProbeLog({
+                id: probeId,
+                scheduleId: working.id,
+                userId,
+                command: trigger.command,
+                interval: trigger.interval,
+                fired: false,
+                outcome: "skipped_busy",
+                skipReason: busySkipReason,
+                exitCode: null,
+                stdout: "",
+                stderr: "",
+                error: null,
+                startedAt: nowIso,
+                finishedAt: nowIso,
+              }),
+            );
+          }
           continue;
         }
 
@@ -514,38 +543,42 @@ export class ScheduleService {
             const probeId = this.store.allocateProbeId(userId, working.id);
             try {
               const result = await runConditionProbe(trigger);
-              const log: ScheduleProbeLog = {
+              const log: ScheduleProbeLog = normalizeScheduleProbeLog({
                 id: probeId,
                 scheduleId: working.id,
                 userId,
                 command: trigger.command,
                 interval: trigger.interval,
                 fired: result.fired,
+                outcome: result.error ? "error" : result.fired ? "fired" : "not_fired",
                 exitCode: result.exitCode,
                 stdout: result.stdout,
                 stderr: result.stderr,
                 error: result.error,
                 startedAt: result.startedAt,
                 finishedAt: result.finishedAt,
-              };
+              });
               this.store.saveProbe(log);
               if (result.fired) fired = true;
             } catch (err) {
               const finishedAt = new Date().toISOString();
-              this.store.saveProbe({
-                id: probeId,
-                scheduleId: working.id,
-                userId,
-                command: trigger.command,
-                interval: trigger.interval,
-                fired: false,
-                exitCode: null,
-                stdout: "",
-                stderr: "",
-                error: err instanceof Error ? err.message : "probe failed",
-                startedAt: nowIso,
-                finishedAt,
-              });
+              this.store.saveProbe(
+                normalizeScheduleProbeLog({
+                  id: probeId,
+                  scheduleId: working.id,
+                  userId,
+                  command: trigger.command,
+                  interval: trigger.interval,
+                  fired: false,
+                  outcome: "error",
+                  exitCode: null,
+                  stdout: "",
+                  stderr: "",
+                  error: err instanceof Error ? err.message : "probe failed",
+                  startedAt: nowIso,
+                  finishedAt,
+                }),
+              );
             }
           }
           if (fired && !this.isRunning(userId, working.id)) {

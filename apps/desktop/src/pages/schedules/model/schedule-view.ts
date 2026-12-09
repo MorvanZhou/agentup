@@ -3,6 +3,8 @@ import type {
   ScheduleDto,
   ScheduleExecutionModeDto,
   ScheduleModelSpecDto,
+  ScheduleProbeOutcomeDto,
+  ScheduleProbeSkipReasonDto,
   ScheduleRunStatusDto,
   ScheduleTriggerDto,
 } from "../../../shared/api/runtime/schedules";
@@ -262,6 +264,30 @@ export function formatScheduleStatusLabel(
   if (status === "failed") return t("schedulesStatusFailed");
   if (status === "skipped_busy") return t("schedulesStatusSkipped");
   return t("schedulesNeverRun");
+}
+
+/** 任务是否含条件触发器（详情页才显示探针日志段） */
+export function scheduleHasConditionTrigger(
+  schedule: Pick<ScheduleDto, "trigger" | "triggers"> | null | undefined,
+): boolean {
+  if (!schedule) return false;
+  const list = schedule.triggers?.length ? schedule.triggers : [schedule.trigger];
+  return list.some((tr) => tr?.kind === "condition");
+}
+
+export function formatScheduleProbeOutcomeLabel(outcome: ScheduleProbeOutcomeDto): string {
+  if (outcome === "fired") return t("schedulesProbeOutcomeFired");
+  if (outcome === "error") return t("schedulesProbeOutcomeError");
+  if (outcome === "skipped_busy") return t("schedulesProbeOutcomeSkippedBusy");
+  return t("schedulesProbeOutcomeNotFired");
+}
+
+export function formatScheduleProbeSkipReasonLabel(
+  reason: ScheduleProbeSkipReasonDto | undefined,
+): string {
+  if (reason === "executor_running") return t("schedulesProbeSkipExecutor");
+  if (reason === "probe_in_flight") return t("schedulesProbeSkipProbeInFlight");
+  return "";
 }
 
 /** 列表卡片展示用的模型摘要：纯脚本直跑显示免模型，否则跟随会话 / 固定 modelId。 */

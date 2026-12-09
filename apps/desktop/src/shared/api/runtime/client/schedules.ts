@@ -51,6 +51,16 @@ export class SchedulesClient {
     return schedulesApi.listScheduleRuns(this.http, token, userId, scheduleId, limit, locale);
   }
 
+  listScheduleProbes(
+    token: string,
+    userId: string,
+    scheduleId: string,
+    limit?: number,
+    locale?: UiLocale,
+  ) {
+    return schedulesApi.listScheduleProbes(this.http, token, userId, scheduleId, limit, locale);
+  }
+
   getScheduleRun(
     token: string,
     userId: string,

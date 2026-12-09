@@ -40,10 +40,19 @@ export async function installRuntime(
       scope: item.scope ?? { type: "agent", agentId: "personal-assistant" },
       prompt: typeof item.prompt === "string" ? item.prompt : "执行任务",
       trigger: item.trigger ?? { kind: "cron", expr: "0 9 * * *", timezone: "UTC" },
+      ...(Array.isArray(item.triggers) ? { triggers: item.triggers } : {}),
       model: item.model ?? { mode: "inherit" },
       unattendedAckAt: "2026-11-30T00:00:00.000Z",
       appliedProposalKeys: Array.isArray(item.appliedProposalKeys) ? item.appliedProposalKeys : [],
-      nextRunAt: item.enabled === false ? null : "2026-12-01T09:00:00.000Z",
+      nextRunAt:
+        item.nextRunAt !== undefined
+          ? item.nextRunAt
+          : item.enabled === false
+            ? null
+            : "2026-12-01T09:00:00.000Z",
+      ...(typeof item.conditionNextAt === "string" || item.conditionNextAt === null
+        ? { conditionNextAt: item.conditionNextAt }
+        : {}),
       lastRunAt: item.lastRunAt ?? null,
       lastRunStatus: item.lastRunStatus ?? null,
       createdAt: "2026-11-30T00:00:00.000Z",
@@ -51,6 +60,16 @@ export async function installRuntime(
     }),
   );
   const scheduleRuns = new Map<string, Array<Record<string, unknown>>>();
+  const scheduleProbes = new Map<string, Array<Record<string, unknown>>>();
+  // 种子任务可带 probes[]，供详情页条件探针段 e2e
+  for (const item of options?.schedules ?? []) {
+    const sid = typeof item.id === "string" ? item.id : "";
+    if (!sid || !Array.isArray(item.probes)) continue;
+    scheduleProbes.set(
+      sid,
+      item.probes.filter((p): p is Record<string, unknown> => !!p && typeof p === "object"),
+    );
+  }
   const pendingScheduleNotices: Array<Record<string, unknown>> = [
     ...(options?.scheduleFinishedNotices ?? []),
   ];
@@ -767,6 +786,7 @@ export async function installRuntime(
     options,
     scheduleRecords,
     scheduleRuns,
+    scheduleProbes,
     pendingScheduleNotices,
     histories,
     delegationHistories,

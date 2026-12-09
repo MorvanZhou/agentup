@@ -32,6 +32,7 @@ export type RuntimeDeps = {
   options?: InstallRuntimeOptions;
   scheduleRecords: Array<Record<string, unknown>>;
   scheduleRuns: Map<string, Array<Record<string, unknown>>>;
+  scheduleProbes: Map<string, Array<Record<string, unknown>>>;
   pendingScheduleNotices: Array<Record<string, unknown>>;
   histories: Record<string, unknown[]>;
   delegationHistories: Record<string, unknown[]>;

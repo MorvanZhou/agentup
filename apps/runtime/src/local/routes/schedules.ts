@@ -392,6 +392,19 @@ function registerFlavor(
     return json(c, 200, { runs });
   });
 
+  // 条件探针日志（与 runs 分离；含 fired / not_fired / error / skipped_busy）
+  app.get(`${p}/:id/probes`, (c) => {
+    const token = bearer(c);
+    const locale = uiLocaleFromRequest(c);
+    const userId = requireUserId(c.req.query("user_id") ?? "");
+    schedules.bindAuth(userId, token);
+    const id = c.req.param("id");
+    const limitRaw = Number(c.req.query("limit") ?? 50);
+    const limit = Number.isFinite(limitRaw) && limitRaw > 0 ? Math.min(limitRaw, 200) : 50;
+    const probes = schedules.listProbes(userId, id, limit, locale);
+    return json(c, 200, { probes });
+  });
+
   app.get(`${p}/:id/runs/:runId`, (c) => {
     const token = bearer(c);
     const locale = uiLocaleFromRequest(c);

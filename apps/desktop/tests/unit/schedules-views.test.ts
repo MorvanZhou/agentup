@@ -24,9 +24,11 @@ import { resetSessionSchedulesBucketsForTest } from "../../src/pages/schedules/m
 import {
   buildTriggerFromPreset,
   formatScheduleModelLabel,
+  formatScheduleProbeOutcomeLabel,
   formatScheduleTrigger,
   parseTriggerToPreset,
   resolveScheduleTargetDisplay,
+  scheduleHasConditionTrigger,
 } from "../../src/pages/schedules/model/schedule-view";
 import ScheduleCreatePage from "../../src/pages/schedules/ScheduleCreatePage.vue";
 import ScheduleDetailPage from "../../src/pages/schedules/ScheduleDetailPage.vue";
@@ -34,8 +36,10 @@ import SchedulesPage from "../../src/pages/schedules/SchedulesPage.vue";
 import type { GroupRoom } from "../../src/shared/api/runtime/groups";
 import {
   parseSchedule,
+  parseScheduleProbe,
   parseTrigger,
   type ScheduleDto,
+  type ScheduleProbeDto,
   type ScheduleRunDto,
 } from "../../src/shared/api/runtime/schedules";
 import type { AgentCard } from "../../src/shared/model/runtime/runtime";
@@ -168,11 +172,78 @@ const sampleRuns: ScheduleRunDto[] = [
   },
 ];
 
+const sampleConditionSchedule: ScheduleDto = {
+  id: "sch-cond",
+  userId: "u1",
+  title: "条件巡检",
+  enabled: true,
+  running: false,
+  runCount: 0,
+  files: [],
+  scope: { type: "agent", agentId: "loc-abc12345" },
+  prompt: "条件为真时跑",
+  trigger: {
+    kind: "condition",
+    command: "python3 ATTACHMENTS/watch.py --probe",
+    interval: "1m",
+  },
+  triggers: [
+    {
+      kind: "condition",
+      command: "python3 ATTACHMENTS/watch.py --probe",
+      interval: "1m",
+    },
+  ],
+  model: { mode: "inherit" },
+  unattendedAckAt: "2026-11-30T00:00:00.000Z",
+  nextRunAt: null,
+  conditionNextAt: "2026-12-01T02:00:00.000Z",
+  lastRunAt: null,
+  lastRunStatus: null,
+  createdAt: "2026-11-29T00:00:00.000Z",
+  updatedAt: "2026-11-30T01:31:00.000Z",
+};
+
+const sampleProbes: ScheduleProbeDto[] = [
+  {
+    id: "probe-1",
+    scheduleId: "sch-cond",
+    userId: "u1",
+    command: "python3 ATTACHMENTS/watch.py --probe",
+    interval: "1m",
+    fired: false,
+    outcome: "not_fired",
+    exitCode: 1,
+    stdout: "",
+    stderr: "not yet",
+    error: null,
+    startedAt: "2026-12-01T01:59:00.000Z",
+    finishedAt: "2026-12-01T01:59:00.050Z",
+  },
+  {
+    id: "probe-skip",
+    scheduleId: "sch-cond",
+    userId: "u1",
+    command: "python3 ATTACHMENTS/watch.py --probe",
+    interval: "1m",
+    fired: false,
+    outcome: "skipped_busy",
+    skipReason: "executor_running",
+    exitCode: null,
+    stdout: "",
+    stderr: "",
+    error: null,
+    startedAt: "2026-12-01T01:58:00.000Z",
+    finishedAt: "2026-12-01T01:58:00.000Z",
+  },
+];
+
 function buildDesktopProvide(overrides?: Record<string, unknown>) {
   const api = {
     listSchedules: vi.fn(async () => sampleSchedules),
     getSchedule: vi.fn(async () => sampleSchedules[0]),
     listScheduleRuns: vi.fn(async () => sampleRuns),
+    listScheduleProbes: vi.fn(async () => [] as ScheduleProbeDto[]),
     listGroups: vi.fn(async () => sampleGroups),
     providerSettings: vi.fn(async () => ({
       availableModels: [
@@ -797,6 +868,70 @@ describe("schedules Vue component mount checks (full & sparse)", () => {
     expect(fullHost.querySelector("[data-testid='schedule-flow-executor']")).not.toBeNull();
     expect(fullHost.querySelector("[data-testid='schedule-detail-files']")).toBeNull();
     expect(fullHost.textContent).toContain("digest.md");
+    // 无条件触发器：不出现探针分段
+    expect(fullHost.querySelector("[data-testid='schedule-log-section-tabs']")).toBeNull();
+  });
+
+  it("shows condition probe log section with outcomes on ScheduleDetailPage", async () => {
+    expect(scheduleHasConditionTrigger(sampleConditionSchedule)).toBe(true);
+    expect(formatScheduleProbeOutcomeLabel("skipped_busy")).toContain("正忙");
+    expect(parseScheduleProbe({
+      id: "legacy",
+      scheduleId: "sch-cond",
+      userId: "u1",
+      command: "false",
+      interval: "1m",
+      fired: false,
+      exitCode: 1,
+      stdout: "",
+      stderr: "",
+      error: null,
+      startedAt: "2026-12-01T00:00:00.000Z",
+      finishedAt: "2026-12-01T00:00:00.000Z",
+    }).outcome).toBe("not_fired");
+
+    const host = mountView(ScheduleDetailPage, {
+      props: { scheduleId: "sch-cond" },
+      provide: buildDesktopProvide({
+        api: {
+          listSchedules: vi.fn(async () => [sampleConditionSchedule]),
+          getSchedule: vi.fn(async () => sampleConditionSchedule),
+          listScheduleRuns: vi.fn(async () => []),
+          listScheduleProbes: vi.fn(async () => sampleProbes),
+          listGroups: vi.fn(async () => sampleGroups),
+          providerSettings: vi.fn(async () => ({ availableModels: [] })),
+          updateSchedule: vi.fn(async () => sampleConditionSchedule),
+          createSchedule: vi.fn(async () => sampleConditionSchedule),
+          deleteSchedule: vi.fn(async () => undefined),
+          runScheduleNow: vi.fn(async () => sampleRuns[0]),
+        },
+      }),
+    });
+    await nextTick();
+    await new Promise((r) => setTimeout(r, 30));
+    await nextTick();
+
+    expect(host.textContent).toContain("条件巡检");
+    const tabs = host.querySelector("[data-testid='schedule-log-section-tabs']");
+    expect(tabs).not.toBeNull();
+    const probesTab = host.querySelector<HTMLButtonElement>(
+      "[data-testid='schedule-log-section-probes']",
+    );
+    expect(probesTab).not.toBeNull();
+    probesTab!.click();
+    await nextTick();
+    expect(host.querySelector("[data-testid='schedule-probe-item-probe-1']")).not.toBeNull();
+    expect(host.querySelector("[data-testid='schedule-probe-detail']")).not.toBeNull();
+    expect(host.textContent).toContain("条件未满足");
+    // 点「正忙，本次跳过」条目
+    const skipItem = host.querySelector<HTMLButtonElement>(
+      "[data-testid='schedule-probe-item-probe-skip']",
+    );
+    expect(skipItem).not.toBeNull();
+    skipItem!.click();
+    await nextTick();
+    expect(host.textContent).toContain("正忙，本次跳过");
+    expect(host.textContent).toContain("任务正在运行");
   });
 
   it("mounts ScheduleDetailPage with missing/empty data", async () => {
@@ -833,7 +968,7 @@ describe("schedules Vue component mount checks (full & sparse)", () => {
       "[data-testid='schedule-add-trigger']",
     );
     expect(addRail).not.toBeNull();
-    expect(addRail!.textContent).toContain("添加触发器");
+    expect(addRail!.textContent).toContain("添加启动方式");
     addRail!.click();
     await nextTick();
     // 定时与 Cron 同属一种触发器；菜单只留定时 + 条件
@@ -853,10 +988,10 @@ describe("schedules Vue component mount checks (full & sparse)", () => {
       provide: buildDesktopProvide(),
     });
     await nextTick();
-    // 默认每天定时卡：频率页签含自定义 Cron
+    // 默认每天定时卡：频率页签含自定义时间
     const primary = host.querySelector("[data-testid='schedule-trigger-primary']");
     expect(primary).not.toBeNull();
-    expect(primary!.textContent).toContain("自定义 Cron");
+    expect(primary!.textContent).toContain("自定义时间");
   });
 
   it("renders collapsed trigger peers as same-family cards with summary; clicking expands editor", async () => {

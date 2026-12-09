@@ -843,6 +843,7 @@ it("condition trigger: probe false skips executor; probe true launches isolated 
   const probesFalse = service.listProbes("u1", created.id);
   expect(probesFalse.length).toBeGreaterThanOrEqual(1);
   expect(probesFalse[0]?.fired).toBe(false);
+  expect(probesFalse[0]?.outcome).toBe("not_fired");
 
   // 再到期且探针 true → 跑一轮 isolated executor；探针日志仍独立
   process.env.PROBE_FIRE = "1";
@@ -861,6 +862,72 @@ it("condition trigger: probe false skips executor; probe true launches isolated 
   expect(runs[0]?.summary).toBe("exec:条件巡检");
   const probesTrue = service.listProbes("u1", created.id);
   expect(probesTrue.some((p) => p.fired)).toBe(true);
+  expect(probesTrue.some((p) => p.outcome === "fired")).toBe(true);
 
   delete process.env.PROBE_FIRE;
+});
+
+it("condition probe due while executor running writes skipped_busy and does not launch another run", async () => {
+  seedProviders(dataRoot);
+  const agent = await createLocalAgent(dataRoot, "u1", {
+    name: "忙跳过",
+    role: "监控",
+    background: "executor 忙时探针跳过",
+  });
+
+  let releaseExecutor: (() => void) | null = null;
+  const executorGate = new Promise<void>((resolve) => {
+    releaseExecutor = resolve;
+  });
+  let executorCalls = 0;
+  const service = new ScheduleService({
+    userDataRoot: dataRoot,
+    executeRun: vi.fn(async () => {
+      executorCalls += 1;
+      await executorGate;
+      return { summary: "held" };
+    }),
+  });
+
+  const created = service.create({
+    userId: "u1",
+    title: "忙时条件",
+    scope: { type: "agent", agentId: agent.agentId },
+    prompt: "忙时勿叠跑",
+    triggers: [
+      {
+        kind: "condition",
+        command: process.platform === "win32" ? "cmd /c exit 0" : "true",
+        interval: "1m",
+      },
+    ],
+    model: { mode: "inherit" },
+    unattendedAck: true,
+    now: new Date("2026-12-03T12:00:00.000Z"),
+  });
+
+  // 手动拉起并卡住 executor，使 isRunning=true
+  const held = service.runNow("u1", created.id, { locale: "zh" });
+  expect(held.status).toBe("running");
+  expect(service.isRunning("u1", created.id)).toBe(true);
+
+  service.store.save({
+    ...service.get("u1", created.id),
+    conditionNextAt: "2026-12-03T11:59:00.000Z",
+    enabled: true,
+  });
+  // 忙跳过同步落盘，不进 activeProbes；勿 waitForIdle（executor 仍握着）
+  await service.tick(new Date("2026-12-03T12:01:00.000Z"));
+
+  const probes = service.listProbes("u1", created.id);
+  expect(probes.length).toBeGreaterThanOrEqual(1);
+  expect(probes[0]?.outcome).toBe("skipped_busy");
+  expect(probes[0]?.skipReason).toBe("executor_running");
+  expect(probes[0]?.fired).toBe(false);
+  // 仅手动那一轮；忙跳过不得再 launch
+  expect(executorCalls).toBe(1);
+  expect(service.listRuns("u1", created.id)).toHaveLength(1);
+
+  releaseExecutor?.();
+  await service.waitForIdle();
 });
