@@ -22,6 +22,7 @@ import {
   isContextOverflowError,
   isContextOverflowResult,
 } from "../external/sdk/host/context-overflow.js";
+import { markAgentSdkFailure } from "../external/sdk/host/failures.js";
 import {
   feedMessagesFromBranch,
   maybeCompactBranch,
@@ -65,6 +66,11 @@ export type ExternalTurnInput = {
    * 每收到一条消息就续命，整轮可长跑；不是墙钟总时长。
    */
   timeoutMs?: number;
+  /**
+   * 首条消息前的等待上限；缺省与 timeoutMs 相同。
+   * 代理未通时常整轮无事件，用更短首包窗口给出 network 提示。
+   */
+  firstEventTimeoutMs?: number;
   /** 空闲超时或用户停止时打断厂商（abort session / 关流） */
   onTimeout?: () => void;
   write: (chunks: UIMessageChunk[]) => void;
@@ -132,6 +138,8 @@ export async function runExternalTurn(input: ExternalTurnInput): Promise<Externa
   let result: WorkerResult | null = null;
   let aborted = input.signal?.aborted === true;
   let timedOut = false;
+  let timedOutBeforeFirst = false;
+  let sawMessage = false;
   let lastDirtyAt = 0;
 
   const unsubscribeApproval = input.hitl?.approvals?.subscribe((request) => {
@@ -220,6 +228,7 @@ export async function runExternalTurn(input: ExternalTurnInput): Promise<Externa
   try {
     iterator = input.source[Symbol.asyncIterator]();
     // 空闲窗口：每次等下一条都给满 timeoutMs（处理耗时不吃窗口），避免长任务被墙钟总时长误杀
+    // 首条消息可用更短 firstEventTimeoutMs（代理 hang 时更快出 network 提示）
     for (;;) {
       if (aborted || input.signal?.aborted) {
         aborted = true;
@@ -227,8 +236,12 @@ export async function runExternalTurn(input: ExternalTurnInput): Promise<Externa
         void iterator.return?.().catch(() => undefined);
         break;
       }
+      const waitMs =
+        !sawMessage && input.firstEventTimeoutMs !== undefined
+          ? input.firstEventTimeoutMs
+          : input.timeoutMs;
       // 与 abort 竞态：OpenCode SSE 挂死时不能干等 next()，否则群聊卡「进行中」
-      const next = await nextExternalMessage(iterator, input.timeoutMs, input.signal);
+      const next = await nextExternalMessage(iterator, waitMs, input.signal);
       if (next === "aborted") {
         aborted = true;
         interruptVendor();
@@ -237,11 +250,13 @@ export async function runExternalTurn(input: ExternalTurnInput): Promise<Externa
       }
       if (next === "timeout") {
         timedOut = true;
+        timedOutBeforeFirst = !sawMessage;
         interruptVendor();
         void iterator.return?.().catch(() => undefined);
         break;
       }
       if (next.done) break;
+      sawMessage = true;
       const message = next.value;
       if (aborted || input.signal?.aborted) {
         aborted = true;
@@ -309,7 +324,10 @@ export async function runExternalTurn(input: ExternalTurnInput): Promise<Externa
     return { visibleText, result: null, aborted: true };
   }
   if (timedOut) {
-    const raw = "外部 agent 空闲超时（长时间无新消息）";
+    // 首包无输出 → network（代理/VPN）；已有产出后空闲 → timeout
+    const raw = timedOutBeforeFirst
+      ? markAgentSdkFailure("network", "启动后长时间无输出")
+      : markAgentSdkFailure("timeout", "空闲超时（长时间无新消息）");
     finishOpenTools(raw);
     input.write(projector.finish(assistantFailureNotice(raw, input.locale) ?? raw));
     writeBack(input, translator, visibleText, null, false);
@@ -491,6 +509,9 @@ export async function runExternalSessionTurn(input: {
         source: query.iterable,
         signal: input.signal,
         timeoutMs: query.timeoutMs,
+        ...(query.firstEventTimeoutMs !== undefined
+          ? { firstEventTimeoutMs: query.firstEventTimeoutMs }
+          : {}),
         onTimeout: abortExternal,
         write: input.write,
         locale: input.locale,

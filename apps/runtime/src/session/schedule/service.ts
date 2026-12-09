@@ -15,14 +15,15 @@ import {
 import {
   executeScheduledRun,
   executeScheduledScriptRun,
-  resolveScheduleExecutorVisit,
-  resolveScheduleModel,
+  platformTaskHostVisit,
+  resolveScheduleFixedModel,
   type ScheduleRunExecutionInput,
   type ScheduleRunExecutionResult,
   type ScheduleScriptExecutionInput,
   type ScheduleVisitResolverDeps,
 } from "./runner.js";
 import { ScheduleStore, type CreateScheduleInput, type UpdateScheduleInput } from "./store.js";
+import type { ImportTaskTemplateOptions } from "./task-template.js";
 import {
   executeScheduledThreadRun,
   type ScheduleThreadExecutionInput,
@@ -35,9 +36,10 @@ import {
   type ScheduleLaunchTarget,
   type ScheduleProbeLog,
   type ScheduleProbeSkipReason,
+  type ScheduleLinkedSurface,
   type ScheduleRecord,
   type ScheduleRunMeta,
-  type ScheduleScope,
+  deriveScheduleRunOutcome,
   type ScheduleUploadFileInput,
   type ScheduleWorkspaceFileSpec,
 } from "./types.js";
@@ -171,15 +173,20 @@ export class ScheduleService {
 
   create(
     input: CreateScheduleInput & {
+      stagingDir?: string;
       workspaceFiles?: readonly ScheduleWorkspaceFileSpec[];
       uploadFiles?: readonly ScheduleUploadFileInput[];
     },
   ): ScheduleRecord {
     const locale = input.locale ?? "zh";
-    this.assertGroupScopeValid(input.userId, input.scope, locale);
     const created = this.store.create(input);
     try {
-      if (input.workspaceFiles && input.workspaceFiles.length > 0) {
+      if (input.stagingDir && input.workspaceFiles && input.workspaceFiles.length > 0) {
+        throw new ScheduleError("暂存目录不能和旧版文件列表同时使用", 400);
+      }
+      if (input.stagingDir) {
+        this.syncStagingDirToHome(input.userId, created.id, input.stagingDir, locale);
+      } else if (input.workspaceFiles && input.workspaceFiles.length > 0) {
         this.importWorkspaceFiles(input.userId, created.id, input.workspaceFiles, locale);
       }
       if (input.uploadFiles && input.uploadFiles.length > 0) {
@@ -200,13 +207,14 @@ export class ScheduleService {
     userId: string,
     scheduleId: string,
     patch: UpdateScheduleInput & {
+      stagingDir?: string;
       workspaceFiles?: readonly ScheduleWorkspaceFileSpec[];
       removeFiles?: readonly string[];
     },
     locale: UiLocale = "zh",
   ): ScheduleRecord {
-    if (patch.scope) {
-      this.assertGroupScopeValid(userId, patch.scope, locale);
+    if (patch.stagingDir && patch.workspaceFiles && patch.workspaceFiles.length > 0) {
+      throw new ScheduleError("暂存目录不能和旧版文件列表同时使用", 400);
     }
     const updated = this.store.update(userId, scheduleId, patch, locale);
     if (patch.removeFiles && patch.removeFiles.length > 0) {
@@ -216,7 +224,9 @@ export class ScheduleService {
         }
       }
     }
-    if (patch.workspaceFiles && patch.workspaceFiles.length > 0) {
+    if (patch.stagingDir) {
+      this.syncStagingDirToHome(userId, scheduleId, patch.stagingDir, locale);
+    } else if (patch.workspaceFiles && patch.workspaceFiles.length > 0) {
       this.importWorkspaceFiles(userId, scheduleId, patch.workspaceFiles, locale);
     }
     if (!updated.enabled) {
@@ -253,6 +263,31 @@ export class ScheduleService {
     return this.store.listFiles(userId, scheduleId);
   }
 
+  exportTaskTemplateZip(
+    userId: string,
+    scheduleId: string,
+    locale: UiLocale = "zh",
+  ): { bytes: Buffer; title: string; fileCount: number } {
+    return this.store.exportTaskTemplateZip(userId, scheduleId, locale);
+  }
+
+  /** 旧 JSON 模板一次性兼容。 */
+  importTaskTemplate(
+    userId: string,
+    template: unknown,
+    options: ImportTaskTemplateOptions,
+  ): ScheduleRecord {
+    return this.store.importTaskTemplate(userId, template, options);
+  }
+
+  importTaskTemplateZip(
+    userId: string,
+    bytes: Buffer,
+    options: ImportTaskTemplateOptions,
+  ): Promise<ScheduleRecord> {
+    return this.store.importTaskTemplateZip(userId, bytes, options);
+  }
+
   /** 将本机上传文件（base64 或同机 sourcePath）写入任务配置文件夹 `files/`。 */
   addUploadFiles(
     userId: string,
@@ -279,10 +314,7 @@ export class ScheduleService {
     return this.store.listFiles(userId, scheduleId);
   }
 
-  /**
-   * 从任务所属会话的受管工作区（及已授权 `project_roots`）快照导入依赖文件或子目录到 `files/`。
-   * 严格拒绝越界路径与符号链接。
-   */
+  /** 用会话工作区指定文件的快照整树替换任务 home/（旧 workspaceFiles 兼容）。 */
   importWorkspaceFiles(
     userId: string,
     scheduleId: string,
@@ -290,8 +322,13 @@ export class ScheduleService {
     locale: UiLocale = "zh",
   ): ScheduleFileEntry[] {
     const schedule = this.store.get(userId, scheduleId, locale);
-    const { primaryCwd, allowedRoots } = this.resolveScopeWorkspaceRoots(userId, schedule.scope, locale);
+    const { primaryCwd, allowedRoots } = this.resolveSurfaceWorkspaceRoots(
+      userId,
+      schedule.linkedSurfaces,
+      locale,
+    );
 
+    const snapshots: Array<{ sourceAbsPath: string; targetRelPath: string }> = [];
     for (const spec of specs) {
       const sourceRaw = typeof spec === "string" ? spec : spec.sourcePath;
       const targetRaw = typeof spec === "string" ? undefined : spec.targetPath;
@@ -333,10 +370,43 @@ export class ScheduleService {
 
       const targetRel =
         targetRaw && targetRaw.trim() ? targetRaw.trim() : path.basename(candidateAbs);
-      this.store.copyIntoBundle(userId, scheduleId, realCandidate, targetRel, locale);
+      snapshots.push({ sourceAbsPath: realCandidate, targetRelPath: targetRel });
     }
+    return this.store.replaceHomeFromFiles(userId, scheduleId, snapshots, locale);
+  }
 
-    return this.store.listFiles(userId, scheduleId);
+  /** 将受管会话的 `WORK/<slug>/` 暂存目录整树提交到任务 home/。 */
+  syncStagingDirToHome(
+    userId: string,
+    scheduleId: string,
+    stagingDir: string,
+    locale: UiLocale = "zh",
+  ): ScheduleFileEntry[] {
+    const schedule = this.store.get(userId, scheduleId, locale);
+    const { primaryCwd } = this.resolveSurfaceWorkspaceRoots(
+      userId,
+      schedule.linkedSurfaces,
+      locale,
+    );
+    const raw = stagingDir.trim().replace(/\\/g, "/").replace(/\/+$/, "");
+    if (!raw || raw.startsWith("/") || raw.split("/").some((part) => part === ".." || !part)) {
+      throw new ScheduleError("暂存目录必须位于当前对话工作区内", 400);
+    }
+    const candidate = path.resolve(primaryCwd, raw);
+    let stat: fs.Stats;
+    let realCandidate: string;
+    let realWorkspace: string;
+    try {
+      stat = fs.lstatSync(candidate);
+      realCandidate = fs.realpathSync(candidate);
+      realWorkspace = fs.realpathSync(primaryCwd);
+    } catch {
+      throw new ScheduleError("暂存目录不存在或无法读取", 400);
+    }
+    if (!stat.isDirectory() || stat.isSymbolicLink() || !isInside(realWorkspace, realCandidate)) {
+      throw new ScheduleError("暂存目录必须位于当前对话工作区内", 400);
+    }
+    return this.store.replaceHomeFromDirectory(userId, scheduleId, realCandidate, locale);
   }
 
   removeFile(
@@ -443,6 +513,7 @@ export class ScheduleService {
                 scheduleId: working.id,
                 userId,
                 status: "skipped_busy",
+                outcome: "skipped",
                 triggerSource: "timer",
                 summary: null,
                 error: t("schedule.skippedBusy", "zh"),
@@ -633,7 +704,16 @@ export class ScheduleService {
     const workspaceDir = this.store.runWorkspaceDir(schedule.userId, schedule.id, runId);
     const sessionDir = this.store.runSessionsDir(schedule.userId, schedule.id, runId);
 
-    const promise = (async () => {
+    // 先占槽再启动。异步函数若在第一次 await 前就失败，finally 会删槽；
+    // 若先创建 promise 再 set，已结束的 promise 会被塞回槽里，waitForIdle 会空转。
+    const slot: ActiveRunSlot = {
+      runId,
+      userId: schedule.userId,
+      abortController,
+      promise: Promise.resolve(),
+    };
+    this.activeRuns.set(key, slot);
+    slot.promise = (async () => {
       let resolvedRef = meta.modelRef;
       try {
         const isScript = (schedule.executionMode ?? "agent") === "script";
@@ -648,30 +728,26 @@ export class ScheduleService {
           });
           if (result.modelRef !== undefined) resolvedRef = result.modelRef;
         } else if (isScript) {
-          // 纯脚本直跑：仅校验归属群/Agent 合法性并准备隔离工作区，零模型解析、零 LLM 调用
-          if (schedule.scope.type === "group") {
-            this.assertGroupScopeValid(schedule.userId, schedule.scope, locale);
-          }
-          const bundledFiles = this.store.stageFilesIntoRunWorkspace(
-            schedule.userId,
-            schedule.id,
-            runId,
-          );
+          // 纯脚本直跑：cwd 是任务常驻 home/，run workspace 仅保留运行元数据与产物协议。
+          // code executor 的 cwd 是 task home；展示挂靠（含群）不参与执行校验。
+          const bundledFiles = this.store.listFiles(schedule.userId, schedule.id);
           result = await this.executeScriptFn({
             schedule,
             runId,
             workspaceDir,
+            homeDir: this.store.homeRoot(schedule.userId, schedule.id),
             bundledFiles,
             signal: abortController.signal,
             locale,
           });
           resolvedRef = null;
         } else {
-          const visit = await resolveScheduleExecutorVisit(this.resolverDeps, schedule, locale);
-          const { ref, config: model } = resolveScheduleModel(
+          // 真·无 Visit 包：空 task-host，不解析挂靠 Agent / 私人助理，不物化 .pi。
+          // 固定 Provider 才能跑；inherit 在 resolveScheduleFixedModel 里直接失败。
+          const visit = platformTaskHostVisit(this.resolverDeps.userDataRoot, schedule.userId);
+          const { ref, config: model } = resolveScheduleFixedModel(
             this.resolverDeps,
             schedule,
-            visit,
             locale,
           );
           resolvedRef = ref;
@@ -696,9 +772,14 @@ export class ScheduleService {
         const finishedAt = new Date().toISOString();
         const artifacts = this.store.collectRunArtifacts(schedule.userId, schedule.id, runId);
         const status = result.error ? "failed" : "completed";
+        const outcome = deriveScheduleRunOutcome({
+          status,
+          needsAttention: result.needsAttention,
+        });
         const finalMeta: ScheduleRunMeta = {
           ...meta,
           status,
+          ...(outcome ? { outcome } : {}),
           summary: result.summary || null,
           error: result.error ?? null,
           modelRef: result.modelRef === undefined ? resolvedRef : result.modelRef,
@@ -713,6 +794,7 @@ export class ScheduleService {
         const finalMeta: ScheduleRunMeta = {
           ...meta,
           status: "failed",
+          outcome: "failed",
           summary: null,
           error: message,
           modelRef: resolvedRef,
@@ -721,16 +803,10 @@ export class ScheduleService {
         };
         this.finalizeRunSafe(schedule.userId, schedule.id, finalMeta);
       } finally {
-        this.activeRuns.delete(key);
+        if (this.activeRuns.get(key)?.runId === runId) this.activeRuns.delete(key);
       }
     })();
 
-    this.activeRuns.set(key, {
-      runId,
-      userId: schedule.userId,
-      abortController,
-      promise,
-    });
     return meta;
   }
 
@@ -748,33 +824,22 @@ export class ScheduleService {
     }
   }
 
-  private assertGroupScopeValid(
+  /**
+   * 把会话文件收进任务 home 时，工作区跟展示挂靠走：
+   * 群挂靠用群工作区，Agent 挂靠用该 Agent 的 cwd，都没有则用私人助理。
+   * 挂靠不决定谁来执行。
+   */
+  private resolveSurfaceWorkspaceRoots(
     userId: string,
-    scope: CreateScheduleInput["scope"],
-    locale: UiLocale = "zh",
-  ): void {
-    if (scope.type !== "group") return;
-    let room;
-    try {
-      room = this.resolverDeps.groupStore.get(userId, scope.groupId, "current");
-    } catch {
-      throw new ScheduleError(t("schedule.groupUnavailable", locale), 400);
-    }
-    if (!room.members.some((m) => m.agentId === scope.executorAgentId)) {
-      throw new ScheduleError(t("schedule.groupUnavailable", locale), 400);
-    }
-  }
-
-  private resolveScopeWorkspaceRoots(
-    userId: string,
-    scope: ScheduleScope,
+    surfaces: readonly ScheduleLinkedSurface[],
     locale: UiLocale,
   ): { primaryCwd: string; allowedRoots: string[] } {
     const userDataRoot = this.resolverDeps.userDataRoot;
-    if (scope.type === "group") {
+    const group = surfaces.find((surface) => surface.type === "group");
+    if (group?.type === "group") {
       try {
-        const wsRoot = groupWorkspaceRoot(userDataRoot, userId, scope.groupId);
-        const gDir = groupDirPath(userDataRoot, userId, scope.groupId);
+        const wsRoot = groupWorkspaceRoot(userDataRoot, userId, group.groupId);
+        const gDir = groupDirPath(userDataRoot, userId, group.groupId);
         const projectRoots = readProjectRoots(gDir, "group");
         return {
           primaryCwd: wsRoot,
@@ -784,14 +849,16 @@ export class ScheduleService {
         throw new ScheduleError(t("schedule.groupUnavailable", locale), 400);
       }
     }
+    const agent = surfaces.find((surface) => surface.type === "agent");
+    const agentId = agent?.type === "agent" ? agent.agentId : PERSONAL_ASSISTANT_ID;
     const visitRoot =
-      scope.agentId === PERSONAL_ASSISTANT_ID
+      agentId === PERSONAL_ASSISTANT_ID
         ? path.join(userDataRoot, "users", userId, "personal-assistant")
-        : path.join(userDataRoot, "users", userId, "agents", scope.agentId);
+        : path.join(userDataRoot, "users", userId, "agents", agentId);
     const primaryCwd = path.join(visitRoot, "cwd");
     const projectRoots = readProjectRoots(
       visitRoot,
-      scope.agentId === PERSONAL_ASSISTANT_ID ? "personal" : "agent",
+      agentId === PERSONAL_ASSISTANT_ID ? "personal" : "agent",
     );
     return {
       primaryCwd,

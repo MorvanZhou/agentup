@@ -1,6 +1,8 @@
+import { getTrigger } from "./triggers/registry.js";
 import {
   ScheduleError,
   isConditionTrigger,
+  isManualTrigger,
   isTimeTrigger,
   type ScheduleConditionTrigger,
   type ScheduleTrigger,
@@ -142,6 +144,9 @@ export function validateConditionTrigger(
 }
 
 export function validateScheduleTrigger(trigger: ScheduleTrigger): ScheduleTrigger {
+  if (isManualTrigger(trigger)) {
+    return { kind: "manual" };
+  }
   if (isConditionTrigger(trigger)) {
     return validateConditionTrigger(trigger);
   }
@@ -158,15 +163,23 @@ export function validateScheduleTrigger(trigger: ScheduleTrigger): ScheduleTrigg
   return { kind: "cron", expr, timezone };
 }
 
-/** 仅定时类触发器；条件探针不参与 nextRunAt。 */
+/** 仅定时类触发器；条件探针不参与 nextRunAt。分类问触发器注册表。 */
 export function timeTriggersOf(triggers: readonly ScheduleTrigger[]): ScheduleTimeTrigger[] {
-  return triggers.filter(isTimeTrigger);
+  return triggers.filter((trigger): trigger is ScheduleTimeTrigger => {
+    const plugin = getTrigger(trigger.kind);
+    if (plugin) return plugin.schedulesNextRun && isTimeTrigger(trigger);
+    return isTimeTrigger(trigger);
+  });
 }
 
 export function conditionTriggersOf(
   triggers: readonly ScheduleTrigger[],
 ): ScheduleConditionTrigger[] {
-  return triggers.filter(isConditionTrigger);
+  return triggers.filter((trigger): trigger is ScheduleConditionTrigger => {
+    const plugin = getTrigger(trigger.kind);
+    if (plugin) return plugin.probes && isConditionTrigger(trigger);
+    return isConditionTrigger(trigger);
+  });
 }
 
 /**

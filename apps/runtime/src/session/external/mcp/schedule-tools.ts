@@ -39,7 +39,7 @@ export function proposeScheduleTools(input: ScheduleMcpToolsInput): McpTool[] {
 
 function listTasksTool(input: ScheduleMcpToolsInput, name: string, alias: boolean): McpTool {
   const base =
-    "List tasks already created in the current conversation, including their `task_id`, title, enabled/paused status, trigger(s) (OR), execution mode, bundled `ATTACHMENTS/` files, and prompt.";
+    "List tasks already created in the current conversation, including their `task_id`, title, enabled/paused status, trigger(s) (OR), execution mode, home/ dependency files, and prompt.";
   return {
     name,
     description: alias ? `${base} Alias of \`list_tasks\`.` : base,
@@ -62,7 +62,7 @@ function proposeTaskTool(input: ScheduleMcpToolsInput, name: string, alias: bool
   const base =
     "Prepare a task confirmation card in chat: create (`action='create'`), update/pause/resume (`action='update'` + `task_id`), or delete (`action='delete'` + `task_id`). " +
     "Triggers: single shortcut via `preset` ('daily'|'weekly'|'interval'|'cron'|'condition'), or multiple OR triggers via `triggers[]`. " +
-    "Executor: prefer `execution_mode='script'` + `command` (zero LLM) when script stdout/`ARTIFACT/` is enough; use `execution_mode='agent'` + `prompt` when each run needs LLM/MCP.";
+    "Executor: prefer `execution_mode='script'` + `command` (zero LLM) when script stdout/`ARTIFACT/` is enough; use `execution_mode='agent'` + `prompt` when each run needs LLM/MCP, or must reuse the user's logged-in Browser Use (`mcp__browser__*` — script has no that login).";
   return {
     name,
     description: alias ? `${base} Alias of \`propose_task\`.` : base,
@@ -97,17 +97,17 @@ function proposeTaskTool(input: ScheduleMcpToolsInput, name: string, alias: bool
           type: "string",
           enum: ["agent", "script"],
           description:
-            "Execution mode: 'script' to execute `command` directly via host shell with zero LLM cost (stdout becomes the run result summary); 'agent' (default) when each run needs LLM reasoning, summarization, or MCP tools.",
+            "Execution mode: 'script' to execute `command` directly via host shell with zero LLM cost (stdout becomes the run result summary); 'agent' (default) when each run needs LLM reasoning, summarization, MCP tools, or the user's logged-in Browser Use session (`mcp__browser__*` — script mode has no browser login / MCP).",
         },
         command: {
           type: "string",
           description:
-            "Shell command run inside the isolated run workspace when `execution_mode='script'` (e.g. 'python3 ATTACHMENTS/report.py'). Not the condition probe.",
+            "Shell command run from the task's permanent home directory when `execution_mode='script'` (e.g. 'python3 report.py'). Not the condition probe.",
         },
         prompt: {
           type: "string",
           description:
-            "Instructions for 'agent' mode (required when `execution_mode='agent'`), or an optional human note when `execution_mode='script'`. Reference bundled files as `ATTACHMENTS/<filename>`.",
+            "Instructions for 'agent' mode (required when `execution_mode='agent'`), or an optional human note when `execution_mode='script'`. Reference home files with relative paths (e.g. `job.py`), never `ATTACHMENTS/`.",
         },
         preset: {
           type: "string",
@@ -168,17 +168,22 @@ function proposeTaskTool(input: ScheduleMcpToolsInput, name: string, alias: bool
           type: "string",
           description: "In group chats only: optional member agent_id to execute the task.",
         },
+        staging_dir: {
+          type: "string",
+          description:
+            "Optional existing directory inside this conversation workspace, e.g. 'WORK/daily-report'. On confirmation its whole tree replaces the task home.",
+        },
         files: {
           type: "array",
           items: { type: "string" },
           description:
-            "Optional workspace-relative paths (e.g. ['WORK/pipeline.mjs']) to snapshot/overwrite into the task configuration folder.",
+            "Optional workspace-relative paths (e.g. ['WORK/pipeline.mjs']) to snapshot/overwrite into the task home/ (prefer staging_dir for a whole tree).",
         },
         remove_files: {
           type: "array",
           items: { type: "string" },
           description:
-            "Optional for 'update': bundled filenames to remove from the task configuration folder.",
+            "Optional for 'update': home-relative filenames to remove from the task home/.",
         },
       },
     },

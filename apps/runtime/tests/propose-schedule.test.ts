@@ -50,7 +50,7 @@ it("accepts task_id alias for schedule_id and recognizes new MCP tool names", ()
     const created = store.create({
       userId: "u1",
       title: "巡检",
-      scope: { type: "agent", agentId: "personal-assistant" },
+      linkedSurfaces: [{ type: "agent", agentId: "personal-assistant" }],
       prompt: "check",
       trigger: { kind: "interval", expr: "1h", timezone: "UTC" },
       model: { mode: "inherit" },
@@ -93,7 +93,6 @@ it("buildProposedSchedule validates presets, checks bundled workspace files, and
         preset: "daily",
         time: "08:30",
         timezone: "Asia/Shanghai",
-        executor_agent_id: "reporter",
         files: ["WORK/pipeline.mjs"],
       },
     );
@@ -104,7 +103,7 @@ it("buildProposedSchedule validates presets, checks bundled workspace files, and
         expr: "30 8 * * *",
         timezone: "Asia/Shanghai",
       });
-      expect(ok.proposal.executorAgentId).toBe("reporter");
+      expect(ok.proposal).not.toHaveProperty("executorAgentId");
       expect(ok.proposal.files).toEqual([
         {
           sourcePath: "WORK/pipeline.mjs",
@@ -113,20 +112,6 @@ it("buildProposedSchedule validates presets, checks bundled workspace files, and
         },
       ]);
     }
-
-    // 非群成员拒绝
-    const badMember = buildProposedSchedule(
-      { workspaceRoot: root, groupMemberIds: ["weather"] },
-      {
-        title: "测试",
-        prompt: "run",
-        preset: "interval",
-        interval_value: 2,
-        interval_unit: "h",
-        executor_agent_id: "stranger",
-      },
-    );
-    expect(badMember.ok).toBe(false);
 
     // 路径穿越拒绝
     const badTraversal = buildProposedSchedule(
@@ -158,6 +143,82 @@ it("buildProposedSchedule validates presets, checks bundled workspace files, and
   }
 });
 
+it("rejects staging_dir outside the conversation workspace", () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "agentup-propose-staging-"));
+  try {
+    const result = buildProposedSchedule(
+      { workspaceRoot: root },
+      {
+        title: "越界暂存目录",
+        execution_mode: "script",
+        command: "node job.mjs",
+        preset: "daily",
+        staging_dir: "../outside",
+      },
+    );
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.error).toContain("staging_dir");
+    }
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+it("rejects script commands that reference agent package .pi/skills paths", () => {
+  const result = buildProposedSchedule(
+    {},
+    {
+      title: "天气",
+      execution_mode: "script",
+      command: 'node .pi/skills/check-weather/scripts/check-weather.mjs "深圳"',
+      preset: "daily",
+      time: "09:00",
+    },
+  );
+  expect(result.ok).toBe(false);
+  if (!result.ok) {
+    expect(result.error).toMatch(/\.pi\/skills/);
+  }
+});
+
+it("commits a WORK staging directory and rewrites script paths to home-relative paths", () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "agentup-propose-home-command-"));
+  try {
+    fs.mkdirSync(path.join(root, "WORK", "daily-report"), { recursive: true });
+    fs.writeFileSync(path.join(root, "WORK", "daily-report", "job.py"), "print('ok')\n");
+
+    const accepted = buildProposedSchedule(
+      { workspaceRoot: root },
+      {
+        title: "日报",
+        execution_mode: "script",
+        command: "python3 ./WORK/daily-report/job.py",
+        preset: "daily",
+        staging_dir: "WORK/daily-report",
+      },
+    );
+    expect(accepted.ok).toBe(true);
+    if (accepted.ok) {
+      expect(accepted.proposal.stagingDir).toBe("WORK/daily-report");
+      expect(accepted.proposal.command).toBe("python3 job.py");
+    }
+
+    const rejected = buildProposedSchedule(
+      { workspaceRoot: root },
+      {
+        title: "绝对路径",
+        execution_mode: "script",
+        command: "python3 /Users/example/job.py",
+        preset: "daily",
+      },
+    );
+    expect(rejected.ok).toBe(false);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
 it("scopes list_schedules and propose_schedule update/delete strictly to current conversation", () => {
   const userDataRoot = fs.mkdtempSync(path.join(os.tmpdir(), "agentup-sched-scope-"));
   const wsRoot = fs.mkdtempSync(path.join(os.tmpdir(), "agentup-sched-ws-"));
@@ -166,7 +227,7 @@ it("scopes list_schedules and propose_schedule update/delete strictly to current
     const mine = store.create({
       userId: "u1",
       title: "每日 GitHub 热榜抓取",
-      scope: { type: "agent", agentId: "weather" },
+      linkedSurfaces: [{ type: "agent", agentId: "weather" }],
       prompt: "运行 ATTACHMENTS/github.py",
       trigger: { kind: "cron", expr: "0 9 * * *", timezone: "Asia/Shanghai" },
       unattendedAck: true,
@@ -177,7 +238,7 @@ it("scopes list_schedules and propose_schedule update/delete strictly to current
     const otherAgentTask = store.create({
       userId: "u1",
       title: "另一个 Agent 的私密任务",
-      scope: { type: "agent", agentId: "other-agent" },
+      linkedSurfaces: [{ type: "agent", agentId: "other-agent" }],
       prompt: "secret",
       trigger: { kind: "interval", expr: "1h", timezone: "UTC" },
       unattendedAck: true,
@@ -191,7 +252,7 @@ it("scopes list_schedules and propose_schedule update/delete strictly to current
     });
     expect(listed.items).toHaveLength(1);
     expect(listed.items[0]?.id).toBe(mine.id);
-    expect(listed.text).toContain("ATTACHMENTS/github.py");
+    expect(listed.text).toContain("home/github.py");
     expect(listed.text).not.toContain("另一个 Agent");
 
     // 同会话 update：只改时间与暂停状态，自动继承原 title 与 prompt
@@ -280,6 +341,9 @@ it("MCP list_tasks + propose_task tools (with schedule aliases) and parts fallba
     expect(isProposeScheduleToolName("mcp__agentup__propose_schedule")).toBe(true);
 
     const proposeTool = tools.find((t) => t.name === "propose_task")!;
+    // 工具描述须写明：需登录态 Browser Use 时用 agent，script 拿不到登录
+    expect(proposeTool.description).toContain("logged-in Browser Use");
+    expect(proposeTool.description).toContain("mcp__browser__*");
     const res = await proposeTool.handler({
       title: "每两小时巡检",
       prompt: "检查服务健康状态",
@@ -369,7 +433,7 @@ it("MCP list_tasks + propose_task tools (with schedule aliases) and parts fallba
     });
     expect(scriptRes.isError).toBeUndefined();
     expect(scriptRes.text).toContain("mode: script");
-    expect(scriptRes.text).toContain("command: python3 ATTACHMENTS/fetch.py");
+    expect(scriptRes.text).toContain("command: python3 fetch.py");
 
     const scriptParts = scheduleProposalsFromParts([
       {

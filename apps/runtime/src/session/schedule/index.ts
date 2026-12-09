@@ -1,5 +1,6 @@
 export * from "./types.js";
 export * from "./task-shape.js";
+export * from "./task-template.js";
 export * from "./cron.js";
 export * from "./condition-probe.js";
 export * from "./unattended-policy.js";

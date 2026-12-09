@@ -122,7 +122,7 @@ const sampleSchedules: ScheduleDto[] = [
         size: 512,
       },
     ],
-    scope: { type: "agent", agentId: "loc-abc12345" },
+    linkedSurfaces: [{ type: "agent", agentId: "loc-abc12345" }],
     prompt: "运行 node ATTACHMENTS/pipeline.mjs 并写入 ARTIFACT/digest.md",
     trigger: { kind: "cron", expr: "30 9 * * *", timezone: "Asia/Shanghai" },
     model: { mode: "inherit" },
@@ -141,7 +141,7 @@ const sampleSchedules: ScheduleDto[] = [
     running: false,
     runCount: 0,
     files: [],
-    scope: { type: "group", groupId: "grp-1", executorAgentId: "loc-abc12345" },
+    linkedSurfaces: [{ type: "group", groupId: "grp-1" }],
     prompt: "整理群工作区产物",
     trigger: { kind: "interval", expr: "6h", timezone: "UTC" },
     model: { mode: "fixed", ref: { templateId: "ollama", modelId: "qwen2.5:7b" } },
@@ -180,7 +180,7 @@ const sampleConditionSchedule: ScheduleDto = {
   running: false,
   runCount: 0,
   files: [],
-  scope: { type: "agent", agentId: "loc-abc12345" },
+  linkedSurfaces: [{ type: "agent", agentId: "loc-abc12345" }],
   prompt: "条件为真时跑",
   trigger: {
     kind: "condition",
@@ -349,6 +349,8 @@ describe("schedules L0 helpers & proposal parser contracts", () => {
     expect(interval.preset).toBe("interval");
     expect(interval.intervalAmount).toBe(45);
     expect(interval.intervalUnit).toBe("m");
+
+    expect(formatScheduleTrigger({ kind: "manual" })).toContain("手动");
   });
 
   it("parseTrigger/parseSchedule 认 /tasks 权威面 type:condition，避免编辑页落成 Cron", () => {
@@ -405,6 +407,8 @@ describe("schedules L0 helpers & proposal parser contracts", () => {
       interval: "30m",
     });
     expect(dto.trigger.kind).toBe("condition");
+    expect(dto.linkedSurfaces).toEqual([{ type: "agent", agentId: "a1" }]);
+    expect(dto).not.toHaveProperty("scope");
   });
 
   it("parses hybrid condition triggers from propose_schedule tool parts (kind + condition_command)", () => {
@@ -531,6 +535,14 @@ describe("schedules L0 helpers & proposal parser contracts", () => {
     });
     expect(copy.title).toBe("晨间技术早报");
     expect(copy.body).toContain("已产出 3 条摘要");
+    expect(
+      scheduleBannerCopy({
+        scheduleTitle: "晨间技术早报",
+        status: "failed",
+        outcome: "attention",
+        error: "脚本退出码 2",
+      }).body,
+    ).toContain("看一眼");
 
     expect(
       desktopPulseIsActive({
@@ -723,7 +735,9 @@ describe("schedules Vue component mount checks (full & sparse)", () => {
     await new Promise((r) => setTimeout(r, 10));
     await nextTick();
     expect(host.textContent).toContain("每日数据管道");
-    expect(host.textContent).toContain("ATTACHMENTS/pipeline.mjs");
+    // 默认收起：命令 / 文件都进详情，顶栏不堆
+    expect(host.querySelector("[data-testid='schedule-proposal-file-chip']")).toBeNull();
+    expect(host.querySelector("[data-testid='schedule-proposal-command']")).toBeNull();
 
     // 默认勾选无人值守，确认按钮直接可用
     const ack = host.querySelector<HTMLInputElement>("[data-testid='schedule-proposal-ack']")!;
@@ -731,14 +745,17 @@ describe("schedules Vue component mount checks (full & sparse)", () => {
     expect(ack.checked).toBe(true);
     expect(confirmBtn.disabled).toBe(false);
 
-    // 支持展开与收起完整 Prompt
-    const promptEl = host.querySelector<HTMLElement>("[data-testid='schedule-proposal-prompt']")!;
-    const toggleBtn = host.querySelector<HTMLButtonElement>("[data-testid='schedule-proposal-toggle-prompt']")!;
-    expect(promptEl.className).toContain("line-clamp-3");
+    // 展开详情后可见 Prompt 与文件路径
+    const toggleBtn = host.querySelector<HTMLButtonElement>(
+      "[data-testid='schedule-proposal-toggle-details']",
+    )!;
     toggleBtn.click();
     await nextTick();
-    expect(promptEl.className).not.toContain("line-clamp-3");
     expect(toggleBtn.getAttribute("aria-expanded")).toBe("true");
+    expect(host.querySelector("[data-testid='schedule-proposal-prompt']")).not.toBeNull();
+    expect(host.querySelector("[data-testid='schedule-proposal-file-chip']")?.textContent).toContain(
+      "home/pipeline.mjs",
+    );
 
     confirmBtn.click();
     await nextTick();
@@ -798,11 +815,43 @@ describe("schedules Vue component mount checks (full & sparse)", () => {
     await nextTick();
     const updBtn = updateHost.querySelector<HTMLButtonElement>("[data-testid='schedule-proposal-confirm-button']")!;
     expect(updBtn.textContent).toContain("确认更新");
+    const updateTitle = updateHost.querySelector<HTMLInputElement>(
+      "[data-testid='schedule-proposal-update-title']",
+    )!;
+    const updateTime = updateHost.querySelector<HTMLInputElement>(
+      "[data-testid='schedule-proposal-update-time']",
+    )!;
+    // 命令 / 说明在详情里；展开后再改
+    updateHost
+      .querySelector<HTMLButtonElement>("[data-testid='schedule-proposal-toggle-details']")!
+      .click();
+    await nextTick();
+    const updatePrompt = updateHost.querySelector<HTMLTextAreaElement>(
+      "[data-testid='schedule-proposal-update-prompt']",
+    )!;
+    updateTitle.value = "每日数据管道（早 7 点）";
+    updateTitle.dispatchEvent(new Event("input", { bubbles: true }));
+    updateTime.value = "07:30";
+    updateTime.dispatchEvent(new Event("input", { bubbles: true }));
+    updatePrompt.value = "改过一次后直接更新";
+    updatePrompt.dispatchEvent(new Event("input", { bubbles: true }));
+    await nextTick();
     updBtn.click();
     await nextTick();
     await new Promise((r) => setTimeout(r, 15));
     await nextTick();
     expect(updateScheduleSpy).toHaveBeenCalled();
+    expect(updateScheduleSpy).toHaveBeenCalledWith(
+      "tok",
+      "u1",
+      "sch-created",
+      expect.objectContaining({
+        title: "每日数据管道（早 7 点）",
+        prompt: "改过一次后直接更新",
+        trigger: expect.objectContaining({ expr: "30 7 * * *" }),
+      }),
+      expect.any(String),
+    );
     expect(updateHost.querySelector("[data-testid='schedule-proposal-status-updated']")).not.toBeNull();
 
     // 对话内删除提议卡（action: 'delete'）：确认后持久显示「已删除任务」
@@ -963,21 +1012,29 @@ describe("schedules Vue component mount checks (full & sparse)", () => {
       provide: buildDesktopProvide(),
     });
     await nextTick();
-    // 底栏添加：Portal 加号菜单挂到 body，含定时/Cron/条件且不互斥
-    const addRail = host.querySelector<HTMLButtonElement>(
-      "[data-testid='schedule-add-trigger']",
-    );
+    // 新增区只三种大类；条件在底部加，Cron 在时间卡频率里改。
+    const addRail = host.querySelector("[data-testid='schedule-add-trigger']");
     expect(addRail).not.toBeNull();
-    expect(addRail!.textContent).toContain("添加启动方式");
-    addRail!.click();
+    expect(addRail!.textContent).toMatch(/添加另一条启动规则|Add another start rule/);
+    expect(host.querySelector("[data-testid='schedule-add-trigger-time']")).not.toBeNull();
+    expect(host.querySelector("[data-testid='schedule-add-trigger-condition']")).not.toBeNull();
+    expect(host.querySelector("[data-testid='schedule-add-trigger-manual']")).not.toBeNull();
+    expect(host.querySelector("[data-testid='schedule-add-trigger-cron']")).toBeNull();
+
+    host.querySelector<HTMLButtonElement>("[data-testid='schedule-add-trigger-time']")!.click();
     await nextTick();
-    // 定时与 Cron 同属一种触发器；菜单只留定时 + 条件
-    expect(document.querySelector("[data-testid='schedule-add-time-trigger']")).not.toBeNull();
-    expect(document.querySelector("[data-testid='schedule-add-cron-trigger']")).toBeNull();
-    expect(document.querySelector("[data-testid='schedule-add-condition-trigger']")).not.toBeNull();
+    expect(host.querySelectorAll("[data-testid^='schedule-trigger-chip-']").length).toBeGreaterThanOrEqual(1);
+
+    // 编辑中的时间卡可把本条改成 Cron，但仍不会从编辑区「加条件」
+    expect(host.querySelector("[data-testid='schedule-trigger-mode-cron']")).not.toBeNull();
+    expect(host.querySelector("[data-testid='schedule-trigger-mode-condition']")).toBeNull();
+
+    host.querySelector<HTMLButtonElement>("[data-testid='schedule-add-trigger-condition']")!.click();
+    await nextTick();
+    expect(host.querySelector("[data-testid='schedule-condition-trigger']")).not.toBeNull();
   });
 
-  it("keeps Cron as a frequency tab on schedule triggers instead of a separate add entry", async () => {
+  it("keeps Cron as an in-card frequency option, separate from the add menu", async () => {
     const host = mountView(ScheduleForm, {
       props: {
         formId: "sched-unified-cron",
@@ -988,10 +1045,18 @@ describe("schedules Vue component mount checks (full & sparse)", () => {
       provide: buildDesktopProvide(),
     });
     await nextTick();
-    // 默认每天定时卡：频率页签含自定义时间
+    // 编辑卡频率含 Cron；底部新增只三种大类。
     const primary = host.querySelector("[data-testid='schedule-trigger-primary']");
     expect(primary).not.toBeNull();
-    expect(primary!.textContent).toContain("自定义时间");
+    expect(primary!.textContent).toContain("原始 Cron");
+    expect(primary!.textContent).toMatch(/正在改这一条|Editing this rule/);
+    expect(primary!.textContent).not.toContain("仅手动运行");
+    expect(primary!.textContent).not.toContain("高级设置");
+    const addRail = host.querySelector("[data-testid='schedule-add-trigger']");
+    expect(addRail!.textContent).toMatch(/按时间启动|Start on a schedule/);
+    expect(addRail!.textContent).toMatch(/按条件启动|condition/i);
+    expect(addRail!.textContent).toContain("仅手动运行");
+    expect(addRail!.textContent).not.toContain("原始 Cron");
   });
 
   it("renders collapsed trigger peers as same-family cards with summary; clicking expands editor", async () => {
@@ -1007,18 +1072,16 @@ describe("schedules Vue component mount checks (full & sparse)", () => {
     });
     await nextTick();
 
-    // 默认一张展开；先加第二张定时，原卡应收起成摘要行
-    host.querySelector<HTMLButtonElement>("[data-testid='schedule-add-trigger']")!.click();
-    await nextTick();
-    document.querySelector<HTMLElement>("[data-testid='schedule-add-time-trigger']")!.click();
+    // 默认一张展开；从底部新增第二张定时，原卡应收起成摘要行
+    host.querySelector<HTMLButtonElement>("[data-testid='schedule-add-trigger-time']")!.click();
     await nextTick();
 
     const collapsed = [
       ...host.querySelectorAll<HTMLButtonElement>("[data-testid^='schedule-trigger-chip-']"),
     ];
     expect(collapsed.length).toBeGreaterThanOrEqual(1);
-    // 收起卡：有摘要、带「点击编辑」语义，不是仅图标芯片
-    expect(collapsed[0]!.textContent).toMatch(/点击编辑|Click to edit/);
+    // 收起卡：有摘要；「点击编辑」只留在 aria，界面不再堆附属文案
+    expect(collapsed[0]!.getAttribute("aria-label") ?? "").toMatch(/点击编辑|Click to edit/);
     expect(collapsed[0]!.getAttribute("aria-expanded")).toBe("false");
     expect(host.querySelector("[data-testid='schedule-trigger-primary']")).not.toBeNull();
 
@@ -1193,11 +1256,18 @@ describe("schedules Vue component mount checks (full & sparse)", () => {
     const triggerEl = host.querySelector("[data-testid='schedule-proposal-trigger']");
     expect(triggerEl?.textContent).toContain("30m");
     expect(triggerEl?.textContent).not.toContain("python3");
+    // 默认收起：命令 / 探针不进顶栏；展开详情后才见
+    expect(host.querySelector("[data-testid='schedule-proposal-condition-command']")).toBeNull();
+    host
+      .querySelector<HTMLButtonElement>("[data-testid='schedule-proposal-toggle-details']")!
+      .click();
+    await nextTick();
     expect(
       host.querySelector("[data-testid='schedule-proposal-condition-command']")?.textContent,
     ).toContain("metool_feedback_watch.py");
+    // 目标任务未加载到本会话时属 target_gone：展开后仍用只读 command 块
     expect(host.querySelector("[data-testid='schedule-proposal-command']")?.textContent).toContain(
-      "python3 ATTACHMENTS/metool_feedback_watch.py",
+      "metool_feedback_watch.py",
     );
     expect(host.querySelector("[data-testid='schedule-proposal-file-chip']")).not.toBeNull();
   });
@@ -1264,6 +1334,10 @@ describe("schedules Vue component mount checks (full & sparse)", () => {
     await new Promise((r) => setTimeout(r, 15));
     await nextTick();
     expect(cardHost.querySelector("[data-testid='schedule-proposal-script-badge']")).not.toBeNull();
+    cardHost
+      .querySelector<HTMLButtonElement>("[data-testid='schedule-proposal-toggle-details']")!
+      .click();
+    await nextTick();
     expect(cardHost.querySelector("[data-testid='schedule-proposal-command']")?.textContent).toContain(
       "python3 ATTACHMENTS/metrics.py",
     );
@@ -1301,6 +1375,15 @@ describe("schedules Vue component mount checks (full & sparse)", () => {
     formHost.querySelector<HTMLButtonElement>("[data-testid='schedule-mode-script']")!.click();
     await nextTick();
     expect(formHost.querySelector("[data-testid='schedule-model-section']")).toBeNull();
+    expect(formHost.textContent).toContain("展示挂靠（可选）");
+    // 代码型群任务只作展示挂靠，不再要求或展示群内执行成员。
+    const groupToggle = [...formHost.querySelectorAll<HTMLButtonElement>("button")].find(
+      (button) => button.textContent?.trim() === "群聊",
+    );
+    expect(groupToggle).toBeTruthy();
+    groupToggle!.click();
+    await nextTick();
+    expect(formHost.textContent).not.toContain("群内执行成员");
     const titleInput = formHost.querySelector<HTMLInputElement>("#schedule-title-input")!;
     titleInput.value = "手建纯脚本任务";
     titleInput.dispatchEvent(new Event("input"));
@@ -1321,7 +1404,9 @@ describe("schedules Vue component mount checks (full & sparse)", () => {
       executionMode: "script",
       command: "node ATTACHMENTS/run.mjs",
       prompt: "",
+      linkedSurfaces: [{ type: "group", groupId: "grp-1" }],
     });
+    expect(submitted[0]).not.toHaveProperty("scope");
   });
 
   it("integrates schedule completion unread badges across AppNav, SchedulesPage, ScheduleDetailPage clear, and clean OS banner copy without leaking into Messages nav", async () => {

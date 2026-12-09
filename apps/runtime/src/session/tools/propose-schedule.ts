@@ -45,7 +45,7 @@ export type ScheduleConversationScope =
 export type ProposedScheduleFile = {
   /** 当前会话工作区相对路径，如 "WORK/pipeline.mjs"。 */
   sourcePath: string;
-  /** 打包进任务配置文件夹后的相对名，运行时位于 `ATTACHMENTS/<bundlePath>`。 */
+  /** 确认后写入任务 `home/<bundlePath>` 的相对名（与导出包 home/ 一致）。 */
   bundlePath: string;
   size: number;
 };
@@ -63,7 +63,8 @@ export type ProposedSchedule = {
   /** 全部触发器（OR）；缺省视为 `[trigger]`。 */
   triggers?: ScheduleTrigger[];
   enabled?: boolean;
-  executorAgentId?: string;
+  /** 会话工作区内、确认后整树提交到任务 home/ 的暂存目录。 */
+  stagingDir?: string;
   files: ProposedScheduleFile[];
   removeFiles?: string[];
 };
@@ -114,20 +115,20 @@ const ProposeScheduleParams = Type.Object({
   execution_mode: Type.Optional(
     Type.Union([Type.Literal("agent"), Type.Literal("script")], {
       description:
-        "Execution mode: choose 'script' when executing a deterministic script (`command`, e.g. 'python3 ATTACHMENTS/job.py') and capturing its stdout / `ARTIFACT/` files already fulfills the goal with zero LLM cost; choose 'agent' (default) when each run requires LLM reasoning, summarization, web search, or MCP tools.",
+        "Execution mode: choose 'script' when executing a deterministic script (`command`, e.g. 'python3 job.py') and capturing its stdout / `ARTIFACT/` files already fulfills the goal with zero LLM cost; choose 'agent' (default) when each run requires LLM reasoning, summarization, web search, MCP tools, or the user's logged-in Browser Use session (`mcp__browser__*` — script mode has no browser login / MCP).",
     }),
   ),
   command: Type.Optional(
     Type.String({
       description:
-        "Shell command run inside the isolated run workspace when `execution_mode='script'` (e.g. 'python3 ATTACHMENTS/report.py' or 'node ATTACHMENTS/check.mjs'). Stdout is displayed directly as the run result summary.",
+        "Shell command run from the task's permanent home directory when `execution_mode='script'` (e.g. 'python3 report.py' or 'node check.mjs'). Stdout is displayed directly as the run result summary.",
     }),
   ),
   prompt: Type.Optional(
     Type.String({
       description:
         "Instructions for 'agent' mode (required when `execution_mode='agent'`), or an optional human note when `execution_mode='script'`. " +
-        "If you bundle files via `files`, reference them at `ATTACHMENTS/<filename>`.",
+        "If you bundle files via `files` or `staging_dir`, reference them with home-relative paths (e.g. `job.py`), never `ATTACHMENTS/`.",
     }),
   ),
   preset: Type.Optional(
@@ -216,16 +217,17 @@ const ProposeScheduleParams = Type.Object({
       description: "Optional for 'update': set false to pause the task or true to resume it.",
     }),
   ),
-  executor_agent_id: Type.Optional(
+  staging_dir: Type.Optional(
     Type.String({
-      description: "In group chats only: optional member agent_id to execute the scheduled task.",
+      description:
+        "Optional conversation-workspace-relative directory to commit into the task home on confirmation, e.g. 'WORK/daily-report'. It must be an existing directory inside this conversation workspace.",
     }),
   ),
   files: Type.Optional(
     Type.Array(
       Type.String({
         description:
-          "Optional workspace-relative paths (e.g. 'WORK/pipeline.mjs') to snapshot/overwrite into the task configuration folder (`ATTACHMENTS/` on every run).",
+          "Optional workspace-relative paths (e.g. 'WORK/pipeline.mjs') to snapshot/overwrite into the task home/ (prefer `staging_dir` for a whole tree).",
       }),
     ),
   ),
@@ -233,7 +235,7 @@ const ProposeScheduleParams = Type.Object({
     Type.Array(
       Type.String({
         description:
-          "Optional for 'update': bundled filenames to remove from the task configuration folder (e.g. ['old_script.py']).",
+          "Optional for 'update': home-relative filenames to remove from the task home/ (e.g. ['old_script.py']).",
       }),
     ),
   ),
@@ -297,10 +299,11 @@ function matchesConversationScope(
   conv?: ScheduleConversationScope,
 ): boolean {
   if (!conv) return true;
+  const surfaces = record.linkedSurfaces ?? [];
   if (conv.type === "agent") {
-    return record.scope.type === "agent" && record.scope.agentId === conv.agentId;
+    return surfaces.some((surface) => surface.type === "agent" && surface.agentId === conv.agentId);
   }
-  return record.scope.type === "group" && record.scope.groupId === conv.groupId;
+  return surfaces.some((surface) => surface.type === "group" && surface.groupId === conv.groupId);
 }
 
 /** 列出当前会话（单聊 Agent 或群聊）下已创建的定时任务，绝不跨会话返回其它任务。 */
@@ -314,7 +317,6 @@ export function listScopedSchedules(ctx: ScheduleToolScopeContext): {
     trigger: ScheduleTrigger;
     triggers: ScheduleTrigger[];
     prompt: string;
-    executorAgentId?: string;
     files: Array<{ path: string; size: number }>;
   }>;
   text: string;
@@ -357,7 +359,6 @@ export function listScopedSchedules(ctx: ScheduleToolScopeContext): {
       trigger: triggers[0]!,
       triggers,
       prompt: rec.prompt,
-      ...(rec.scope.type === "group" ? { executorAgentId: rec.scope.executorAgentId } : {}),
       files,
     };
   });
@@ -372,11 +373,10 @@ export function listScopedSchedules(ctx: ScheduleToolScopeContext): {
       `   - status: ${item.enabled ? "enabled" : "paused"}`,
       `   - mode: ${item.executionMode}`,
       triggerLine,
-      ...(item.executorAgentId ? [`   - executor_agent_id: ${item.executorAgentId}`] : []),
       ...(item.command ? [`   - command: ${JSON.stringify(item.command)}`] : []),
-      `   - bundled_files: ${
+      `   - home_files: ${
         item.files.length > 0
-          ? item.files.map((f) => `ATTACHMENTS/${f.path} (${f.size}B)`).join(", ")
+          ? item.files.map((f) => `home/${f.path} (${f.size}B)`).join(", ")
           : "none"
       }`,
       `   - prompt: ${JSON.stringify(item.prompt)}`,
@@ -483,6 +483,9 @@ export function triggerFromProposalParams(
 ): ScheduleTrigger {
   if (params.trigger && typeof params.trigger === "object") {
     const tr = params.trigger as Record<string, unknown>;
+    if (tr.kind === "manual" || tr.type === "manual") {
+      return validateScheduleTrigger({ kind: "manual" });
+    }
     if (tr.kind === "condition") {
       // 模型常发 {kind:'condition', condition_command}（无 command）；勿当空命令拒绝
       return validateScheduleTrigger({
@@ -514,6 +517,9 @@ export function triggerFromProposalParams(
   ).trim();
   const timezone = resolveProposalTimezone(params, fallbackTimezone);
 
+  if (preset === "manual") {
+    return validateScheduleTrigger({ kind: "manual" });
+  }
   if (preset === "daily") {
     const { hour, minute } = parseClockTime(params.time);
     return validateScheduleTrigger({
@@ -567,7 +573,7 @@ export function triggerFromProposalParams(
     });
   }
   throw new Error(
-    "preset must be 'daily', 'weekly', 'interval', 'cron', or 'condition'",
+    "preset must be 'daily', 'weekly', 'interval', 'cron', 'condition', or 'manual'",
   );
 }
 
@@ -698,6 +704,55 @@ function inspectWorkspaceBundleFiles(
   return out;
 }
 
+function inspectStagingDir(workspaceRoot: string, raw: unknown): string | undefined {
+  if (raw === undefined || raw === null || raw === "") return undefined;
+  if (typeof raw !== "string") throw new Error("staging_dir must be a workspace-relative directory");
+  const clean = raw.trim().replace(/\\/g, "/").replace(/\/+$/, "");
+  if (
+    !clean ||
+    clean.startsWith("/") ||
+    clean.split("/").some((part) => !part || part === "." || part === "..")
+  ) {
+    throw new Error("staging_dir must stay inside the conversation workspace");
+  }
+  const candidate = path.resolve(workspaceRoot, clean);
+  let stat: fs.Stats;
+  let realWorkspace: string;
+  let realCandidate: string;
+  try {
+    stat = fs.lstatSync(candidate);
+    realWorkspace = fs.realpathSync(workspaceRoot);
+    realCandidate = fs.realpathSync(candidate);
+  } catch {
+    throw new Error(`staging_dir does not exist in the conversation workspace: ${clean}`);
+  }
+  if (!stat.isDirectory() || stat.isSymbolicLink() || !isInside(realWorkspace, realCandidate)) {
+    throw new Error("staging_dir must be a directory inside the conversation workspace");
+  }
+  return clean;
+}
+
+function rewriteScriptCommandForHome(command: string, stagingDir?: string): string {
+  let rewritten = command.replace(/(^|[^A-Za-z0-9_-])(?:\.\/)?ATTACHMENTS\//g, "$1");
+  if (stagingDir) {
+    const escaped = stagingDir.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    rewritten = rewritten.replace(new RegExp(`(^|[^A-Za-z0-9_-])(?:\\./)?${escaped}/`, "g"), "$1");
+  }
+  if (rewritten.includes("/Users/") || rewritten.includes("/WORK/")) {
+    throw new Error("command cannot reference an absolute user or session WORK path");
+  }
+  if (/(^|[\s"'`])(?:\.\/)?WORK\//.test(rewritten)) {
+    throw new Error("command must use paths relative to task home, not WORK/");
+  }
+  // 脚本任务 cwd=home/，不会物化 Agent 的 .pi；引用包内 skill 必挂
+  if (/(^|[\s"'`])(?:\.\/)?\.pi\//.test(rewritten) || rewritten.includes("/.pi/")) {
+    throw new Error(
+      "script command cannot reference `.pi/skills/...` (agent package skills are not available in task home). Copy the script into WORK/<task-slug>/ and pass staging_dir, then use a home-relative command like `node check-weather.mjs`.",
+    );
+  }
+  return rewritten;
+}
+
 function parseRemoveFiles(raw: unknown): string[] {
   if (raw === undefined || raw === null) return [];
   if (!Array.isArray(raw)) {
@@ -706,7 +761,10 @@ function parseRemoveFiles(raw: unknown): string[] {
   const out: string[] = [];
   for (const item of raw) {
     if (typeof item !== "string" || !item.trim()) continue;
-    const clean = normalizeScheduleBundlePath(item.trim().replace(/^ATTACHMENTS\//i, ""), "en");
+    const clean = normalizeScheduleBundlePath(
+      item.trim().replace(/^(?:ATTACHMENTS\/|home\/)/i, ""),
+      "en",
+    );
     if (!out.includes(clean)) out.push(clean);
   }
   return out;
@@ -828,7 +886,14 @@ export function buildProposedSchedule(
 
     const title = rawTitle || existing?.title || "";
     const prompt = rawPrompt || (params.prompt === "" ? "" : existing?.prompt ?? "");
-    const command = rawCommand || existing?.command || "";
+    const stagingDir = inspectStagingDir(
+      options.workspaceRoot,
+      params.staging_dir ?? params.stagingDir,
+    );
+    if (stagingDir && Array.isArray(params.files) && params.files.length > 0) {
+      throw new Error("use staging_dir instead of files when committing a WORK directory");
+    }
+    const command = rewriteScriptCommandForHome(rawCommand || existing?.command || "", stagingDir);
 
     if (!title) throw new Error("title is required");
     if (title.length > 120) throw new Error("title cannot exceed 120 characters");
@@ -877,21 +942,6 @@ export function buildProposedSchedule(
     }
     const trigger = triggers[0]!;
 
-    const executorRaw =
-      typeof params.executor_agent_id === "string"
-        ? params.executor_agent_id.trim()
-        : typeof params.executorAgentId === "string"
-          ? params.executorAgentId.trim()
-          : "";
-
-    if (executorRaw && options.groupMemberIds && options.groupMemberIds.length > 0) {
-      if (!options.groupMemberIds.includes(executorRaw)) {
-        throw new Error(
-          `executor_agent_id '${executorRaw}' is not in this group (${options.groupMemberIds.join(", ")})`,
-        );
-      }
-    }
-
     const files = inspectWorkspaceBundleFiles(
       options.workspaceRoot,
       options.allowedRoots ?? [],
@@ -918,7 +968,7 @@ export function buildProposedSchedule(
       trigger,
       ...(triggers.length > 1 ? { triggers } : {}),
       ...(enabled !== undefined ? { enabled } : {}),
-      ...(executorRaw ? { executorAgentId: executorRaw } : {}),
+      ...(stagingDir ? { stagingDir } : {}),
       files,
       ...(removeFiles.length > 0 ? { removeFiles } : {}),
     };
@@ -937,16 +987,17 @@ export function buildProposedSchedule(
     if (executionMode === "script" && command) {
       lines.push(`command: ${command}`);
     }
+    if (stagingDir) lines.push(`staging_dir: ${stagingDir}`);
     if (enabled !== undefined) {
       lines.push(`enabled: ${enabled}`);
     }
     if (proposal.files.length > 0) {
       lines.push(
-        `bundled files (-> ATTACHMENTS/): ${proposal.files.map((f) => `${f.sourcePath} as ATTACHMENTS/${f.bundlePath}`).join(", ")}`,
+        `home files: ${proposal.files.map((f) => `${f.sourcePath} -> home/${f.bundlePath}`).join(", ")}`,
       );
     }
     if (removeFiles.length > 0) {
-      lines.push(`remove bundled files: ${removeFiles.join(", ")}`);
+      lines.push(`remove home files: ${removeFiles.map((name) => `home/${name}`).join(", ")}`);
     }
     lines.push(
       action === "update"
@@ -1025,13 +1076,15 @@ export function parseScheduleProposalEntryData(
         }
       }
     }
+    const stagingDir =
+      typeof rec.stagingDir === "string"
+        ? rec.stagingDir.trim()
+        : typeof rec.staging_dir === "string"
+          ? rec.staging_dir.trim()
+          : "";
     const removeFiles = Array.isArray(rec.removeFiles)
       ? rec.removeFiles.filter((x): x is string => typeof x === "string" && Boolean(x.trim()))
       : [];
-    const executorAgentId =
-      typeof rec.executorAgentId === "string" && rec.executorAgentId.trim()
-        ? rec.executorAgentId.trim()
-        : undefined;
     proposals.push({
       id,
       ...(action !== "create" ? { action } : {}),
@@ -1043,7 +1096,7 @@ export function parseScheduleProposalEntryData(
       trigger,
       ...(triggers.length > 1 ? { triggers } : {}),
       ...(typeof rec.enabled === "boolean" ? { enabled: rec.enabled } : {}),
-      ...(executorAgentId ? { executorAgentId } : {}),
+      ...(stagingDir ? { stagingDir } : {}),
       files,
       ...(removeFiles.length > 0 ? { removeFiles } : {}),
     });
@@ -1185,13 +1238,15 @@ export function scheduleProposalsFromParts(
         }
       }
     }
+    const stagingDir =
+      typeof input.staging_dir === "string"
+        ? input.staging_dir.trim()
+        : typeof input.stagingDir === "string"
+          ? input.stagingDir.trim()
+          : "";
     const removeFiles = Array.isArray(input.remove_files)
       ? input.remove_files.filter((x): x is string => typeof x === "string" && Boolean(x.trim()))
       : [];
-    const executorAgentId =
-      typeof input.executor_agent_id === "string" && input.executor_agent_id.trim()
-        ? input.executor_agent_id.trim()
-        : undefined;
     proposals.push({
       id,
       ...(action !== "create" ? { action } : {}),
@@ -1205,7 +1260,7 @@ export function scheduleProposalsFromParts(
       prompt,
       trigger,
       ...(typeof input.enabled === "boolean" ? { enabled: input.enabled } : {}),
-      ...(executorAgentId ? { executorAgentId } : {}),
+      ...(stagingDir ? { stagingDir } : {}),
       files,
       ...(removeFiles.length > 0 ? { removeFiles } : {}),
     });
@@ -1225,12 +1280,17 @@ export function createProposeScheduleExtension(
     const proposed = new Map<string, ProposedSchedule>();
 
     const listDesc =
-      "List tasks already created in the current conversation (single-chat agent or group room), including their `task_id`, frequency, enabled status, bundled `ATTACHMENTS/` files, and prompt.";
+      "List tasks already created in the current conversation (single-chat agent or group room), including their `task_id`, frequency, enabled status, home/ dependency files, and prompt.";
     const proposeDesc =
       "Prepare a task confirmation card in chat to create a new recurring task (`action='create'`), update/pause/resume an existing task (`action='update'` + `task_id`), or delete an existing task (`action='delete'` + `task_id`).";
     const proposeGuidelines = [
-      "When the user wants to create a recurring task, call `propose_task` with `action='create'`, `preset`, and optional workspace `files` (alias: `propose_schedule`).",
-      "Choose `execution_mode='script'` + `command` (e.g. `python3 ATTACHMENTS/job.py`, zero LLM cost per run) when running a deterministic script and displaying its clean stdout / `ARTIFACT/` output already satisfies the goal; choose `execution_mode='agent'` + `prompt` when each run needs LLM reasoning, summarization, web search, or MCP tools.",
+      "When creating/updating a script task: vendor ALL runtime dependencies into `WORK/<task-slug>/` (scripts, helper modules, small data files, vendored third-party code). Do NOT rely on agent `.pi/skills`, global npm packages outside the tree, or absolute host paths—those will not travel with export/import.",
+      "Then call `propose_task` with `staging_dir='WORK/<task-slug>'` so the whole tree is copied into task home. Command and prompt file refs must be home-relative (e.g. `node check-weather.mjs \"深圳\"`). Never use `ATTACHMENTS/`, `/Users/...`, `WORK/...` in the final command/prompt, or `node .pi/skills/...`.",
+      "Task export packs the home/ tree into a zip (manifest + home/); if dependencies are missing from home, export/import will fail for others. Prefer short human-readable stdout for script runs.",
+      "Default triggers to human presets: daily time (`preset=daily` + `time`), every N hours, or manual-only; use raw cron / condition only when the user asks for advanced scheduling.",
+      "If the user says script / zero token / no model, choose `execution_mode='script'` immediately (do not first propose agent mode)—unless the job needs the user's logged-in browser session.",
+      "Choose `execution_mode='agent'` + `prompt` when each run needs LLM reasoning, MCP tools, or the user's logged-in Browser Use (`mcp__browser__*`). Script mode cannot reuse that login (no MCP / no shared browser profile); do not scrape cookies into a script or invent a headless Playwright harness for logged-in sites. Model binding should prefer an explicit provider/model, not inherit-from-agent.",
+      "When the user wants condition / 'notify when new content', update triggers to `condition` in one propose rather than asking repeatedly.",
       "When the user wants to edit, reschedule, update scripts for, pause/resume, or delete an existing task, call `list_tasks` first to find its `task_id`, then call `propose_task` with `action='update'` (or `action='delete'`) and `task_id` (aliases: `list_schedules` / `propose_schedule` / `schedule_id`).",
       "Never claim a task change is already live before the user clicks confirm on the card.",
     ];

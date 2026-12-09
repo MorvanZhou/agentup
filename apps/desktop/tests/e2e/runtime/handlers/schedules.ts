@@ -3,6 +3,20 @@ import type { Request, Route } from "@playwright/test";
 import { json } from "../http";
 import type { RuntimeDeps } from "../deps";
 
+/** 旧 mock 记录可能只有 scope；筛选和回包都按展示挂靠。 */
+function mockSurfaces(item: Record<string, unknown>): Array<Record<string, unknown>> {
+  if (Array.isArray(item.linkedSurfaces)) return item.linkedSurfaces as Array<Record<string, unknown>>;
+  const sc = item.scope as { type?: string; agentId?: string; groupId?: string } | undefined;
+  if (sc?.type === "group" && sc.groupId) return [{ type: "group", groupId: sc.groupId }];
+  if (sc?.agentId) return [{ type: "agent", agentId: sc.agentId }];
+  return [];
+}
+
+function surfacesFromBody(body: Record<string, unknown>): Array<Record<string, unknown>> {
+  if (Array.isArray(body.linkedSurfaces)) return body.linkedSurfaces as Array<Record<string, unknown>>;
+  return mockSurfaces({ scope: body.scope });
+}
+
 /** e2e runtime mock：desktop-pulse 与定时任务 */
 export async function trySchedules(
   deps: RuntimeDeps,
@@ -70,9 +84,13 @@ export async function trySchedules(
         const agentFilter = url.searchParams.get("agent_id");
         const groupFilter = url.searchParams.get("group_id");
         const filtered = deps.scheduleRecords.filter((item) => {
-          const sc = item.scope as { type?: string; agentId?: string; groupId?: string };
-          if (agentFilter) return sc?.type === "agent" && sc.agentId === agentFilter;
-          if (groupFilter) return sc?.type === "group" && sc.groupId === groupFilter;
+          const surfaces = mockSurfaces(item);
+          if (agentFilter) {
+            return surfaces.some((surface) => surface.type === "agent" && surface.agentId === agentFilter);
+          }
+          if (groupFilter) {
+            return surfaces.some((surface) => surface.type === "group" && surface.groupId === groupFilter);
+          }
           return true;
         });
         await json(route, 200, { [listKey]: filtered });
@@ -125,7 +143,7 @@ export async function trySchedules(
           running: false,
           runCount: 0,
           files,
-          scope: body.scope ?? { type: "agent", agentId: "personal-assistant" },
+          linkedSurfaces: surfacesFromBody(body),
           executionMode: body.executionMode === "script" ? "script" : "agent",
           command: typeof body.command === "string" ? body.command : "",
           prompt: String(body.prompt ?? ""),
@@ -134,6 +152,98 @@ export async function trySchedules(
           unattendedAckAt: "2026-11-30T08:00:00.000Z",
           appliedProposalKeys: proposalKey ? [proposalKey] : [],
           nextRunAt: "2026-12-01T09:00:00.000Z",
+          lastRunAt: null,
+          lastRunStatus: null,
+          createdAt: "2026-11-30T08:00:00.000Z",
+          updatedAt: "2026-11-30T08:00:00.000Z",
+        };
+        deps.scheduleRecords.unshift(created);
+        await json(route, 201, { [itemKey]: created });
+        return true;
+      }
+      const exportTemplateMatch = /^\/schedules\/([^/]+)\/export-template$/.exec(apiPath);
+      if (exportTemplateMatch && request.method() === "GET") {
+        const sid = decodeURIComponent(exportTemplateMatch[1]!);
+        const sched = deps.scheduleRecords.find((item) => item.id === sid);
+        if (!sched) {
+          await json(route, 404, { error: "找不到定时任务" });
+          return true;
+        }
+        const files = Array.isArray(sched.files)
+          ? (sched.files as Array<{ path: string }>).map((file) => ({
+              path: file.path,
+              contentBase64: Buffer.from(`mock:${file.path}`).toString("base64"),
+            }))
+          : [];
+        await json(route, 200, {
+          template: {
+            schemaVersion: 1,
+            title: String(sched.title ?? ""),
+            triggers: [sched.trigger ?? { type: "manual" }],
+            executor:
+              sched.executionMode === "script"
+                ? { kind: "code", command: String(sched.command ?? "") }
+                : {
+                    kind: "model",
+                    prompt: String(sched.prompt ?? ""),
+                    modelBinding: { provider: { templateId: "openai", modelId: "gpt-4.1-mini" } },
+                  },
+            files,
+          },
+        });
+        return true;
+      }
+      if (apiPath === "/schedules/import-template" && request.method() === "POST") {
+        const body = request.postDataJSON() as Record<string, unknown>;
+        const template = body.template as Record<string, unknown> | undefined;
+        if (!template || body.unattendedAck !== true) {
+          await json(route, 400, { error: "自动任务格式不正确" });
+          return true;
+        }
+        const executor = template.executor as Record<string, unknown> | undefined;
+        const id = `sch-${deps.scheduleRecords.length + 1}`;
+        const files = Array.isArray(template.files)
+          ? template.files.flatMap((file) => {
+              if (!file || typeof file !== "object") return [];
+              const path = String((file as { path?: unknown }).path ?? "");
+              return path
+                ? [{ path, fullPath: `/tmp/schedules/${id}/home/${path}`, size: 64 }]
+                : [];
+            })
+          : [];
+        const created: Record<string, unknown> = {
+          id,
+          userId: String(body.user_id ?? "patient-a"),
+          title: String(template.title ?? ""),
+          enabled: true,
+          running: false,
+          runCount: 0,
+          files,
+          linkedSurfaces: surfacesFromBody(body).length
+            ? surfacesFromBody(body)
+            : [{ type: "agent", agentId: "personal-assistant" }],
+          executionMode: executor?.kind === "code" ? "script" : "agent",
+          command: executor?.kind === "code" ? String(executor.command ?? "") : "",
+          prompt: executor?.kind === "model" ? String(executor.prompt ?? "") : "",
+          trigger: Array.isArray(template.triggers) ? template.triggers[0] : { kind: "manual" },
+          model:
+            executor?.kind === "model"
+              ? {
+                  mode: "fixed",
+                  ref: {
+                    templateId: String(
+                      ((executor.modelBinding as { provider?: { templateId?: unknown } })?.provider
+                        ?.templateId ?? ""),
+                    ),
+                    modelId: String(
+                      ((executor.modelBinding as { provider?: { modelId?: unknown } })?.provider
+                        ?.modelId ?? ""),
+                    ),
+                  },
+                }
+              : { mode: "inherit" },
+          unattendedAckAt: "2026-11-30T08:00:00.000Z",
+          nextRunAt: null,
           lastRunAt: null,
           lastRunStatus: null,
           createdAt: "2026-11-30T08:00:00.000Z",
@@ -299,7 +409,9 @@ export async function trySchedules(
                   nextRunAt: body.enabled ? "2026-12-01T09:00:00.000Z" : null,
                 }
               : {}),
-            ...(body.scope !== undefined ? { scope: body.scope } : {}),
+            ...(body.linkedSurfaces !== undefined || body.scope !== undefined
+              ? { linkedSurfaces: surfacesFromBody(body), scope: undefined }
+              : {}),
             ...(body.executionMode !== undefined ? { executionMode: body.executionMode } : {}),
             ...(body.command !== undefined ? { command: body.command } : {}),
             ...(body.prompt !== undefined ? { prompt: body.prompt } : {}),

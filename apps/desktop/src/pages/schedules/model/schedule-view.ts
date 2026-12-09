@@ -5,13 +5,14 @@ import type {
   ScheduleModelSpecDto,
   ScheduleProbeOutcomeDto,
   ScheduleProbeSkipReasonDto,
+  ScheduleRunOutcomeDto,
   ScheduleRunStatusDto,
   ScheduleTriggerDto,
 } from "../../../shared/api/runtime/schedules";
 import type { AgentCard } from "../../../shared/model/runtime/runtime";
 import { t, tf } from "../../../shared/model/ui/ui-locale";
 
-export type FrequencyPreset = "daily" | "weekly" | "interval" | "cron";
+export type FrequencyPreset = "daily" | "weekly" | "interval" | "cron" | "manual";
 
 /** 周几：0=周日 … 6=周六；UI 展示顺序为周一到周日。 */
 export type WeekdayValue = "0" | "1" | "2" | "3" | "4" | "5" | "6";
@@ -107,6 +108,9 @@ export function parseTriggerToPreset(trigger?: ScheduleTriggerDto | null): Parse
   if (!trigger || trigger.kind === "condition") {
     return defaultPresetFields({ preset: "daily", timezone: localTimezone() });
   }
+  if (trigger.kind === "manual") {
+    return defaultPresetFields({ preset: "manual", timezone: localTimezone() });
+  }
   const timezone = trigger.timezone || localTimezone();
   if (trigger.kind === "interval") {
     const match = /^(\d+)\s*(m|h|d)$/i.exec(trigger.expr.trim());
@@ -161,6 +165,9 @@ export function parseTriggerToPreset(trigger?: ScheduleTriggerDto | null): Parse
 /** 将表单频率预设组装为 runtime 标准 trigger。 */
 export function buildTriggerFromPreset(state: ParsedFrequencyPreset): ScheduleTriggerDto {
   const timezone = state.timezone.trim() || localTimezone();
+  if (state.preset === "manual") {
+    return { kind: "manual" };
+  }
   if (state.preset === "interval") {
     const amount = Math.max(1, Math.floor(Number(state.intervalAmount) || 1));
     return {
@@ -205,6 +212,9 @@ function clampInt(n: number, min: number, max: number): number {
 
 export function formatScheduleTrigger(trigger?: ScheduleTriggerDto | null): string {
   if (!trigger) return "—";
+  if (trigger.kind === "manual") {
+    return t("schedulesTriggerManualOnly");
+  }
   // 条件探针：摘要只写间隔；命令正文进独立代码块，勿塞进顶栏徽章（长路径会溢出叠字）
   if (trigger.kind === "condition") {
     return tf("schedulesTriggerConditionDesc", {
@@ -266,6 +276,22 @@ export function formatScheduleStatusLabel(
   return t("schedulesNeverRun");
 }
 
+/** 运行记录优先显示 outcome 分层；没有 outcome 的旧记录仍用 status。 */
+export function formatScheduleRunLabel(
+  run: {
+    status?: ScheduleRunStatusDto | null;
+    outcome?: ScheduleRunOutcomeDto | null;
+  },
+  running?: boolean,
+): string {
+  if (running || run.status === "running") return t("schedulesStatusRunning");
+  if (run.outcome === "attention") return t("schedulesOutcomeAttention");
+  if (run.outcome === "skipped") return t("schedulesOutcomeSkipped");
+  if (run.outcome === "failed") return t("schedulesOutcomeFailed");
+  if (run.outcome === "completed") return t("schedulesOutcomeCompleted");
+  return formatScheduleStatusLabel(run.status, running);
+}
+
 /** 任务是否含条件触发器（详情页才显示探针日志段） */
 export function scheduleHasConditionTrigger(
   schedule: Pick<ScheduleDto, "trigger" | "triggers"> | null | undefined,
@@ -305,7 +331,7 @@ export function formatScheduleModelLabel(
 }
 
 export function resolveScheduleTargetDisplay(
-  schedule: Pick<ScheduleDto, "scope">,
+  schedule: Pick<ScheduleDto, "linkedSurfaces">,
   agents: readonly AgentCard[],
   groups: readonly GroupRoom[],
 ): {
@@ -314,31 +340,25 @@ export function resolveScheduleTargetDisplay(
   avatarUrl?: string;
   groupFaces?: Array<{ agentId: string; avatarUrl: string }>;
 } {
-  const scope = schedule.scope;
-  if (scope?.type === "group") {
-    const group = groups.find((g) => g.id === scope.groupId);
-    const groupName = group?.title?.trim() || scope.groupId;
-    const memberName =
-      group?.members.find((m) => m.agentId === scope.executorAgentId)?.name ||
-      agents.find((a) => a.agentId === scope.executorAgentId)?.name ||
-      scope.executorAgentId;
+  // 只展示挂靠。没有挂靠时落到私人助理，避免列表空白。
+  const linkedSurface = schedule.linkedSurfaces?.[0];
+  if (linkedSurface?.type === "group") {
+    const group = groups.find((g) => g.id === linkedSurface.groupId);
     const avatarMap = new Map(agents.map((a) => [a.agentId, a.avatarUrl ?? ""]));
-    const groupFaces = (group?.members ?? []).map((m) => ({
-      agentId: m.agentId,
-      avatarUrl: avatarMap.get(m.agentId) ?? "",
-    }));
     return {
       kind: "group",
-      label: tf("schedulesGroupExecutorLabel", { group: groupName, member: memberName }),
-      groupFaces,
+      label: group?.title?.trim() || linkedSurface.groupId,
+      groupFaces: (group?.members ?? []).map((member) => ({
+        agentId: member.agentId,
+        avatarUrl: avatarMap.get(member.agentId) ?? "",
+      })),
     };
   }
-  const agentId = scope?.type === "agent" ? scope.agentId : "personal-assistant";
-  const found = agents.find((a) => a.agentId === agentId);
-  const name = found ? (found.remark?.trim() || found.name) : agentId;
+  const agentId = linkedSurface?.type === "agent" ? linkedSurface.agentId : "personal-assistant";
+  const found = agents.find((agent) => agent.agentId === agentId);
   return {
     kind: "agent",
-    label: name,
+    label: found ? (found.remark?.trim() || found.name) : agentId,
     avatarUrl: found?.avatarUrl,
   };
 }

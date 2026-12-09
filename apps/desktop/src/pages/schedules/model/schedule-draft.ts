@@ -1,6 +1,6 @@
 import type {
   ScheduleExecutionModeDto,
-  ScheduleScopeDto,
+  ScheduleLinkedSurfaceDto,
   ScheduleTriggerDto,
 } from "../../../shared/api/runtime/schedules";
 
@@ -18,8 +18,9 @@ export type PendingScheduleDraft = {
   /** OR 触发器列表；缺省回落 `[trigger]`。 */
   triggers?: ScheduleTriggerDto[];
   enabled?: boolean;
-  scope?: ScheduleScopeDto;
+  linkedSurfaces?: ScheduleLinkedSurfaceDto[];
   proposalKey?: string;
+  stagingDir?: string;
   workspaceFiles?: PendingScheduleWorkspaceFile[];
   removeFiles?: string[];
 };

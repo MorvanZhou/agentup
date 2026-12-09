@@ -11,22 +11,15 @@ import {
   UsersIcon,
   XIcon,
 } from "@lucide/vue";
-import {
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuPortal,
-  DropdownMenuRoot,
-  DropdownMenuTrigger,
-} from "reka-ui";
 import { computed, reactive, ref, watch, type Component } from "vue";
 
 import type { GroupRoom } from "../../../shared/api/runtime/groups";
 import type {
   ScheduleCreateInput,
   ScheduleDto,
+  ScheduleLinkedSurfaceDto,
   ScheduleFileDto,
   ScheduleModelSpecDto,
-  ScheduleScopeDto,
   ScheduleTriggerDto,
   ScheduleUploadFileInputDto,
 } from "../../../shared/api/runtime/schedules";
@@ -92,39 +85,34 @@ const emit = defineEmits<{
   submit: [payload: ScheduleFormSubmitPayload];
 }>();
 
-// 解析初始归属：优先编辑初始值，其次对话提议草稿，再次路由预填 query，最后回落第一个会话 Agent
-function initialScopeState() {
-  const sourceScope = props.initial?.scope ?? props.draft?.scope;
-  if (sourceScope) {
-    if (sourceScope.type === "group") {
-      return {
-        scopeType: "group" as const,
-        agentId: props.agents[0]?.agentId ?? "personal-assistant",
-        groupId: sourceScope.groupId,
-        executorAgentId: sourceScope.executorAgentId,
-      };
-    }
+// 展示挂靠只决定任务出现在哪个会话，不决定谁来执行。
+function initialSurfaceState() {
+  const sourceSurface = props.initial?.linkedSurfaces?.[0] ?? props.draft?.linkedSurfaces?.[0];
+  if (sourceSurface?.type === "group") {
+    return {
+      scopeType: "group" as const,
+      agentId: props.agents[0]?.agentId ?? "personal-assistant",
+      groupId: sourceSurface.groupId,
+    };
+  }
+  if (sourceSurface?.type === "agent") {
     return {
       scopeType: "agent" as const,
-      agentId: sourceScope.agentId,
+      agentId: sourceSurface.agentId,
       groupId: props.groups[0]?.id ?? "",
-      executorAgentId: props.groups[0]?.defaultHolderId ?? props.groups[0]?.members[0]?.agentId ?? "",
     };
   }
   if (props.prefillGroupId) {
-    const grp = props.groups.find((g) => g.id === props.prefillGroupId) ?? props.groups[0];
     return {
       scopeType: "group" as const,
       agentId: props.agents[0]?.agentId ?? "personal-assistant",
       groupId: props.prefillGroupId,
-      executorAgentId: grp?.defaultHolderId || grp?.members[0]?.agentId || "",
     };
   }
   return {
     scopeType: "agent" as const,
     agentId: props.prefillAgentId || props.agents[0]?.agentId || "personal-assistant",
     groupId: props.groups[0]?.id ?? "",
-    executorAgentId: props.groups[0]?.defaultHolderId ?? props.groups[0]?.members[0]?.agentId ?? "",
   };
 }
 
@@ -133,11 +121,15 @@ function serializeModelKey(ref: { templateId: string; connectionId?: string; mod
   return `${ref.templateId}::${conn}::${ref.modelId}`;
 }
 
-const initScope = initialScopeState();
+const initScope = initialSurfaceState();
 /** 并行触发草稿：定时 / Cron / 条件可重复添加，彼此 OR、无互斥 */
 type TimeTriggerDraft = ParsedFrequencyPreset & {
   id: string;
   kind: "time";
+};
+type ManualTriggerDraft = {
+  id: string;
+  kind: "manual";
 };
 type ConditionTriggerDraft = {
   id: string;
@@ -145,7 +137,7 @@ type ConditionTriggerDraft = {
   command: string;
   interval: string;
 };
-type TriggerDraft = TimeTriggerDraft | ConditionTriggerDraft;
+type TriggerDraft = TimeTriggerDraft | ManualTriggerDraft | ConditionTriggerDraft;
 
 function newTriggerId(): string {
   return `tr-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
@@ -162,6 +154,10 @@ function createTimeDraft(preset: FrequencyPreset = "daily"): TimeTriggerDraft {
   };
 }
 
+function createManualDraft(): ManualTriggerDraft {
+  return { id: newTriggerId(), kind: "manual" };
+}
+
 function createConditionDraft(
   seed?: { command?: string; interval?: string },
 ): ConditionTriggerDraft {
@@ -174,6 +170,9 @@ function createConditionDraft(
 }
 
 function dtoToTriggerDraft(tr: ScheduleTriggerDto): TriggerDraft {
+  if (tr.kind === "manual") {
+    return createManualDraft();
+  }
   if (tr.kind === "condition") {
     return createConditionDraft({ command: tr.command, interval: tr.interval });
   }
@@ -202,13 +201,14 @@ const form = reactive({
   scopeType: initScope.scopeType as "agent" | "group",
   agentId: initScope.agentId,
   groupId: props.groups[0]?.id ? initScope.groupId : initScope.groupId,
-  executorAgentId: initScope.executorAgentId,
   executionMode: (props.draft?.executionMode ??
     props.initial?.executionMode ??
     "agent") as "agent" | "script",
   command: props.draft?.command ?? props.initial?.command ?? "",
   prompt: props.draft?.prompt || props.initial?.prompt || "",
-  modelMode: (props.initial?.model?.mode ?? "inherit") as "inherit" | "fixed",
+  // 新建模型任务优先固定 Provider；inherit 仅保留给旧任务与无可用连接的回退。
+  modelMode: (props.initial?.model?.mode ??
+    (props.enabledModels.length > 0 ? "fixed" : "inherit")) as "inherit" | "fixed",
   fixedModelKey:
     props.initial?.model?.mode === "fixed"
       ? serializeModelKey(props.initial.model.ref)
@@ -227,6 +227,7 @@ const focusedTrigger = computed(
 );
 
 function triggerDraftTitle(draft: TriggerDraft): string {
+  if (draft.kind === "manual") return t("schedulesTriggerManualOnly");
   if (draft.kind === "condition") return t("schedulesFlowCondition");
   if (draft.preset === "daily") return t("schedulesFlowDaily");
   if (draft.preset === "weekly") return t("schedulesFlowWeekly");
@@ -260,8 +261,15 @@ function focusTriggerNode(id: string): void {
   focusedTriggerId.value = id;
 }
 
+/** 底部「添加」专用：永远新建一张卡并聚焦，不改写当前编辑中的草稿。 */
 function addTimeTrigger(preset: FrequencyPreset = "daily"): void {
   const next = createTimeDraft(preset);
+  triggerDrafts.value = [...triggerDrafts.value, next];
+  focusedTriggerId.value = next.id;
+}
+
+function addManualTrigger(): void {
+  const next = createManualDraft();
   triggerDrafts.value = [...triggerDrafts.value, next];
   focusedTriggerId.value = next.id;
 }
@@ -284,6 +292,9 @@ function removeFocusedTriggerNode(): void {
 }
 
 function draftToTriggerDto(draft: TriggerDraft): ScheduleTriggerDto {
+  if (draft.kind === "manual") {
+    return { kind: "manual" };
+  }
   if (draft.kind === "condition") {
     return {
       kind: "condition",
@@ -316,30 +327,15 @@ watch(
   },
 );
 
-// 异步加载完 groups 后自动补齐默认群与默认执掌者
+// 异步加载完 groups 后补齐默认群，只用于展示挂靠。
 watch(
   () => props.groups,
   (list) => {
     if (!form.groupId && list.length > 0) {
       form.groupId = props.prefillGroupId || list[0]!.id;
     }
-    const currentGroup = list.find((g) => g.id === form.groupId);
-    if (currentGroup && !currentGroup.members.some((m) => m.agentId === form.executorAgentId)) {
-      form.executorAgentId =
-        currentGroup.defaultHolderId || currentGroup.members[0]?.agentId || "";
-    }
   },
   { immediate: true },
-);
-
-watch(
-  () => form.groupId,
-  (gid) => {
-    const grp = props.groups.find((g) => g.id === gid);
-    if (grp && !grp.members.some((m) => m.agentId === form.executorAgentId)) {
-      form.executorAgentId = grp.defaultHolderId || grp.members[0]?.agentId || "";
-    }
-  },
 );
 
 watch(
@@ -348,15 +344,21 @@ watch(
     if (!form.fixedModelKey && models.length > 0) {
       form.fixedModelKey = serializeModelKey(models[0]!);
     }
+    // 异步加载连接后再设默认值，避免新建表单先渲染为空列表时固定模型失效。
+    if (props.mode === "create" && form.modelMode === "inherit" && models.length > 0) {
+      form.modelMode = "fixed";
+    }
   },
   { immediate: true },
 );
 
+// 绑定 Agent 下拉：带头像，无 URL 时 AgentAvatar 回落首字母
 const agentOptions = computed<AppSelectOption[]>(() =>
   props.agents.map((a) => ({
     value: a.agentId,
     label: a.remark?.trim() ? `${a.remark} (${a.name})` : a.name,
     hint: a.role,
+    avatarUrl: a.avatarUrl ?? "",
   })),
 );
 
@@ -367,15 +369,6 @@ const groupOptions = computed<AppSelectOption[]>(() =>
     hint: `${g.members.length}`,
   })),
 );
-
-const executorOptions = computed<AppSelectOption[]>(() => {
-  const grp = props.groups.find((g) => g.id === form.groupId);
-  if (!grp) return [];
-  return grp.members.map((m) => ({
-    value: m.agentId,
-    label: m.name || m.agentId,
-  }));
-});
 
 const modelOptions = computed<AppSelectOption[]>(() =>
   props.enabledModels.map((m) => ({
@@ -468,12 +461,34 @@ function scrollToPipelineStage(id: PipelineStageId): void {
   scroller.scrollTo({ top: Math.max(0, scroller.scrollTop + delta), behavior: "smooth" });
 }
 
-// 定时触发一种：每天 / 每周 / 间隔 / 自定义 Cron 同属频率页签（不再另开「添加 Cron」入口）
+/** 编辑「当前这条」时间规则时的频率：只改本卡，不含「新增另一条」。 */
 const presetTabs = computed<Array<{ id: FrequencyPreset; label: string }>>(() => [
-  { id: "daily", label: t("schedulesPresetDaily") },
+  { id: "daily", label: t("schedulesTriggerDaily") },
+  { id: "interval", label: t("schedulesTriggerEveryHours") },
   { id: "weekly", label: t("schedulesPresetWeekly") },
-  { id: "interval", label: t("schedulesPresetInterval") },
-  { id: "cron", label: t("schedulesPresetCron") },
+  { id: "cron", label: t("schedulesTriggerRawCron") },
+]);
+
+/** 底部新增只分三大类；时间细则（每天/间隔/每周/Cron）在展开卡里改。 */
+const addTriggerOptions = computed(() => [
+  {
+    id: "time" as const,
+    label: t("schedulesAddTimeTrigger"),
+    testId: "schedule-add-trigger-time",
+    run: () => addTimeTrigger("daily"),
+  },
+  {
+    id: "condition" as const,
+    label: t("schedulesAddConditionTrigger"),
+    testId: "schedule-add-trigger-condition",
+    run: () => addConditionTrigger(),
+  },
+  {
+    id: "manual" as const,
+    label: t("schedulesTriggerManualOnly"),
+    testId: "schedule-add-trigger-manual",
+    run: () => addManualTrigger(),
+  },
 ]);
 
 /** 周一→周日芯片；可多选，至少保留一天。 */
@@ -523,14 +538,13 @@ const canSubmit = computed(() => {
     return false;
   }
   if (!form.unattendedAck) return false;
-  if (form.scopeType === "agent" && !form.agentId) return false;
-  if (form.scopeType === "group" && (!form.groupId || !form.executorAgentId)) return false;
   if (triggerDrafts.value.length === 0) return false;
   for (const draft of triggerDrafts.value) {
     if (draft.kind === "condition") {
       if (!draft.command.trim()) return false;
       continue;
     }
+    if (draft.kind === "manual") continue;
     if (draft.preset === "cron" && draft.cronExpr.trim().split(/\s+/).length !== 5) return false;
     if (draft.preset === "weekly" && draft.weekdays.length === 0) return false;
     if (
@@ -636,17 +650,21 @@ function resolveModelPayload(): ScheduleModelSpecDto {
 
 function handleSubmit(): void {
   if (!canSubmit.value || props.busy) return;
-  const scope: ScheduleScopeDto =
+  const selectedSurface: ScheduleLinkedSurfaceDto =
     form.scopeType === "group"
       ? {
-          type: "group",
+          type: "group" as const,
           groupId: form.groupId,
-          executorAgentId: form.executorAgentId,
         }
       : {
-          type: "agent",
+          type: "agent" as const,
           agentId: form.agentId,
         };
+  const surfaces = (selectedSurface.type === "group"
+    ? selectedSurface.groupId
+    : selectedSurface.agentId)
+    ? [selectedSurface]
+    : [];
   const triggers = triggerDrafts.value.map((d) => draftToTriggerDto(d));
   const trigger = triggers[0]!;
   const workspaceFiles =
@@ -662,10 +680,12 @@ function handleSubmit(): void {
       : undefined;
   const removeFiles =
     removedFilePaths.value.length > 0 ? [...removedFilePaths.value] : undefined;
+  // 对话卡带来的暂存目录在保存时整树同步到任务 home，不能被文件选择器拆散。
+  const stagingDir = props.draft?.stagingDir;
 
   emit("submit", {
     title: form.title.trim(),
-    scope,
+    linkedSurfaces: surfaces,
     executionMode: form.executionMode,
     ...(form.executionMode === "script" || form.command.trim()
       ? { command: form.command.trim() }
@@ -675,6 +695,7 @@ function handleSubmit(): void {
     triggers,
     model: resolveModelPayload(),
     unattendedAck: form.unattendedAck,
+    ...(stagingDir ? { stagingDir } : {}),
     ...(workspaceFiles ? { workspaceFiles } : {}),
     ...(uploadFiles ? { uploadFiles } : {}),
     ...(removeFiles ? { removeFiles } : {}),
@@ -745,20 +766,18 @@ function handleSubmit(): void {
       data-testid="schedule-section-trigger"
       data-pipeline-stage="trigger"
     >
-      <div class="flex items-start gap-3">
+      <!-- 环节标题放大：一眼看出第 1 步 -->
+      <div class="flex items-center gap-3">
         <span
-          class="grid size-7 shrink-0 place-items-center rounded-lg bg-muted text-xs font-semibold text-foreground"
+          class="grid size-9 shrink-0 place-items-center rounded-xl bg-muted text-sm font-bold text-foreground"
           aria-hidden="true"
         >
           1
         </span>
-        <div class="flex min-w-0 flex-col gap-1">
-          <span class="text-sm font-medium text-foreground">
-            {{ t("schedulesSectionTrigger") }}
-            <span class="text-destructive" aria-hidden="true">*</span>
-          </span>
-          <p class="m-0 text-xs text-muted-foreground">{{ t("schedulesSectionTriggerHint") }}</p>
-        </div>
+        <span class="text-lg font-semibold tracking-tight text-foreground">
+          {{ t("schedulesSectionTrigger") }}
+          <span class="text-destructive" aria-hidden="true">*</span>
+        </span>
       </div>
 
       <!-- 触发器：纵向同构卡片；收起也显示摘要+点击编辑，聚焦只展开表单 -->
@@ -807,13 +826,10 @@ function handleSubmit(): void {
                 {{ triggerDraftSummary(draft) }}
               </span>
             </span>
-            <span class="flex shrink-0 items-center gap-1 text-xs text-muted-foreground">
-              <span class="hidden sm:inline">{{ t("schedulesTriggerSelectHint") }}</span>
-              <ChevronRightIcon
-                class="size-4 transition group-hover:translate-x-0.5"
-                aria-hidden="true"
-              />
-            </span>
+            <ChevronRightIcon
+              class="size-4 shrink-0 text-muted-foreground transition group-hover:translate-x-0.5"
+              aria-hidden="true"
+            />
           </button>
 
           <!-- 展开：同一卡壳，顶栏标明编辑中，下方才是表单 -->
@@ -824,7 +840,9 @@ function handleSubmit(): void {
             :data-testid="
               draft.kind === 'condition'
                 ? 'schedule-condition-trigger'
-                : 'schedule-trigger-primary'
+                : draft.kind === 'manual'
+                  ? 'schedule-manual-trigger'
+                  : 'schedule-trigger-primary'
             "
             :aria-expanded="true"
           >
@@ -867,12 +885,16 @@ function handleSubmit(): void {
             </div>
 
             <div class="flex flex-col gap-3 p-3.5">
-              <!-- 定时 / Cron 编辑 -->
+              <!-- 编辑当前时间规则：频率只改本卡，绝不在此「再加一条」 -->
               <template v-if="draft.kind === 'time'">
                 <span class="text-xs font-medium text-muted-foreground">
                   {{ t("schedulesFieldFrequency") }}
                 </span>
-                <div class="flex flex-wrap gap-1.5">
+                <div
+                  class="flex flex-wrap gap-1.5"
+                  role="group"
+                  :aria-label="t('schedulesFieldFrequency')"
+                >
                   <button
                     v-for="tab in presetTabs"
                     :key="tab.id"
@@ -883,6 +905,10 @@ function handleSubmit(): void {
                         ? 'bg-muted font-semibold text-foreground'
                         : 'bg-paper text-muted-foreground hover:bg-muted hover:text-foreground'
                     "
+                    :data-testid="
+                      tab.id === 'cron' ? 'schedule-trigger-mode-cron' : undefined
+                    "
+                    :disabled="busy"
                     @click="draft.preset = tab.id"
                   >
                     {{ tab.label }}
@@ -975,7 +1001,10 @@ function handleSubmit(): void {
                   </div>
                 </div>
 
-                <div v-else class="flex min-w-0 flex-col gap-1.5">
+                <div
+                  v-else-if="draft.preset === 'cron'"
+                  class="flex min-w-0 flex-col gap-1.5"
+                >
                   <label
                     :for="`schedule-cron-input-${draft.id}`"
                     class="text-xs leading-4 text-muted-foreground"
@@ -995,11 +1024,15 @@ function handleSubmit(): void {
                 <!-- 时区仍写入 draft.timezone（本机默认），表单不展示 -->
               </template>
 
-              <!-- 条件探针编辑；可重复添加 -->
-              <template v-else>
+              <!-- 仅手动：无长说明，标题本身已表达 -->
+              <template v-else-if="draft.kind === 'manual'">
                 <p class="m-0 text-xs text-muted-foreground">
-                  {{ t("schedulesConditionTriggerHint") }}
+                  {{ t("schedulesTriggerManualOnlyHint") }}
                 </p>
+              </template>
+
+              <!-- 条件探针：只留表单，说明压到最短 -->
+              <template v-else>
                 <div class="grid items-start gap-3 sm:grid-cols-[1fr_8rem]">
                   <div class="flex min-w-0 flex-col gap-1.5">
                     <label
@@ -1040,45 +1073,30 @@ function handleSubmit(): void {
           </div>
         </template>
 
-        <!-- 底栏添加：整行虚线卡，与触发卡同宽，Portal 菜单 -->
-        <DropdownMenuRoot>
-          <DropdownMenuTrigger as-child :disabled="busy">
+        <!-- 新增区：只留标题 + 三种入口，不加说明段 -->
+        <div
+          data-testid="schedule-add-trigger"
+          class="flex flex-col gap-2 rounded-xl border border-dashed border-foreground/20 bg-background/50 px-3.5 py-3"
+          :aria-label="t('schedulesAddTriggerAria')"
+        >
+          <div class="flex items-center gap-2 text-sm font-medium text-foreground">
+            <PlusIcon class="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+            {{ t("schedulesAddTrigger") }}
+          </div>
+          <div class="flex flex-wrap gap-1.5">
             <button
+              v-for="opt in addTriggerOptions"
+              :key="opt.id"
               type="button"
-              data-testid="schedule-add-trigger"
-              class="flex min-h-11 w-full items-center justify-center gap-2 rounded-xl border border-dashed border-foreground/20 bg-background/60 px-3 text-sm font-medium text-muted-foreground outline-none transition hover:border-foreground/30 hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-accent/40 disabled:opacity-50"
-              :aria-label="t('schedulesAddTriggerAria')"
+              :data-testid="opt.testId"
+              class="min-h-8 rounded-lg border border-rule bg-bubble px-2.5 text-xs font-medium text-foreground transition hover:bg-muted focus-visible:ring-2 focus-visible:ring-accent/40 disabled:cursor-not-allowed disabled:opacity-50"
               :disabled="busy"
+              @click="opt.run()"
             >
-              <PlusIcon class="size-4" aria-hidden="true" />
-              {{ t("schedulesAddTrigger") }}
+              {{ opt.label }}
             </button>
-          </DropdownMenuTrigger>
-          <DropdownMenuPortal>
-            <DropdownMenuContent
-              align="center"
-              :side-offset="8"
-              class="z-50 flex min-w-44 flex-col gap-0.5 rounded-xl border border-rule bg-bubble p-1.5 text-foreground shadow-md"
-            >
-              <DropdownMenuItem
-                data-testid="schedule-add-time-trigger"
-                class="flex min-h-9 cursor-pointer items-center gap-2 rounded-lg px-2.5 text-xs font-medium outline-none transition data-[highlighted]:bg-muted"
-                @select="addTimeTrigger('daily')"
-              >
-                <ClockIcon class="size-3.5 text-muted-foreground" aria-hidden="true" />
-                {{ t("schedulesAddTimeTrigger") }}
-              </DropdownMenuItem>
-              <DropdownMenuItem
-                data-testid="schedule-add-condition-trigger"
-                class="flex min-h-9 cursor-pointer items-center gap-2 rounded-lg px-2.5 text-xs font-medium outline-none transition data-[highlighted]:bg-muted"
-                @select="addConditionTrigger"
-              >
-                <RadarIcon class="size-3.5 text-muted-foreground" aria-hidden="true" />
-                {{ t("schedulesAddConditionTrigger") }}
-              </DropdownMenuItem>
-            </DropdownMenuContent>
-          </DropdownMenuPortal>
-        </DropdownMenuRoot>
+          </div>
+        </div>
       </div>
     </div>
 
@@ -1093,24 +1111,24 @@ function handleSubmit(): void {
       data-testid="schedule-section-executor"
       data-pipeline-stage="executor"
     >
-      <div class="flex items-start gap-3">
+      <!-- 环节标题放大：一眼看出第 2 步 -->
+      <div class="flex items-center gap-3">
         <span
-          class="grid size-7 shrink-0 place-items-center rounded-lg bg-muted text-xs font-semibold text-foreground"
+          class="grid size-9 shrink-0 place-items-center rounded-xl bg-muted text-sm font-bold text-foreground"
           aria-hidden="true"
         >
           2
         </span>
-        <div class="flex min-w-0 flex-col gap-0.5">
-          <span class="text-sm font-medium text-foreground">{{ t("schedulesSectionExecutor") }}</span>
-          <span class="text-xs text-muted-foreground">{{ t("schedulesFieldMode") }}</span>
-        </div>
+        <span class="text-lg font-semibold tracking-tight text-foreground">
+          {{ t("schedulesSectionExecutor") }}
+        </span>
       </div>
       <div class="grid gap-2 sm:grid-cols-2">
         <button
           type="button"
           data-testid="schedule-mode-agent"
           :disabled="busy"
-          class="flex flex-col items-start gap-1 rounded-lg border px-3 py-2.5 text-left transition outline-none focus-visible:ring-2 focus-visible:ring-accent/40 disabled:opacity-50"
+          class="flex min-h-10 items-center rounded-lg border px-3 py-2.5 text-left text-sm font-semibold transition outline-none focus-visible:ring-2 focus-visible:ring-accent/40 disabled:opacity-50"
           :class="
             form.executionMode === 'agent'
               ? 'border-foreground/25 bg-muted text-foreground'
@@ -1118,16 +1136,13 @@ function handleSubmit(): void {
           "
           @click="form.executionMode = 'agent'"
         >
-          <span class="text-xs font-semibold text-foreground">{{ t("schedulesModeAgent") }}</span>
-          <span class="text-[11px] leading-snug text-muted-foreground">
-            {{ t("schedulesModeAgentDesc") }}
-          </span>
+          {{ t("schedulesModeAgent") }}
         </button>
         <button
           type="button"
           data-testid="schedule-mode-script"
           :disabled="busy"
-          class="flex flex-col items-start gap-1 rounded-lg border px-3 py-2.5 text-left transition outline-none focus-visible:ring-2 focus-visible:ring-accent/40 disabled:opacity-50"
+          class="flex min-h-10 items-center rounded-lg border px-3 py-2.5 text-left text-sm font-semibold transition outline-none focus-visible:ring-2 focus-visible:ring-accent/40 disabled:opacity-50"
           :class="
             form.executionMode === 'script'
               ? 'border-foreground/25 bg-muted text-foreground'
@@ -1135,10 +1150,7 @@ function handleSubmit(): void {
           "
           @click="form.executionMode = 'script'"
         >
-          <span class="text-xs font-semibold text-foreground">{{ t("schedulesModeScript") }}</span>
-          <span class="text-[11px] leading-snug text-muted-foreground">
-            {{ t("schedulesModeScriptDesc") }}
-          </span>
+          {{ t("schedulesModeScript") }}
         </button>
       </div>
 
@@ -1159,9 +1171,6 @@ function handleSubmit(): void {
             :placeholder="t('schedulesFieldCommandPlaceholder')"
             class="box-border min-h-20 w-full resize-y rounded-xl border border-rule bg-background px-3 py-2.5 font-mono text-sm leading-relaxed text-foreground outline-none transition focus:border-foreground/30 focus:ring-2 focus:ring-accent/15 disabled:cursor-not-allowed disabled:resize-none disabled:border-rule/50 disabled:bg-muted disabled:text-muted-foreground disabled:placeholder:text-muted-foreground/60"
           />
-          <p class="m-0 text-xs leading-relaxed text-muted-foreground">
-            {{ t("schedulesFieldCommandHint") }}
-          </p>
         </div>
 
         <div class="flex flex-col gap-1.5">
@@ -1225,10 +1234,6 @@ function handleSubmit(): void {
         />
       </div>
 
-      <p class="m-0 text-xs leading-relaxed text-muted-foreground">
-        {{ t("schedulesFieldFilesHint") }}
-      </p>
-
       <div
         v-if="!hasAnyFiles"
         class="rounded-lg border border-dashed border-rule bg-background/60 px-3 py-2.5 text-xs text-muted-foreground"
@@ -1247,7 +1252,7 @@ function handleSubmit(): void {
           <div class="flex min-w-0 items-center gap-2">
             <FileCode2Icon class="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
             <span class="truncate font-mono text-xs font-medium text-foreground">
-              ATTACHMENTS/{{ item.path }}
+              home/{{ item.path }}
             </span>
             <span class="shrink-0 text-[11px] text-muted-foreground">
               {{ formatFileSize(item.size) }}
@@ -1274,7 +1279,7 @@ function handleSubmit(): void {
           <div class="flex min-w-0 items-center gap-2">
             <FileCode2Icon class="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
             <span class="truncate font-mono text-xs font-medium text-foreground">
-              ATTACHMENTS/{{ wf.targetPath }}
+              home/{{ wf.targetPath }}
             </span>
             <span class="shrink-0 rounded bg-muted px-1.5 py-0.5 text-[11px] text-muted-foreground">
               {{ t("schedulesFilesWorkspaceTag") }} ({{ wf.sourcePath }})
@@ -1301,7 +1306,7 @@ function handleSubmit(): void {
           <div class="flex min-w-0 items-center gap-2">
             <FileCode2Icon class="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
             <span class="truncate font-mono text-xs font-medium text-foreground">
-              ATTACHMENTS/{{ up.name }}
+              home/{{ up.name }}
             </span>
             <span class="shrink-0 text-[11px] text-muted-foreground">
               {{ formatFileSize(up.size) }}
@@ -1380,22 +1385,22 @@ function handleSubmit(): void {
       <div class="h-4 w-px bg-rule" />
     </div>
 
-    <!-- ③ 归属：一对一 Agent / 群聊 -->
+    <!-- ③ 展示挂靠：可选，只决定出现在哪个会话，不决定谁来执行 -->
     <div
       class="flex flex-col gap-2.5 rounded-xl border border-rule bg-paper p-4"
       data-testid="schedule-section-scope"
       data-pipeline-stage="scope"
     >
-      <div class="flex items-start gap-3">
+      <!-- 环节标题放大：一眼看出第 3 步 -->
+      <div class="flex items-center gap-3">
         <span
-          class="grid size-7 shrink-0 place-items-center rounded-lg bg-muted text-xs font-semibold text-foreground"
+          class="grid size-9 shrink-0 place-items-center rounded-xl bg-muted text-sm font-bold text-foreground"
           aria-hidden="true"
         >
           3
         </span>
-        <span class="text-sm font-medium text-foreground">
-          {{ t("schedulesFieldScope") }}
-          <span class="text-destructive" aria-hidden="true">*</span>
+        <span class="text-lg font-semibold tracking-tight text-foreground">
+          {{ t("schedulesFieldLinkedSurface") }}
         </span>
       </div>
       <!-- 归属分段：灰阶选中 -->
@@ -1429,7 +1434,6 @@ function handleSubmit(): void {
       <div v-if="form.scopeType === 'agent'" class="flex flex-col gap-1.5 pt-1">
         <span class="text-xs text-muted-foreground">
           {{ t("schedulesFieldTargetAgent") }}
-          <span class="text-destructive" aria-hidden="true">*</span>
         </span>
         <AppSelect
           v-model="form.agentId"
@@ -1443,7 +1447,7 @@ function handleSubmit(): void {
         />
       </div>
 
-      <div v-else class="grid gap-3 pt-1 sm:grid-cols-2">
+      <div v-else class="grid gap-3 pt-1">
         <p
           v-if="groupOptions.length === 0"
           class="col-span-full m-0 text-xs text-muted-foreground"
@@ -1454,7 +1458,6 @@ function handleSubmit(): void {
           <div class="flex flex-col gap-1.5">
             <span class="text-xs text-muted-foreground">
               {{ t("schedulesFieldTargetGroup") }}
-              <span class="text-destructive" aria-hidden="true">*</span>
             </span>
             <AppSelect
               v-model="form.groupId"
@@ -1464,22 +1467,6 @@ function handleSubmit(): void {
               :options="groupOptions"
               :disabled="busy"
               :search-placeholder="t('schedulesSelectSearchGroup')"
-              :search-empty="t('schedulesSelectSearchEmpty')"
-            />
-          </div>
-          <div class="flex flex-col gap-1.5">
-            <span class="text-xs text-muted-foreground">
-              {{ t("schedulesFieldExecutor") }}
-              <span class="text-destructive" aria-hidden="true">*</span>
-            </span>
-            <AppSelect
-              v-model="form.executorAgentId"
-              searchable
-              hide-label
-              :label="t('schedulesFieldExecutor')"
-              :options="executorOptions"
-              :disabled="busy || executorOptions.length === 0"
-              :search-placeholder="t('schedulesSelectSearchExecutor')"
               :search-empty="t('schedulesSelectSearchEmpty')"
             />
           </div>

@@ -125,7 +125,7 @@ async function onSubmit(input: ScheduleFormSubmitPayload): Promise<void> {
         editingId.value,
         {
           title: input.title,
-          scope: input.scope,
+          ...(input.linkedSurfaces ? { linkedSurfaces: input.linkedSurfaces } : {}),
           ...(input.executionMode ? { executionMode: input.executionMode } : {}),
           ...(input.command !== undefined ? { command: input.command } : {}),
           prompt: input.prompt,
@@ -134,6 +134,7 @@ async function onSubmit(input: ScheduleFormSubmitPayload): Promise<void> {
           model: input.model,
           ...(typeof draftEnabled === "boolean" ? { enabled: draftEnabled } : {}),
           ...(proposalKey ? { proposalKey } : {}),
+          ...(input.stagingDir ? { stagingDir: input.stagingDir } : {}),
           ...(input.removeFiles?.length ? { removeFiles: input.removeFiles } : {}),
           ...(input.workspaceFiles?.length ? { workspaceFiles: input.workspaceFiles } : {}),
         },

@@ -1,5 +1,10 @@
 import type { ModelRef } from "../../config/provider/index.js";
+import { getTrigger } from "./triggers/registry.js";
 
+/**
+ * 仅用于读旧 task.json / schedule.json。
+ * 不再写入，也不再当作执行身份。群执行者不会进 surface。
+ */
 export type ScheduleScope =
   | {
       type: "agent";
@@ -11,7 +16,49 @@ export type ScheduleScope =
       executorAgentId: string;
     };
 
-export type ScheduleTriggerKind = "cron" | "interval" | "condition";
+/** 任务由谁创建；只用于归因，不参与执行。 */
+export type ScheduleCreatedBy = {
+  kind: "agent" | "user" | "template";
+  agentId?: string;
+};
+
+/** 任务出现在哪个互动界面；不代表执行身份。 */
+export type ScheduleLinkedSurface =
+  | {
+      type: "agent";
+      agentId: string;
+    }
+  | {
+      type: "group";
+      groupId: string;
+    };
+
+/** 旧盘面 scope → 展示挂靠。认不出则返回 null，由调用方当成没有挂靠。 */
+export function readLegacyScheduleScope(raw: unknown): ScheduleScope | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const obj = raw as Record<string, unknown>;
+  if (obj.type === "agent" && typeof obj.agentId === "string" && obj.agentId.trim()) {
+    return { type: "agent", agentId: obj.agentId.trim() };
+  }
+  if (obj.type === "group" && typeof obj.groupId === "string" && obj.groupId.trim()) {
+    return {
+      type: "group",
+      groupId: obj.groupId.trim(),
+      executorAgentId:
+        typeof obj.executorAgentId === "string" ? obj.executorAgentId.trim() : "",
+    };
+  }
+  return null;
+}
+
+/** 旧 scope → 展示挂靠。群执行者不再投影进 surface。 */
+export function scopeToLinkedSurfaces(scope: ScheduleScope): ScheduleLinkedSurface[] {
+  return scope.type === "agent"
+    ? [{ type: "agent", agentId: scope.agentId }]
+    : [{ type: "group", groupId: scope.groupId }];
+}
+
+export type ScheduleTriggerKind = "cron" | "interval" | "condition" | "manual";
 
 /** 定时类触发器（cron / interval）。 */
 export type ScheduleTimeTrigger = {
@@ -31,7 +78,15 @@ export type ScheduleConditionTrigger = {
   interval: string;
 };
 
-export type ScheduleTrigger = ScheduleTimeTrigger | ScheduleConditionTrigger;
+/** 仅手动：可从任务详情主动运行，不参与后台 tick。 */
+export type ScheduleManualTrigger = {
+  kind: "manual";
+};
+
+export type ScheduleTrigger =
+  | ScheduleTimeTrigger
+  | ScheduleConditionTrigger
+  | ScheduleManualTrigger;
 
 export function isTimeTrigger(trigger: ScheduleTrigger): trigger is ScheduleTimeTrigger {
   return trigger.kind === "cron" || trigger.kind === "interval";
@@ -43,8 +98,17 @@ export function isConditionTrigger(
   return trigger.kind === "condition";
 }
 
-/** 日志/工具文案用的简短触发器描述。 */
+export function isManualTrigger(trigger: ScheduleTrigger): trigger is ScheduleManualTrigger {
+  return trigger.kind === "manual";
+}
+
+/** 日志/工具文案用的简短触发器描述。优先走触发器注册表。 */
 export function formatTriggerBrief(trigger: ScheduleTrigger): string {
+  const viaRegistry = getTrigger(trigger.kind)?.summarize(trigger);
+  if (viaRegistry) return viaRegistry;
+  if (isManualTrigger(trigger)) {
+    return "manual only";
+  }
   if (isConditionTrigger(trigger)) {
     return `condition "${trigger.command}" every ${trigger.interval}`;
   }
@@ -52,9 +116,11 @@ export function formatTriggerBrief(trigger: ScheduleTrigger): string {
 }
 
 export type ScheduleModelSpec =
+  /** 旧兼容模式：从 legacy Visit 会话解析模型；新任务优先 fixed provider 引用。 */
   | {
       mode: "inherit";
     }
+  /** Provider / connection 直指模型；后续可脱离 Agent package skills 执行。 */
   | {
       mode: "fixed";
       ref: ModelRef;
@@ -64,12 +130,40 @@ export type ScheduleExecutionMode = "agent" | "script";
 
 export type ScheduleRunStatus = "running" | "completed" | "failed" | "skipped_busy";
 
+/**
+ * 运行结果分层。status 保留给旧客户端；
+ * skipped 覆盖忙时跳过，attention 是有输出但要人看。
+ */
+export type ScheduleRunOutcome = "completed" | "failed" | "skipped" | "attention";
+
+export function deriveScheduleRunOutcome(input: {
+  status: ScheduleRunStatus;
+  /** 非零退出且已有 stdout，或调用方标明需要人看。 */
+  needsAttention?: boolean;
+}): ScheduleRunOutcome | undefined {
+  if (input.status === "running") return undefined;
+  if (input.status === "skipped_busy") return "skipped";
+  if (input.status === "completed") return "completed";
+  if (input.needsAttention) return "attention";
+  return "failed";
+}
+
+/** 旧 run 盘上没有 outcome 时，按 status 补一层给 UI。attention 只在写入时落盘。 */
+export function withDerivedRunOutcome(meta: ScheduleRunMeta): ScheduleRunMeta {
+  if (meta.outcome || meta.status === "running") return meta;
+  const outcome = deriveScheduleRunOutcome({ status: meta.status });
+  return outcome ? { ...meta, outcome } : meta;
+}
+
 export type ScheduleRecord = {
   id: string;
   userId: string;
   title: string;
   enabled: boolean;
-  scope: ScheduleScope;
+  /** 创建归因，不参与任务执行。 */
+  createdBy?: ScheduleCreatedBy;
+  /** 展示挂靠，不参与任务执行。空数组表示不挂在任何会话。 */
+  linkedSurfaces: ScheduleLinkedSurface[];
   /** 执行模式：`"agent"`（默认，调用 AI 智能体执行 prompt）或 `"script"`（纯脚本直跑 command，零 LLM 调用）。 */
   executionMode?: ScheduleExecutionMode;
   /** 当 `executionMode === "script"` 时在隔离运行工作区执行的 Shell 命令。 */
@@ -162,9 +256,9 @@ export type ScheduleArtifactEntry = {
   size: number;
 };
 
-/** 定时任务配置文件夹（`schedules/<id>/files/`）中的依赖文件条目。 */
+/** 任务常驻 `home/` 中的依赖文件条目。 */
 export type ScheduleFileEntry = {
-  /** 相对于任务配置 `files/` 的路径（正斜杠），运行时自动出现在 `ATTACHMENTS/<path>`。 */
+  /** 相对于任务 `home/` 的路径（正斜杠）；脚本与模型 run 均按此相对路径使用。 */
   path: string;
   /** 本机磁盘绝对路径。 */
   fullPath: string;
@@ -196,6 +290,8 @@ export type ScheduleRunMeta = {
   scheduleId: string;
   userId: string;
   status: ScheduleRunStatus;
+  /** 分层结果。旧记录可缺，读盘时由 status 补齐。 */
+  outcome?: ScheduleRunOutcome;
   triggerSource: "timer" | "manual";
   /** 本轮落点；缺省视为 isolated（旧 run 兼容）。 */
   launchTarget?: ScheduleLaunchTarget;

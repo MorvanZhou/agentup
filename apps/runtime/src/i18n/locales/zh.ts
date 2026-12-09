@@ -68,6 +68,8 @@ export const zh: Record<string, string> = {
     "本地 Agent App 请求过于频繁（{detail}）。稍等一会儿再试，或把任务拆小一些。",
   "agentSdk.fail.timeout":
     "本地 Agent App 超过 {detail} 没有给出结果。它可能还在跑；可以重试，或到它的终端看进度。",
+  "agentSdk.fail.network":
+    "本地 Agent App 无法连上厂商服务（{detail}）。若需访问境外模型，请确认本机已配置 HTTP_PROXY/HTTPS_PROXY，或开启代理 TUN / 系统代理后重试。",
   "agentSdk.fail.incompatible":
     "本机接入的本地 Agent App 不能被 AgentUp 调用（{detail}）。请在设置里移除接入后重新接入。",
   "agentSdk.fail.unknown":
@@ -149,6 +151,7 @@ export const zh: Record<string, string> = {
   "schedule.skippedBusy": "上一轮仍在执行中，本轮自动跳过",
   "schedule.modelUnavailable": "任务配置的模型不可用或已被禁用，请在设置或任务中更换模型",
   "schedule.noModelConfigured": "尚未配置可用模型，请先在设置或对应会话中配置模型",
+  "schedule.fixedProviderRequired": "请先为这个模型任务选定固定的服务商和模型",
   "schedule.agentUnavailable": "无法打开执行该任务的 Agent",
   "schedule.groupUnavailable": "所属群聊不存在或执行成员已不在群内",
   "schedule.fileInvalidPath": "任务依赖文件路径无效或不允许使用符号链接",

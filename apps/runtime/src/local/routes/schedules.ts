@@ -1,14 +1,18 @@
 import type { Hono } from "hono";
 
 import {
+  MAX_SCHEDULE_TOTAL_FILES_BYTES,
   ScheduleError,
   ScheduleService,
   legacyScheduleToTask,
   type ScheduleExecutionMode,
+  type ScheduleCreatedBy,
+  type ScheduleLinkedSurface,
   type ScheduleModelSpec,
   type ScheduleRecord,
-  type ScheduleScope,
   type ScheduleTrigger,
+  readLegacyScheduleScope,
+  scopeToLinkedSurfaces,
   type ScheduleUploadFileInput,
   type ScheduleWorkspaceFileSpec,
 } from "../../session/schedule/index.js";
@@ -36,26 +40,50 @@ type RouteFlavor = {
   enrichTaskShape: boolean;
 };
 
-function parseScope(raw: unknown): ScheduleScope {
+/**
+ * 旧请求体里的 scope 只投影成展示挂靠，不进入存储。
+ * 新客户端应直接传 linkedSurfaces。
+ */
+function projectRequestScope(raw: unknown): ScheduleLinkedSurface[] | undefined {
+  if (raw === undefined || raw === null) return undefined;
+  const scope = readLegacyScheduleScope(raw);
+  if (!scope) throw new ScheduleError("无效的任务归属配置", 400);
+  return scopeToLinkedSurfaces(scope);
+}
+
+function parseCreatedBy(raw: unknown): ScheduleCreatedBy | undefined {
+  if (raw === undefined || raw === null) return undefined;
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
-    throw new ScheduleError("无效的任务归属配置", 400);
+    throw new ScheduleError("无效的任务创建归因", 400);
   }
   const obj = raw as Record<string, unknown>;
-  if (obj.type === "agent" && typeof obj.agentId === "string") {
-    return { type: "agent", agentId: obj.agentId };
+  if (obj.kind !== "agent" && obj.kind !== "user" && obj.kind !== "template") {
+    throw new ScheduleError("无效的任务创建归因", 400);
   }
-  if (
-    obj.type === "group" &&
-    typeof obj.groupId === "string" &&
-    typeof obj.executorAgentId === "string"
-  ) {
-    return {
-      type: "group",
-      groupId: obj.groupId,
-      executorAgentId: obj.executorAgentId,
-    };
-  }
-  throw new ScheduleError("无效的任务归属配置", 400);
+  return {
+    kind: obj.kind,
+    ...(typeof obj.agentId === "string" && obj.agentId.trim()
+      ? { agentId: obj.agentId.trim() }
+      : {}),
+  };
+}
+
+function parseLinkedSurfaces(raw: unknown): ScheduleLinkedSurface[] | undefined {
+  if (raw === undefined || raw === null) return undefined;
+  if (!Array.isArray(raw)) throw new ScheduleError("无效的任务展示挂靠", 400);
+  return raw.map((item) => {
+    if (!item || typeof item !== "object" || Array.isArray(item)) {
+      throw new ScheduleError("无效的任务展示挂靠", 400);
+    }
+    const obj = item as Record<string, unknown>;
+    if (obj.type === "agent" && typeof obj.agentId === "string") {
+      return { type: "agent", agentId: obj.agentId } as const;
+    }
+    if (obj.type === "group" && typeof obj.groupId === "string") {
+      return { type: "group", groupId: obj.groupId } as const;
+    }
+    throw new ScheduleError("无效的任务展示挂靠", 400);
+  });
 }
 
 function parseTrigger(raw: unknown): ScheduleTrigger {
@@ -63,6 +91,9 @@ function parseTrigger(raw: unknown): ScheduleTrigger {
     throw new ScheduleError("无效的触发规则", 400);
   }
   const obj = raw as Record<string, unknown>;
+  if (obj.kind === "manual") {
+    return { kind: "manual" };
+  }
   if (obj.kind === "condition") {
     if (typeof obj.command !== "string" || !obj.command.trim()) {
       throw new ScheduleError("无效的条件探针命令", 400);
@@ -253,15 +284,22 @@ function registerFlavor(
     const uploadFiles = parseUploadFiles(body.uploadFiles ?? body.upload_files);
     const proposalKey =
       optionalText(body, "proposalKey") ?? optionalText(body, "proposal_key");
+    const stagingDir =
+      optionalText(body, "stagingDir") ?? optionalText(body, "staging_dir");
     const executionMode = parseExecutionMode(body.executionMode ?? body.execution_mode);
     const command = optionalText(body, "command");
+    const createdBy = parseCreatedBy(body.createdBy ?? body.created_by);
+    const linkedSurfaces =
+      parseLinkedSurfaces(body.linkedSurfaces ?? body.linked_surfaces) ??
+      projectRequestScope(body.scope);
 
     const { trigger, triggers } = parseTriggers(body);
     const created = schedules.create({
       userId,
       title: text(body, "title"),
       enabled: body.enabled === undefined ? true : Boolean(body.enabled),
-      scope: parseScope(body.scope),
+      ...(createdBy ? { createdBy } : {}),
+      ...(linkedSurfaces ? { linkedSurfaces } : {}),
       ...(executionMode ? { executionMode } : {}),
       ...(command !== undefined ? { command } : {}),
       prompt: optionalText(body, "prompt") ?? "",
@@ -270,6 +308,7 @@ function registerFlavor(
       model: parseModelSpec(body.model),
       unattendedAck: body.unattendedAck === true || body.unattended_ack === true,
       ...(proposalKey ? { proposalKey } : {}),
+      ...(stagingDir ? { stagingDir } : {}),
       ...(workspaceFiles.length > 0 ? { workspaceFiles } : {}),
       ...(uploadFiles.length > 0 ? { uploadFiles } : {}),
       locale,
@@ -278,6 +317,70 @@ function registerFlavor(
       [flavor.itemKey]: presentItem(schedules, userId, created, flavor, { running: false }),
     });
   });
+
+  // 任务市场只面向 /tasks 权威面；旧 /schedules 不承载模板契约。
+  if (flavor.prefix === "/tasks") {
+    app.get(`${p}/:id/export-template`, (c) => {
+      const token = bearer(c);
+      const locale = uiLocaleFromRequest(c);
+      const userId = requireUserId(c.req.query("user_id") ?? "");
+      schedules.bindAuth(userId, token);
+      const packed = schedules.exportTaskTemplateZip(userId, c.req.param("id"), locale);
+      const filename = taskTemplateDownloadName(packed.title);
+      const encoded = encodeURIComponent(filename);
+      return c.body(Uint8Array.from(packed.bytes), 200, {
+        "content-type": "application/zip",
+        "content-disposition": `attachment; filename="${filename.replace(/[^\x20-\x7E]/g, "_")}"; filename*=UTF-8''${encoded}`,
+        "x-task-template-title": encodeURIComponent(packed.title),
+        "x-task-file-count": String(packed.fileCount),
+      });
+    });
+
+    app.post(`${p}/import-template`, async (c) => {
+      const token = bearer(c);
+      const locale = uiLocaleFromRequest(c);
+      const contentType = c.req.header("content-type") ?? "";
+      // 权威包是 zip。JSON 里的 template 只给旧 files[] 格式一次兼容。
+      if (contentType.includes("application/zip") || contentType.includes("application/octet-stream")) {
+        const userId = requireUserId(c.req.query("user_id") ?? "");
+        schedules.bindAuth(userId, token);
+        const bytes = Buffer.from(await c.req.arrayBuffer());
+        if (bytes.length > MAX_SCHEDULE_TOTAL_FILES_BYTES + 1024 * 1024) {
+          throw new ScheduleError(
+            locale === "zh" ? "任务包太大" : "The task package is too large",
+            413,
+          );
+        }
+        const ack =
+          c.req.query("unattendedAck") === "true" || c.req.query("unattended_ack") === "true";
+        const created = await schedules.importTaskTemplateZip(userId, bytes, {
+          unattendedAck: ack,
+          locale,
+        });
+        return json(c, 201, {
+          task: presentItem(schedules, userId, created, flavor, { running: false }),
+        });
+      }
+      const body = await readJson(c, { maxBytes: MAX_ATTACHMENT_BODY_BYTES });
+      const userId = requireUserId(
+        (typeof body.user_id === "string" ? body.user_id : c.req.query("user_id")) ?? "",
+      );
+      schedules.bindAuth(userId, token);
+      const linkedSurfaces = parseLinkedSurfaces(body.linkedSurfaces ?? body.linked_surfaces);
+      const options = {
+        ...(linkedSurfaces ? { linkedSurfaces } : {}),
+        unattendedAck: body.unattendedAck === true || body.unattended_ack === true,
+        locale,
+      };
+      const created =
+        typeof body.zipBase64 === "string"
+          ? await schedules.importTaskTemplateZip(userId, Buffer.from(body.zipBase64, "base64"), options)
+          : schedules.importTaskTemplate(userId, body.template, options);
+      return json(c, 201, {
+        task: presentItem(schedules, userId, created, flavor, { running: false }),
+      });
+    });
+  }
 
   app.get(`${p}/:id`, (c) => {
     const token = bearer(c);
@@ -302,12 +405,24 @@ function registerFlavor(
     const id = c.req.param("id");
     const proposalKey =
       optionalText(body, "proposalKey") ?? optionalText(body, "proposal_key");
+    const stagingDir =
+      optionalText(body, "stagingDir") ?? optionalText(body, "staging_dir");
     const workspaceFiles = parseWorkspaceFiles(body.workspaceFiles ?? body.workspace_files);
     const removeFilesRaw = body.removeFiles ?? body.remove_files;
     const removeFiles = Array.isArray(removeFilesRaw)
       ? removeFilesRaw.filter((x): x is string => typeof x === "string" && Boolean(x.trim()))
       : [];
     const rawExecMode = body.executionMode ?? body.execution_mode;
+    const createdBy =
+      body.createdBy !== undefined || body.created_by !== undefined
+        ? parseCreatedBy(body.createdBy ?? body.created_by)
+        : undefined;
+    const linkedSurfaces =
+      body.linkedSurfaces !== undefined || body.linked_surfaces !== undefined
+        ? parseLinkedSurfaces(body.linkedSurfaces ?? body.linked_surfaces)
+        : body.scope !== undefined
+          ? projectRequestScope(body.scope)
+          : undefined;
 
     const triggerPatch =
       body.triggers !== undefined || body.trigger !== undefined
@@ -319,7 +434,8 @@ function registerFlavor(
       {
         ...(body.title !== undefined ? { title: optionalText(body, "title") ?? "" } : {}),
         ...(body.enabled !== undefined ? { enabled: Boolean(body.enabled) } : {}),
-        ...(body.scope !== undefined ? { scope: parseScope(body.scope) } : {}),
+        ...(createdBy ? { createdBy } : {}),
+        ...(linkedSurfaces !== undefined ? { linkedSurfaces } : {}),
         ...(rawExecMode !== undefined ? { executionMode: parseExecutionMode(rawExecMode) } : {}),
         ...(body.command !== undefined ? { command: optionalText(body, "command") ?? "" } : {}),
         ...(body.prompt !== undefined ? { prompt: optionalText(body, "prompt") ?? "" } : {}),
@@ -328,6 +444,7 @@ function registerFlavor(
           : {}),
         ...(body.model !== undefined ? { model: parseModelSpec(body.model) } : {}),
         ...(proposalKey ? { proposalKey } : {}),
+        ...(stagingDir ? { stagingDir } : {}),
         ...(workspaceFiles.length > 0 ? { workspaceFiles } : {}),
         ...(removeFiles.length > 0 ? { removeFiles } : {}),
       },
@@ -436,6 +553,11 @@ function registerFlavor(
     });
     return json(c, 202, { run });
   });
+}
+
+function taskTemplateDownloadName(title: string): string {
+  const stem = title.replace(/[\\/:*?"<>|\r\n]+/g, "-").trim() || "task-template";
+  return `${stem}.task-template.zip`;
 }
 
 /** 注册 `/tasks`（权威）与 `/schedules`（兼容适配）。 */

@@ -5,7 +5,12 @@ import { externalContextOf } from "./context-of.js";
 import { browserScopeOf } from "../../../mcp/browser-scope.js";
 import { platformMcpServersOf } from "../../../mcp/platform-mcp.js";
 import { openExternalMcp } from "./mcp.js";
-import { AGENT_SDK_TURN_TIMEOUT_MS, type AgentSdkStreamContext, type ExternalAgentQuery } from "./types.js";
+import {
+  AGENT_SDK_FIRST_EVENT_TIMEOUT_MS,
+  AGENT_SDK_TURN_TIMEOUT_MS,
+  type AgentSdkStreamContext,
+  type ExternalAgentQuery,
+} from "./types.js";
 
 /**
  * 路 2 入口：Host 重拼上下文 → registry driver.startTurn。
@@ -80,6 +85,8 @@ export async function queryExternalAgent(
       iterable: handle.messages,
       controller,
       timeoutMs: ctx.turnTimeoutMs ?? AGENT_SDK_TURN_TIMEOUT_MS,
+      // 首包单独更短：无事件时尽快提示代理/网络，而非干等空闲 10 分钟
+      firstEventTimeoutMs: AGENT_SDK_FIRST_EVENT_TIMEOUT_MS,
       abort: abortVendor,
       close: async () => {
         signal?.removeEventListener("abort", onUserAbort);

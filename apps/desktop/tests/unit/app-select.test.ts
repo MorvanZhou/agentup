@@ -391,3 +391,30 @@ it("可搜索：级联右侧也可按关键字过滤接入商", async () => {
   expect(labels.some((text) => text.includes("OpenAI"))).toBe(false);
   expect(labels.some((text) => text.includes("Cursor"))).toBe(false);
 });
+
+it("选项带 avatarUrl 时触发器与下拉项显示头像", async () => {
+  const { host } = mountSelect({
+    modelValue: "pa",
+    options: [
+      { value: "pa", label: "私人助理", avatarUrl: "https://example.com/pa.png" },
+      { value: "bot", label: "小助手", avatarUrl: "" },
+    ],
+  });
+  await nextTick();
+
+  const triggerImg = triggerOf(host).querySelector("img");
+  expect(triggerImg).not.toBeNull();
+  expect(triggerImg!.getAttribute("src")).toBe("https://example.com/pa.png");
+
+  triggerOf(host).click();
+  await nextTick();
+  const optionImgs = [...document.querySelectorAll('[role="option"] img')];
+  expect(optionImgs).toHaveLength(1);
+  expect(optionImgs[0]!.getAttribute("src")).toBe("https://example.com/pa.png");
+  // 无 URL 时回落首字母块，仍占头像位
+  const letterFallback = [...document.querySelectorAll('[role="option"]')].find((el) =>
+    (el.textContent ?? "").includes("小助手"),
+  );
+  expect(letterFallback?.querySelector("img")).toBeNull();
+  expect(letterFallback?.textContent).toMatch(/小/);
+});

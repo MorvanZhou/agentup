@@ -615,7 +615,34 @@ describe("失败与中断", () => {
 
     expect(stopped).toBe(true);
     expect(types(chunks)).toContain("finish");
-    expect(JSON.stringify(chunks)).toContain("超时");
+    // 首包未到 → network（代理引导），不再只甩笼统「超时」
+    expect(JSON.stringify(chunks)).toMatch(/HTTP_PROXY|代理|网络/);
+  });
+
+  it("已有产出后空闲超时走 timeout，不误判 network", async () => {
+    const chunks: UIMessageChunk[] = [];
+    await runExternalTurn({
+      source: (async function* () {
+        yield {
+          type: "stream_event",
+          event: {
+            type: "content_block_delta",
+            index: 0,
+            delta: { type: "text_delta", text: "先" },
+          },
+        };
+        await new Promise((resolve) => setTimeout(resolve, 80));
+        yield { type: "result", subtype: "success", result: "太晚了" };
+      })(),
+      timeoutMs: 40,
+      firstEventTimeoutMs: 1_000,
+      write: (batch) => chunks.push(...batch),
+      errorPolicy: "prompt",
+      locale: "zh",
+    });
+    const blob = JSON.stringify(chunks);
+    expect(blob).toMatch(/超时|无结果|没有给出结果/);
+    expect(blob).not.toContain("HTTP_PROXY");
   });
 
   it("流持续有消息时按空闲窗口续命，不因墙钟超过 timeoutMs 而掐断", async () => {

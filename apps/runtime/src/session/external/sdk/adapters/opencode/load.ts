@@ -9,6 +9,7 @@ import {
   agentSdkDir,
   readInstalledSdk,
 } from "../../../../../config/providers/agent-sdk/installer.js";
+import { agentSdkChildEnv } from "../../host/child-env.js";
 import { ensureHome } from "./home.js";
 
 export type OpencodeSdkClient = {
@@ -108,18 +109,13 @@ export function resolveOpencodeSdkEntry(installDir: string): string {
 
 export function opencodeEnv(userDataRoot: string, templateId: string): NodeJS.ProcessEnv {
   const home = ensureHome(userDataRoot, templateId);
-  const pathKey = process.platform === "win32" ? "Path" : "PATH";
-  return {
+  // 显式最小集 + 代理白名单（与 Codex/DSH 同契约）
+  return agentSdkChildEnv({
     OPENCODE_DATA_DIR: path.join(home, "data"),
     OPENCODE_CONFIG_DIR: path.join(home, "config"),
     XDG_DATA_HOME: path.join(home, "xdg-data"),
     XDG_CONFIG_HOME: path.join(home, "config"),
-    HOME: process.env.HOME,
-    USERPROFILE: process.env.USERPROFILE,
-    [pathKey]: process.env[pathKey] ?? process.env.PATH ?? "",
-    LANG: process.env.LANG,
-    LC_ALL: process.env.LC_ALL,
-  };
+  });
 }
 
 export function spawnOpencode(

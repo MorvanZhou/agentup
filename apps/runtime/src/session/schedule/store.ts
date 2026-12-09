@@ -13,26 +13,39 @@ import {
 import {
   legacyScheduleToTask,
   parseTaskDiskJson,
+  taskDiskDropsLegacyScope,
   taskToScheduleCompat,
+  type TaskTrigger,
   type TaskRecord,
 } from "./task-shape.js";
+import { getExecutor } from "./executors/registry.js";
+import {
+  requireTaskTemplate,
+  requireTaskTemplateManifest,
+  type ImportTaskTemplateOptions,
+  type TaskTemplateManifest,
+} from "./task-template.js";
+import { buildTaskTemplateZip, readTaskTemplateZip } from "./task-template-zip.js";
 import {
   MAX_SCHEDULE_FILES,
   MAX_SCHEDULE_SINGLE_FILE_BYTES,
   MAX_SCHEDULE_TOTAL_FILES_BYTES,
   ScheduleError,
+  withDerivedRunOutcome,
   isConditionTrigger,
+  isTimeTrigger,
   normalizeScheduleProbeLog,
   type ScheduleArtifactEntry,
+  type ScheduleCreatedBy,
   type ScheduleExecutionMode,
   type ScheduleFileEntry,
+  type ScheduleLinkedSurface,
   type ScheduleLaunchTarget,
   type ScheduleModelSpec,
   type ScheduleProbeLog,
   type ScheduleRecord,
   type ScheduleRunMeta,
   type ScheduleRunStatus,
-  type ScheduleScope,
   type ScheduleTrigger,
 } from "./types.js";
 
@@ -57,7 +70,9 @@ export type CreateScheduleInput = {
   userId: string;
   title: string;
   enabled?: boolean;
-  scope: ScheduleScope;
+  createdBy?: ScheduleCreatedBy;
+  /** 展示挂靠；省略或空数组表示不挂在任何会话。 */
+  linkedSurfaces?: ScheduleLinkedSurface[];
   executionMode?: ScheduleExecutionMode;
   command?: string;
   prompt?: string;
@@ -75,7 +90,8 @@ export type CreateScheduleInput = {
 export type UpdateScheduleInput = {
   title?: string;
   enabled?: boolean;
-  scope?: ScheduleScope;
+  createdBy?: ScheduleCreatedBy;
+  linkedSurfaces?: ScheduleLinkedSurface[];
   executionMode?: ScheduleExecutionMode;
   command?: string;
   prompt?: string;
@@ -102,6 +118,9 @@ function normalizeTriggersInput(
   }
   return rawList.map((item) => {
     if (isConditionTrigger(item)) {
+      return validateScheduleTrigger(item);
+    }
+    if (!isTimeTrigger(item)) {
       return validateScheduleTrigger(item);
     }
     return validateScheduleTrigger({
@@ -154,7 +173,12 @@ export class ScheduleStore {
     return path.join(this.scheduleDir(userId, scheduleId), "schedule.json");
   }
 
-  /** 任务配置依赖文件夹：`users/<uid>/.runtime/tasks/<sid>/files/`。 */
+  /** 任务脚本的常驻工作目录：`users/<uid>/.runtime/tasks/<sid>/home/`。 */
+  homeRoot(userId: string, scheduleId: string): string {
+    return path.join(this.scheduleDir(userId, scheduleId), "home");
+  }
+
+  /** 旧任务依赖目录，仅供一次性迁移读取。 */
   filesRoot(userId: string, scheduleId: string): string {
     return path.join(this.scheduleDir(userId, scheduleId), "files");
   }
@@ -246,7 +270,12 @@ export class ScheduleStore {
       const parsed = readJsonSafe<unknown>(taskJsonPath);
       if (!parsed) return null;
       try {
-        return parseTaskDiskJson(parsed);
+        const task = parseTaskDiskJson(parsed);
+        // 旧 task.json 只带 scope：投影成 linkedSurfaces 后写回，盘面不再留 scope。
+        if (taskDiskDropsLegacyScope(parsed)) {
+          atomicWriteJson(taskJsonPath, task);
+        }
+        return task;
       } catch {
         return null;
       }
@@ -310,7 +339,10 @@ export class ScheduleStore {
 
   private readTaskOrThrow(userId: string, scheduleId: string, locale: UiLocale): TaskRecord {
     const migrated = this.ensureMigratedToTask(userId, scheduleId);
-    if (migrated) return migrated;
+    if (migrated) {
+      this.ensureHomeFromLegacyFiles(userId, scheduleId);
+      return migrated;
+    }
     throw new ScheduleError(t("schedule.notFound", locale), 404);
   }
 
@@ -337,7 +369,7 @@ export class ScheduleStore {
       if (command.length > 8_000) throw new ScheduleError("脚本执行命令过长", 400);
     }
 
-    const scope = validateScope(input.scope);
+    const linkedSurfaces = validateLinkedSurfaces(input.linkedSurfaces);
     const triggers = normalizeTriggersInput(input.trigger, input.triggers);
     const trigger = triggers[0]!;
     const model = validateModelSpec(input.model ?? { mode: "inherit" });
@@ -352,7 +384,8 @@ export class ScheduleStore {
       userId: assertSafeId(input.userId, "userId"),
       title,
       enabled,
-      scope,
+      ...(input.createdBy ? { createdBy: validateCreatedBy(input.createdBy) } : {}),
+      linkedSurfaces,
       executionMode,
       ...(command ? { command } : {}),
       prompt,
@@ -385,12 +418,17 @@ export class ScheduleStore {
       const task = this.ensureMigratedToTask(userId, id);
       if (!task) continue;
       const rec = taskToScheduleCompat(task);
+      const linkedSurfaces = rec.linkedSurfaces;
       if (filter?.agentId) {
-        const matchAgent = rec.scope.type === "agent" && rec.scope.agentId === filter.agentId;
+        const matchAgent = linkedSurfaces.some(
+          (surface) => surface.type === "agent" && surface.agentId === filter.agentId,
+        );
         if (!matchAgent) continue;
       }
       if (filter?.groupId) {
-        const matchGroup = rec.scope.type === "group" && rec.scope.groupId === filter.groupId;
+        const matchGroup = linkedSurfaces.some(
+          (surface) => surface.type === "group" && surface.groupId === filter.groupId,
+        );
         if (!matchGroup) continue;
       }
       items.push(rec);
@@ -445,14 +483,17 @@ export class ScheduleStore {
       if (command.length > 8_000) throw new ScheduleError("脚本执行命令过长", 400);
     }
 
-    const scope = patch.scope !== undefined ? validateScope(patch.scope) : current.scope;
+    const linkedSurfaces =
+      patch.linkedSurfaces !== undefined
+        ? validateLinkedSurfaces(patch.linkedSurfaces)
+        : current.linkedSurfaces;
     const triggerChanged = patch.trigger !== undefined || patch.triggers !== undefined;
     const currentTriggers =
       Array.isArray(current.triggers) && current.triggers.length > 0
         ? current.triggers
         : [current.trigger];
     const fallbackTz =
-      (!isConditionTrigger(current.trigger) && current.trigger.timezone) ||
+      (isTimeTrigger(current.trigger) && current.trigger.timezone) ||
       defaultLocalTimezone();
     const triggers = triggerChanged
       ? normalizeTriggersInput(patch.trigger, patch.triggers, fallbackTz)
@@ -494,7 +535,8 @@ export class ScheduleStore {
       ...current,
       title,
       enabled,
-      scope,
+      ...(patch.createdBy !== undefined ? { createdBy: validateCreatedBy(patch.createdBy) } : {}),
+      linkedSurfaces,
       executionMode,
       command: command || undefined,
       prompt,
@@ -592,7 +634,7 @@ export class ScheduleStore {
     if (!meta) {
       throw new ScheduleError(t("schedule.runNotFound", locale), 404);
     }
-    return meta;
+    return withDerivedRunOutcome(meta);
   }
 
   listRuns(userId: string, scheduleId: string, limit = 50): ScheduleRunMeta[] {
@@ -602,7 +644,7 @@ export class ScheduleStore {
     for (const entry of fs.readdirSync(root, { withFileTypes: true })) {
       if (!entry.isDirectory() || !SAFE_ID_RE.test(entry.name)) continue;
       const meta = readJsonSafe<ScheduleRunMeta>(path.join(root, entry.name, "meta.json"));
-      if (meta) runs.push(meta);
+      if (meta) runs.push(withDerivedRunOutcome(meta));
     }
     runs.sort((a, b) => b.startedAt.localeCompare(a.startedAt));
     return runs.slice(0, Math.max(1, limit));
@@ -652,9 +694,22 @@ export class ScheduleStore {
     return entries;
   }
 
-  /** 列出该任务配置文件夹 `files/` 下的全部常规依赖文件（按相对路径升序）。 */
+  /**
+   * 一次性把旧 `files/` 投影到空 `home/`。
+   * 旧目录保留，避免中断升级期间的旧版本读盘；home 一旦有内容便不再覆盖。
+   */
+  ensureHomeFromLegacyFiles(userId: string, scheduleId: string): void {
+    const home = this.homeRoot(userId, scheduleId);
+    if (!isDirectoryEmpty(home)) return;
+    const legacyFiles = this.filesRoot(userId, scheduleId);
+    if (isDirectoryEmpty(legacyFiles)) return;
+    copyTree(legacyFiles, home);
+  }
+
+  /** 列出任务常驻 `home/` 下的全部常规文件（按相对路径升序）。 */
   listFiles(userId: string, scheduleId: string): ScheduleFileEntry[] {
-    const root = this.filesRoot(userId, scheduleId);
+    this.ensureHomeFromLegacyFiles(userId, scheduleId);
+    const root = this.homeRoot(userId, scheduleId);
     if (!fs.existsSync(root)) return [];
     const entries: ScheduleFileEntry[] = [];
     const walk = (dir: string, relPrefix: string) => {
@@ -681,7 +736,217 @@ export class ScheduleStore {
     return entries;
   }
 
-  /** 将二进制字节写入任务配置依赖文件 `files/<relPath>`（校验上限与路径安全）。 */
+  /**
+   * 导出可移植任务包（zip）：manifest.json + home/ 真文件。
+   * 不导出 userId、任务 ID、展示挂靠、本机 connection、runs、ARTIFACT 运行产物。
+   */
+  exportTaskTemplateZip(
+    userId: string,
+    scheduleId: string,
+    locale: UiLocale = "zh",
+  ): { bytes: Buffer; title: string; fileCount: number } {
+    const task = this.readTaskOrThrow(userId, scheduleId, locale);
+    this.ensureHomeFromLegacyFiles(userId, scheduleId);
+    const plugin = getExecutor(task.executor.kind);
+    if (!plugin) {
+      throw new ScheduleError(
+        locale === "zh" ? "这种执行方式还不能导出" : "This executor cannot be exported yet",
+        400,
+      );
+    }
+    // 打包 home 内依赖；跳过 ARTIFACT（运行产物，不是分发依赖）
+    const homeFiles = this.listFiles(userId, scheduleId)
+      .filter((file) => !file.path.split(/[/\\]/).includes("ARTIFACT"))
+      .map((file) => ({
+        path: file.path,
+        bytes: fs.readFileSync(file.fullPath),
+      }));
+    const triggers = task.triggers.map(copyTaskTrigger);
+    let manifest: TaskTemplateManifest;
+    if (!plugin.requiresProvider) {
+      if (task.executor.kind !== "code") {
+        throw new ScheduleError(
+          locale === "zh" ? "这种执行方式还不能导出" : "This executor cannot be exported yet",
+          400,
+        );
+      }
+      const command = task.executor.command.trim();
+      // 命令像引用了本地脚本，但 home 空 → 导入端必挂；导出前拦住
+      if (homeFiles.length === 0 && /\.(mjs|js|cjs|py|sh|ts)\b/i.test(command)) {
+        throw new ScheduleError(
+          locale === "zh"
+            ? "当前任务 home 里没有可打包的依赖文件。请先把脚本与第三方依赖放进 WORK/<任务名>/，用 propose_task 的 staging_dir 同步进任务后再导出。"
+            : "This task home has no packable dependency files. Put scripts and vendored deps in WORK/<slug>/, sync with staging_dir, then export.",
+          400,
+        );
+      }
+      manifest = {
+        schemaVersion: 1,
+        title: task.title,
+        ...(task.executor.prompt ? { description: task.executor.prompt } : {}),
+        triggers,
+        executor: { kind: "code", command: task.executor.command },
+      };
+    } else {
+      if (task.executor.kind !== "model") {
+        throw new ScheduleError(
+          locale === "zh" ? "这种执行方式还不能导出" : "This executor cannot be exported yet",
+          400,
+        );
+      }
+      // 市场包只认 Provider 绑定，inherit 与 connection 都会把本机状态泄漏到安装端。
+      const model = task.executor.model;
+      if (model.mode !== "fixed" || !model.ref.templateId || !model.ref.modelId) {
+        throw new ScheduleError(
+          locale === "zh"
+            ? "请先为模型任务选择一个固定服务商和模型，再导出自动任务"
+            : "Choose a fixed provider and model before exporting this automated task",
+          400,
+        );
+      }
+      manifest = {
+        schemaVersion: 1,
+        title: task.title,
+        triggers,
+        executor: {
+          kind: "model",
+          prompt: task.executor.prompt,
+          modelBinding: {
+            provider: {
+              templateId: model.ref.templateId,
+              modelId: model.ref.modelId,
+            },
+          },
+        },
+      };
+    }
+    try {
+      const bytes = buildTaskTemplateZip(manifest, homeFiles);
+      return { bytes, title: task.title, fileCount: homeFiles.length };
+    } catch (error) {
+      if (error instanceof Error && error.message === "package too large") {
+        throw new ScheduleError(t("schedule.fileTooLarge", locale), 400);
+      }
+      throw error;
+    }
+  }
+
+  /** 旧 JSON（files[]+base64）一次性兼容导入。新包请走 zip。 */
+  importTaskTemplate(
+    userId: string,
+    rawTemplate: unknown,
+    options: ImportTaskTemplateOptions,
+  ): ScheduleRecord {
+    const locale = options.locale ?? "zh";
+    const template = requireTaskTemplate(rawTemplate, locale);
+    const files = template.files.map((file) => {
+      if (!file || typeof file !== "object") {
+        throw new ScheduleError(
+          locale === "zh" ? "自动任务文件不正确" : "Automated task files are not valid",
+          400,
+        );
+      }
+      const relPath = normalizeScheduleBundlePath(file.path, locale);
+      const base64 = typeof file.contentBase64 === "string" ? file.contentBase64.replace(/\s+/g, "") : "";
+      if (!base64 || !/^[A-Za-z0-9+/=]+$/.test(base64)) {
+        throw new ScheduleError(
+          locale === "zh" ? "自动任务文件不正确" : "Automated task files are not valid",
+          400,
+        );
+      }
+      return { path: relPath, bytes: Buffer.from(base64, "base64") };
+    });
+    const { files: _files, ...manifest } = template;
+    return this.installImportedTemplate(userId, manifest, files, options);
+  }
+
+  /** 从 zip 新建本地任务，home/ 里的真文件写入该任务 home/。 */
+  async importTaskTemplateZip(
+    userId: string,
+    bytes: Buffer,
+    options: ImportTaskTemplateOptions,
+  ): Promise<ScheduleRecord> {
+    const locale = options.locale ?? "zh";
+    const unpacked = await readTaskTemplateZip(bytes, locale);
+    const manifest = requireTaskTemplateManifest(unpacked.manifest, locale);
+    const files = unpacked.files.map((file) => ({
+      path: normalizeScheduleBundlePath(file.path, locale),
+      bytes: file.bytes,
+    }));
+    return this.installImportedTemplate(userId, manifest, files, options);
+  }
+
+  /** 从已校验的 manifest + 文件字节创建任务并写入 home/。失败则删掉半成品。 */
+  private installImportedTemplate(
+    userId: string,
+    template: TaskTemplateManifest,
+    files: ReadonlyArray<{ path: string; bytes: Buffer }>,
+    options: ImportTaskTemplateOptions,
+  ): ScheduleRecord {
+    const locale = options.locale ?? "zh";
+    const description =
+      typeof template.description === "string" ? template.description.trim() : "";
+    if (description.length > 32_000) {
+      throw new ScheduleError(locale === "zh" ? "任务说明过长" : "Task description is too long", 400);
+    }
+    if (new Set(files.map((file) => file.path)).size !== files.length) {
+      throw new ScheduleError(
+        locale === "zh" ? "自动任务包里有重复文件" : "Automated task package contains duplicate files",
+        400,
+      );
+    }
+    const plugin = getExecutor(template.executor.kind);
+    if (!plugin) {
+      throw new ScheduleError(
+        locale === "zh" ? "这种执行方式还不能导入" : "This executor cannot be imported yet",
+        400,
+      );
+    }
+
+    const common = {
+      userId,
+      title: template.title,
+      ...(options.linkedSurfaces ? { linkedSurfaces: options.linkedSurfaces } : {}),
+      createdBy: { kind: "template" as const },
+      triggers: template.triggers.map(taskTriggerToScheduleTrigger),
+      unattendedAck: options.unattendedAck,
+      locale,
+    };
+    const created = !plugin.requiresProvider
+      ? this.create({
+          ...common,
+          executionMode: "script",
+          command: template.executor.kind === "code" ? template.executor.command : "",
+          prompt: description,
+        })
+      : this.create({
+          ...common,
+          executionMode: "agent",
+          command: "",
+          prompt: template.executor.kind === "model" ? template.executor.prompt : "",
+          model:
+            template.executor.kind === "model"
+              ? {
+                  mode: "fixed",
+                  ref: {
+                    templateId: template.executor.modelBinding.provider.templateId,
+                    modelId: template.executor.modelBinding.provider.modelId,
+                  },
+                }
+              : { mode: "inherit" },
+        });
+    try {
+      for (const file of files) {
+        this.writeBundleFile(userId, created.id, file.path, file.bytes, locale);
+      }
+      return this.get(userId, created.id, locale);
+    } catch (error) {
+      this.delete(userId, created.id, locale);
+      throw error;
+    }
+  }
+
+  /** 将二进制字节写入任务常驻目录 `home/<relPath>`（校验上限与路径安全）。 */
   writeBundleFile(
     userId: string,
     scheduleId: string,
@@ -694,7 +959,8 @@ export class ScheduleStore {
     if (bytes.length > MAX_SCHEDULE_SINGLE_FILE_BYTES) {
       throw new ScheduleError(t("schedule.fileTooLarge", locale), 400);
     }
-    const root = path.resolve(this.filesRoot(userId, scheduleId));
+    this.ensureHomeFromLegacyFiles(userId, scheduleId);
+    const root = path.resolve(this.homeRoot(userId, scheduleId));
     const dest = path.resolve(root, normalized);
     if (!isInside(root, dest) || dest === root) {
       throw new ScheduleError(t("schedule.fileInvalidPath", locale), 400);
@@ -706,7 +972,7 @@ export class ScheduleStore {
   }
 
   /**
-   * 将同机常规文件或目录快照拷入任务配置文件夹 `files/`。
+   * 将同机常规文件或目录快照拷入任务常驻目录 `home/`。
    * 拒绝符号链接、敏感系统路径、超文件数与超总大小。
    */
   copyIntoBundle(
@@ -772,7 +1038,8 @@ export class ScheduleStore {
     }
 
     this.assertBundleQuota(userId, scheduleId, pendingCopies, locale);
-    const root = path.resolve(this.filesRoot(userId, scheduleId));
+    this.ensureHomeFromLegacyFiles(userId, scheduleId);
+    const root = path.resolve(this.homeRoot(userId, scheduleId));
     const written: ScheduleFileEntry[] = [];
     for (const item of pendingCopies) {
       const dest = path.resolve(root, item.relPath);
@@ -786,11 +1053,12 @@ export class ScheduleStore {
     return written;
   }
 
-  /** 从任务配置文件夹移除指定依赖文件，并顺手收掉空子目录。 */
+  /** 从任务常驻目录移除指定文件，并顺手收掉空子目录。 */
   deleteFile(userId: string, scheduleId: string, relPath: string, locale: UiLocale = "zh"): void {
     this.get(userId, scheduleId, locale);
     const normalized = normalizeScheduleBundlePath(relPath, locale);
-    const root = path.resolve(this.filesRoot(userId, scheduleId));
+    this.ensureHomeFromLegacyFiles(userId, scheduleId);
+    const root = path.resolve(this.homeRoot(userId, scheduleId));
     const target = path.resolve(root, normalized);
     if (!isInside(root, target) || target === root) {
       throw new ScheduleError(t("schedule.fileInvalidPath", locale), 400);
@@ -822,8 +1090,8 @@ export class ScheduleStore {
   }
 
   /**
-   * 每次运行前将 `tasks/<id>/files/` 快照复制到 `runs/<runId>/workspace/ATTACHMENTS/`，
-   * 既保证单次运行在 `processCwd` 内合法读取/执行，又保护任务配置母本不被运行期改写。
+   * 模型型任务：把 home 快照按相对路径投影进本次 run 工作区根。
+   * 与脚本 cwd=home/ 同一套相对路径，不再拷进 ATTACHMENTS/。
    */
   stageFilesIntoRunWorkspace(
     userId: string,
@@ -832,15 +1100,66 @@ export class ScheduleStore {
   ): ScheduleFileEntry[] {
     const files = this.listFiles(userId, scheduleId);
     if (files.length === 0) return [];
-    const attachmentsDir = path.join(this.runWorkspaceDir(userId, scheduleId, runId), "ATTACHMENTS");
-    fs.mkdirSync(attachmentsDir, { recursive: true });
+    const workspaceDir = this.runWorkspaceDir(userId, scheduleId, runId);
+    fs.mkdirSync(workspaceDir, { recursive: true });
     for (const file of files) {
-      const dest = path.resolve(attachmentsDir, file.path);
-      if (!isInside(attachmentsDir, dest) || dest === attachmentsDir) continue;
+      const dest = path.resolve(workspaceDir, file.path);
+      if (!isInside(workspaceDir, dest) || dest === workspaceDir) continue;
       fs.mkdirSync(path.dirname(dest), { recursive: true });
       fs.copyFileSync(file.fullPath, dest);
     }
     return files;
+  }
+
+  /** 用已校验的会话暂存目录整树替换任务 `home/`。 */
+  replaceHomeFromDirectory(
+    userId: string,
+    scheduleId: string,
+    sourceDir: string,
+    locale: UiLocale = "zh",
+  ): ScheduleFileEntry[] {
+    this.get(userId, scheduleId, locale);
+    const source = path.resolve(sourceDir);
+    let stat: fs.Stats;
+    try {
+      stat = fs.lstatSync(source);
+    } catch {
+      throw new ScheduleError(t("schedule.fileInvalidPath", locale), 400);
+    }
+    if (!stat.isDirectory() || stat.isSymbolicLink()) {
+      throw new ScheduleError(t("schedule.fileInvalidPath", locale), 400);
+    }
+    assertRegularTreeWithinLimits(source, locale);
+    replaceTree(source, this.homeRoot(userId, scheduleId));
+    return this.listFiles(userId, scheduleId);
+  }
+
+  /** 用已校验的会话文件快照整树替换任务 `home/`（旧 workspaceFiles 兼容）。 */
+  replaceHomeFromFiles(
+    userId: string,
+    scheduleId: string,
+    files: readonly { sourceAbsPath: string; targetRelPath: string }[],
+    locale: UiLocale = "zh",
+  ): ScheduleFileEntry[] {
+    this.get(userId, scheduleId, locale);
+    const home = this.homeRoot(userId, scheduleId);
+    const temp = `${home}.${process.pid}.${Date.now()}.tmp`;
+    fs.rmSync(temp, { recursive: true, force: true });
+    fs.mkdirSync(temp, { recursive: true });
+    try {
+      for (const file of files) {
+        const target = path.resolve(temp, normalizeScheduleBundlePath(file.targetRelPath, locale));
+        if (!isInside(temp, target) || target === temp) {
+          throw new ScheduleError(t("schedule.fileInvalidPath", locale), 400);
+        }
+        copyTreeOrFile(file.sourceAbsPath, target);
+      }
+      assertRegularTreeWithinLimits(temp, locale);
+      replaceTree(temp, home);
+    } finally {
+      fs.rmSync(temp, { recursive: true, force: true });
+    }
+    return this.listFiles(userId, scheduleId);
   }
 
   private assertBundleQuota(
@@ -886,6 +1205,7 @@ export class ScheduleStore {
               const patched: ScheduleRunMeta = {
                 ...meta,
                 status: "failed",
+                outcome: "failed",
                 error: meta.error || interruptedText,
                 notified: true,
                 finishedAt: nowIso,
@@ -954,6 +1274,7 @@ export class ScheduleStore {
     scheduleTitle: string;
     runId: string;
     status: "completed" | "failed";
+    outcome?: "completed" | "failed" | "skipped" | "attention";
     summary: string | null;
     error: string | null;
     finishedAt: string;
@@ -963,6 +1284,7 @@ export class ScheduleStore {
       scheduleTitle: string;
       runId: string;
       status: "completed" | "failed";
+      outcome?: "completed" | "failed" | "skipped" | "attention";
       summary: string | null;
       error: string | null;
       finishedAt: string;
@@ -979,6 +1301,7 @@ export class ScheduleStore {
           scheduleTitle: schedule.title,
           runId: run.id,
           status: run.status,
+          ...(run.outcome ? { outcome: run.outcome } : {}),
           summary: run.summary,
           error: run.error,
           finishedAt: run.finishedAt ?? run.startedAt,
@@ -1000,20 +1323,129 @@ export class ScheduleStore {
   }
 }
 
-function validateScope(scope: ScheduleScope): ScheduleScope {
-  if (!scope || typeof scope !== "object") {
-    throw new ScheduleError("无效的任务归属配置", 400);
+function isDirectoryEmpty(root: string): boolean {
+  if (!fs.existsSync(root)) return true;
+  try {
+    return fs.readdirSync(root).length === 0;
+  } catch {
+    return true;
   }
-  if (scope.type === "agent") {
-    const agentId = assertSafeId(scope.agentId ?? "", "agentId");
-    return { type: "agent", agentId };
+}
+
+function copyTree(source: string, destination: string): void {
+  fs.mkdirSync(destination, { recursive: true });
+  for (const entry of fs.readdirSync(source, { withFileTypes: true })) {
+    copyTreeOrFile(path.join(source, entry.name), path.join(destination, entry.name));
   }
-  if (scope.type === "group") {
-    const groupId = assertSafeId(scope.groupId ?? "", "groupId");
-    const executorAgentId = assertSafeId(scope.executorAgentId ?? "", "executorAgentId");
-    return { type: "group", groupId, executorAgentId };
+}
+
+function copyTreeOrFile(source: string, destination: string): void {
+  const stat = fs.lstatSync(source);
+  if (stat.isSymbolicLink()) {
+    throw new ScheduleError("任务文件不能包含符号链接", 400);
   }
-  throw new ScheduleError("未知的任务归属类型", 400);
+  if (stat.isDirectory()) {
+    copyTree(source, destination);
+    return;
+  }
+  if (stat.isFile()) {
+    fs.mkdirSync(path.dirname(destination), { recursive: true });
+    fs.copyFileSync(source, destination);
+    return;
+  }
+  throw new ScheduleError("任务文件类型不受支持", 400);
+}
+
+function replaceTree(source: string, destination: string): void {
+  const temp = `${destination}.${process.pid}.${Date.now()}.replace`;
+  fs.rmSync(temp, { recursive: true, force: true });
+  try {
+    copyTree(source, temp);
+    fs.rmSync(destination, { recursive: true, force: true });
+    fs.renameSync(temp, destination);
+  } finally {
+    fs.rmSync(temp, { recursive: true, force: true });
+  }
+}
+
+function assertRegularTreeWithinLimits(root: string, locale: UiLocale): void {
+  let count = 0;
+  let totalBytes = 0;
+  const walk = (dir: string) => {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, entry.name);
+      const stat = fs.lstatSync(full);
+      if (stat.isSymbolicLink()) {
+        throw new ScheduleError(t("schedule.fileInvalidPath", locale), 400);
+      }
+      if (stat.isDirectory()) {
+        walk(full);
+        continue;
+      }
+      if (!stat.isFile() || stat.size > MAX_SCHEDULE_SINGLE_FILE_BYTES) {
+        throw new ScheduleError(t("schedule.fileTooLarge", locale), 400);
+      }
+      count += 1;
+      totalBytes += stat.size;
+      if (count > MAX_SCHEDULE_FILES || totalBytes > MAX_SCHEDULE_TOTAL_FILES_BYTES) {
+        throw new ScheduleError(
+          count > MAX_SCHEDULE_FILES
+            ? t("schedule.fileLimitExceeded", locale)
+            : t("schedule.fileTooLarge", locale),
+          400,
+        );
+      }
+    }
+  };
+  walk(root);
+}
+
+function validateCreatedBy(createdBy: ScheduleCreatedBy): ScheduleCreatedBy {
+  if (!createdBy || typeof createdBy !== "object") {
+    throw new ScheduleError("无效的任务创建归因", 400);
+  }
+  if (
+    createdBy.kind !== "agent" &&
+    createdBy.kind !== "user" &&
+    createdBy.kind !== "template"
+  ) {
+    throw new ScheduleError("无效的任务创建归因", 400);
+  }
+  const agentId = typeof createdBy.agentId === "string" ? createdBy.agentId.trim() : "";
+  return {
+    kind: createdBy.kind,
+    ...(agentId ? { agentId: assertSafeId(agentId, "createdBy.agentId") } : {}),
+  };
+}
+
+/** 展示挂靠可选。未传视为不挂靠；传入则必须是合法数组。 */
+function validateLinkedSurfaces(
+  linkedSurfaces: readonly ScheduleLinkedSurface[] | undefined,
+): ScheduleLinkedSurface[] {
+  if (linkedSurfaces === undefined) return [];
+  if (!Array.isArray(linkedSurfaces)) {
+    throw new ScheduleError("无效的任务展示挂靠", 400);
+  }
+  const out: ScheduleLinkedSurface[] = [];
+  const seen = new Set<string>();
+  for (const surface of linkedSurfaces) {
+    if (!surface || typeof surface !== "object") {
+      throw new ScheduleError("无效的任务展示挂靠", 400);
+    }
+    const normalized =
+      surface.type === "agent"
+        ? ({ type: "agent", agentId: assertSafeId(surface.agentId ?? "", "linkedSurfaces.agentId") } as const)
+        : surface.type === "group"
+          ? ({ type: "group", groupId: assertSafeId(surface.groupId ?? "", "linkedSurfaces.groupId") } as const)
+          : null;
+    if (!normalized) throw new ScheduleError("无效的任务展示挂靠", 400);
+    const key = `${normalized.type}:${normalized.type === "agent" ? normalized.agentId : normalized.groupId}`;
+    if (!seen.has(key)) {
+      seen.add(key);
+      out.push(normalized);
+    }
+  }
+  return out;
 }
 
 function validateModelSpec(spec: ScheduleModelSpec): ScheduleModelSpec {
@@ -1038,6 +1470,43 @@ function validateModelSpec(spec: ScheduleModelSpec): ScheduleModelSpec {
     };
   }
   throw new ScheduleError("无效的模型配置模式", 400);
+}
+
+function copyTaskTrigger(trigger: TaskTrigger): TaskTrigger {
+  if (trigger.type === "manual") return { type: "manual" };
+  if (trigger.type === "condition") {
+    return { type: "condition", command: trigger.command, interval: trigger.interval };
+  }
+  return {
+    type: "schedule",
+    kind: trigger.kind,
+    expr: trigger.expr,
+    timezone: trigger.timezone,
+  };
+}
+
+function taskTriggerToScheduleTrigger(trigger: unknown): ScheduleTrigger {
+  if (!trigger || typeof trigger !== "object" || Array.isArray(trigger)) {
+    throw new ScheduleError("自动任务触发规则不正确", 400);
+  }
+  const record = trigger as Record<string, unknown>;
+  if (record.type === "manual") return { kind: "manual" };
+  if (
+    record.type === "condition" &&
+    typeof record.command === "string" &&
+    typeof record.interval === "string"
+  ) {
+    return { kind: "condition", command: record.command, interval: record.interval };
+  }
+  if (
+    record.type === "schedule" &&
+    (record.kind === "cron" || record.kind === "interval") &&
+    typeof record.expr === "string" &&
+    typeof record.timezone === "string"
+  ) {
+    return { kind: record.kind, expr: record.expr, timezone: record.timezone };
+  }
+  throw new ScheduleError("自动任务触发规则不正确", 400);
 }
 
 export function normalizeScheduleBundlePath(raw: string, locale: UiLocale = "zh"): string {

@@ -212,7 +212,7 @@ it("group-holder and group-delegation isolate member .pi surfaces while sharing 
   }
 });
 
-it("schedule binds exclusively to run workspace, materializes .pi without symlinked .pi root, and blocks private cwd", async () => {
+it("schedule run workspace does not materialize the agent .pi package", async () => {
   const privateMount = fs.mkdtempSync(path.join(os.tmpdir(), "agentup-sched-priv-mount-"));
   try {
     const visit = makeAgentVisit("weather", {
@@ -232,17 +232,18 @@ it("schedule binds exclusively to run workspace, materializes .pi without symlin
     });
     materializeWorkspaceBinding(binding, { visit, templateId: "codebuddy-sdk" });
 
-    expect(binding.surface).toBe("materialize-run");
+    expect(binding.surface).toBe("task-runner");
     expect(binding.processCwd).toBe(runWorkspace);
+    expect(binding.packageRoot).toBe(runWorkspace);
     expect(binding.layoutRoot).toBe(runWorkspace);
     expect(binding.deliveryRoot).toBe(runWorkspace);
     expect(binding.sessionDir).toBe(runSessions);
-    expect(binding.agentDir).toBe(path.join(visit.root, ".runtime"));
+    expect(binding.agentDir).toBe(path.join(runSessions, ".agent"));
 
-    // .pi 必须是真实目录而非整树软链，修改 run 侧 mcp.json 不污染包目录
-    expect(fs.lstatSync(path.join(runWorkspace, ".pi")).isSymbolicLink()).toBe(false);
-    fs.writeFileSync(path.join(runWorkspace, ".pi", "mcp.json"), "{}", "utf8");
+    // 不把 Agent 包的 .pi 拷进 run，包内技能与 mcp 保持原样
+    expect(fs.existsSync(path.join(runWorkspace, ".pi"))).toBe(false);
     expect(fs.readFileSync(path.join(visit.root, "cwd", ".pi", "mcp.json"), "utf8")).toContain("weather-api");
+    expect(fs.existsSync(path.join(visit.root, "cwd", ".pi", "skills", "check-rain", "SKILL.md"))).toBe(true);
 
     const tools = bindFsTools(
       binding.processCwd,
@@ -260,8 +261,8 @@ it("schedule binds exclusively to run workspace, materializes .pi without symlin
       write.execute("s2", { path: path.join(visit.root, "cwd", "ARTIFACT", "leak.md"), content: "x" }),
     ).rejects.toThrow("路径超出允许范围");
     await expect(
-      write.execute("s3", { path: ".pi/skills/check-rain/SKILL.md", content: "tamper" }),
-    ).rejects.toThrow("该目录只读");
+      write.execute("s3", { path: path.join(visit.root, "cwd", ".pi", "skills", "check-rain", "SKILL.md"), content: "tamper" }),
+    ).rejects.toThrow("路径超出允许范围");
     expect(allowedPathsForBinding(binding, visit)).not.toContain(fs.realpathSync(privateMount));
   } finally {
     fs.rmSync(privateMount, { recursive: true, force: true });

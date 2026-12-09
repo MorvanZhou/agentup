@@ -149,10 +149,14 @@ function stripMarkdownNoise(raw: string): string {
 export function scheduleBannerCopy(input: {
   scheduleTitle: string;
   status: "completed" | "failed";
+  outcome?: "completed" | "failed" | "skipped" | "attention";
   summary?: string | null;
   error?: string | null;
 }): { title: string; body: string } {
   const title = input.scheduleTitle.trim() || t("navSchedules");
+  if (input.outcome === "attention") {
+    return { title, body: clipBannerBody(t("scheduleBannerAttention")) };
+  }
   if (input.status === "failed") {
     const reason = stripMarkdownNoise(input.error ?? "") || t("schedulesStatusFailed");
     return { title, body: clipBannerBody(tf("scheduleBannerFailed", { reason })) };

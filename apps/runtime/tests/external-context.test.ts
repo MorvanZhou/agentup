@@ -149,6 +149,10 @@ it("append 含 AgentUp Preview 指引（MCP 全名，无 Pi bg_run）", () => {
   // Computer Use 读屏：inline image，禁 OS 截屏旁路（与 API usage-prompt 对齐）
   expect(append).toContain("inline image");
   expect(append).toContain("screencapture");
+  // 定时任务：需登录态 Browser Use 时走 agent，禁止 script 抠 Cookie / 自起无头
+  expect(append).toContain("mcp__agentup__propose_task");
+  expect(append).toContain("logged-in Browser Use");
+  expect(append).toContain("do not scrape cookies");
   expect(append).not.toContain("bg_run");
   // 指引只用 MCP 全名，不出现裸 Pi 工具调用说法
   expect(append).not.toContain("call `present_preview`");

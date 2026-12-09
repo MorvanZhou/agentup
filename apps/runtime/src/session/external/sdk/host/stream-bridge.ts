@@ -19,6 +19,7 @@ import { transcriptToPrompt } from "./prompt.js";
 import { resultFromSdkMessage } from "./result.js";
 import { externalContextOf } from "./context-of.js";
 import {
+  AGENT_SDK_FIRST_EVENT_TIMEOUT_MS,
   AGENT_SDK_TURN_TIMEOUT_MS,
   type AgentSdkStreamContext,
 } from "./types.js";
@@ -64,9 +65,12 @@ export function createAgentSdkStreamSimple(ctx: AgentSdkStreamContext): AgentSdk
     else signal?.addEventListener("abort", onAbort, { once: true });
     // 空闲超时：每条 SDK 消息续命，与 runExternalTurn 同语义
     const timeoutMs = ctx.turnTimeoutMs ?? AGENT_SDK_TURN_TIMEOUT_MS;
+    const firstEventMs = AGENT_SDK_FIRST_EVENT_TIMEOUT_MS;
     let timer: ReturnType<typeof setTimeout> | undefined;
-    let settleIdle: ((value: "timeout") => void) | undefined;
-    const idleGuard = new Promise<"timeout">((resolve) => {
+    let firstTimer: ReturnType<typeof setTimeout> | undefined;
+    let sawMessage = false;
+    let settleIdle: ((value: "timeout" | "first_timeout") => void) | undefined;
+    const idleGuard = new Promise<"timeout" | "first_timeout">((resolve) => {
       settleIdle = resolve;
     });
     const bumpIdle = () => {
@@ -74,6 +78,10 @@ export function createAgentSdkStreamSimple(ctx: AgentSdkStreamContext): AgentSdk
       timer = setTimeout(() => settleIdle?.("timeout"), timeoutMs);
     };
     bumpIdle();
+    // 首包更短：无事件时走 network，避免干等 10 分钟
+    firstTimer = setTimeout(() => {
+      if (!sawMessage) settleIdle?.("first_timeout");
+    }, firstEventMs);
     let mcpClose: (() => Promise<void>) | undefined;
     try {
       const state = agentSdkStateOf(ctx.userDataRoot, ctx.templateId);
@@ -130,12 +138,30 @@ export function createAgentSdkStreamSimple(ctx: AgentSdkStreamContext): AgentSdk
       let result: WorkerResult | null = null;
       const iterate = (async () => {
         for await (const message of handle.messages) {
+          sawMessage = true;
+          if (firstTimer) {
+            clearTimeout(firstTimer);
+            firstTimer = undefined;
+          }
           bumpIdle();
           result = normalize(message);
           if (result) break;
         }
       })();
       const winner = await Promise.race([iterate.then(() => "done" as const), idleGuard]);
+      if (winner === "first_timeout") {
+        controller.abort();
+        handle.abort();
+        await Promise.resolve(handle.close()).catch(() => undefined);
+        finish(
+          stream,
+          partial,
+          failureResult("network", "启动后长时间无输出"),
+          model,
+          ctx,
+        );
+        return;
+      }
       if (winner === "timeout") {
         controller.abort();
         handle.abort();
@@ -175,6 +201,7 @@ export function createAgentSdkStreamSimple(ctx: AgentSdkStreamContext): AgentSdk
       );
     } finally {
       if (timer) clearTimeout(timer);
+      if (firstTimer) clearTimeout(firstTimer);
       signal?.removeEventListener("abort", onAbort);
       void mcpClose?.().catch(() => undefined);
     }

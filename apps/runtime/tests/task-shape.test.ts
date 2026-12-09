@@ -29,7 +29,7 @@ const legacySample: ScheduleRecord = {
   userId: "u1",
   title: "早报",
   enabled: true,
-  scope: { type: "agent", agentId: "personal-assistant" },
+  linkedSurfaces: [{ type: "agent", agentId: "personal-assistant" }],
   executionMode: "agent",
   prompt: "汇总今日待办",
   trigger: { kind: "cron", expr: "0 9 * * *", timezone: "UTC" },
@@ -116,6 +116,7 @@ it("ScheduleStore migrates schedules/ tree into tasks/ with task.json and keeps 
   expect(disk.schemaVersion).toBe(1);
   expect(disk.triggers).toHaveLength(1);
   expect(disk.executor.kind).toBe("model");
+  expect(disk).not.toHaveProperty("scope");
 
   const listed = store.list("u1");
   expect(listed.map((x) => x.id)).toEqual(["sch-1"]);
@@ -139,7 +140,7 @@ it("ScheduleStore persists multiple triggers and nextRunAt uses earliest", () =>
   const created = store.create({
     userId: "u1",
     title: "双触发",
-    scope: { type: "agent", agentId: "personal-assistant" },
+    linkedSurfaces: [{ type: "agent", agentId: "personal-assistant" }],
     prompt: "跑",
     triggers: [
       { kind: "cron", expr: "0 10 * * *", timezone: "UTC" },
@@ -169,7 +170,7 @@ it("ScheduleStore create writes tasks/task.json not schedules/schedule.json", ()
   const created = store.create({
     userId: "u1",
     title: "新建",
-    scope: { type: "agent", agentId: "personal-assistant" },
+    linkedSurfaces: [{ type: "agent", agentId: "personal-assistant" }],
     prompt: "跑一下",
     trigger: { kind: "interval", expr: "30m", timezone: "UTC" },
     model: { mode: "inherit" },

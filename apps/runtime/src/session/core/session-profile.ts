@@ -116,8 +116,9 @@ const PROFILE: Record<ExecutionMode, SessionProfile> = {
     kind: "schedule",
     mode: "schedule",
     session: "fresh",
-    personalSkills: true,
-    personalMcp: true,
+    // 任务绑定 v2：模型任务只用平台宿主工具，不注入私人助理 skills/MCP
+    personalSkills: false,
+    personalMcp: false,
     summary: false,
     artifactPanel: false,
     delegationInbox: false,

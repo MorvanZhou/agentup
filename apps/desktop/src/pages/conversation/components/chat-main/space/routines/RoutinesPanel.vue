@@ -1,11 +1,21 @@
 <script setup lang="ts">
 import {
+  BotIcon,
+  ChevronDownIcon,
   ClockIcon,
   LoaderCircleIcon,
+  MessageSquareIcon,
   PencilIcon,
   PlusIcon,
   Trash2Icon,
 } from "@lucide/vue";
+import {
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuPortal,
+  DropdownMenuRoot,
+  DropdownMenuTrigger,
+} from "reka-ui";
 import { computed, ref, watch } from "vue";
 import { useRouter } from "vue-router";
 
@@ -15,9 +25,13 @@ import type { ScheduleDto } from "../../../../../../shared/api/runtime/schedules
 import AppDialog from "../../../../../../shared/components/AppDialog.vue";
 import AppSwitch from "../../../../../../shared/components/AppSwitch.vue";
 import UiSkeleton from "../../../../../../shared/components/UiSkeleton.vue";
+import { PERSONAL_ASSISTANT_ID } from "../../../../../../shared/model/runtime/runtime";
 import { showToast } from "../../../../../../shared/model/ui/toast";
 import { t, tf, uiLocale } from "../../../../../../shared/model/ui/ui-locale";
+import { setPendingComposerInject } from "../../../../model/composer/pending-composer-inject";
+import { injectInteractionSpaces } from "../../../../model/space/interaction-spaces";
 import { withScheduleFromConversation } from "../../../../../schedules/model/schedule-nav";
+import { buildTaskInjectText } from "../../../../../schedules/model/task-inject-text";
 import {
   formatScheduleStatusLabel,
   formatScheduleTrigger,
@@ -34,7 +48,9 @@ const props = defineProps<{
 const router = useRouter();
 const desktop = useDesktop();
 const api = desktop.api ?? new DesktopApi();
-const { runningScheduleIds, schedulePulseTick } = desktop;
+const { runningScheduleIds, schedulePulseTick, conversations, openAgentChat } = desktop;
+const spaces = injectInteractionSpaces();
+const createMenuOpen = ref(false);
 
 const items = ref<ScheduleDto[]>([]);
 const loading = ref(true);
@@ -48,10 +64,14 @@ const runningSet = computed(() => new Set(runningScheduleIds.value));
 const scopedItems = computed(() =>
   items.value.filter((item) => {
     if (props.groupId) {
-      return item.scope?.type === "group" && item.scope.groupId === props.groupId;
+      return (item.linkedSurfaces ?? []).some(
+        (surface) => surface.type === "group" && surface.groupId === props.groupId,
+      );
     }
     if (props.agentId) {
-      return item.scope?.type === "agent" && item.scope.agentId === props.agentId;
+      return (item.linkedSurfaces ?? []).some(
+        (surface) => surface.type === "agent" && surface.agentId === props.agentId,
+      );
     }
     return false;
   }),
@@ -103,8 +123,20 @@ function scopeQuery(): Record<string, string> {
 }
 
 function goCreate(): void {
+  createMenuOpen.value = false;
   // from=conversation：详情/编辑页返回键回对话区
   void router.push({ name: "schedules-new", query: scopeQuery() });
+}
+
+/** 与任务列表页一致：打开小A，预填创建前缀，不自动发送 */
+function goCreateWithAgent(): void {
+  createMenuOpen.value = false;
+  const prefix = t("schedulesCreateWithAgentPrefix");
+  setPendingComposerInject({ kind: "agent", agentId: PERSONAL_ASSISTANT_ID }, prefix);
+  const agent = conversations.value.find((item) => item.agentId === PERSONAL_ASSISTANT_ID);
+  if (agent) openAgentChat(agent);
+  spaces?.collapse();
+  void router.push({ name: "conversation" });
 }
 
 function openDetail(scheduleId: string): void {
@@ -113,6 +145,25 @@ function openDetail(scheduleId: string): void {
     params: { scheduleId },
     query: withScheduleFromConversation(),
   });
+}
+
+/** 把任务摘要注入本会话 Composer，收起互动列让用户继续用对话改 */
+function improveInChat(item: ScheduleDto): void {
+  const text = buildTaskInjectText(item);
+  if (props.groupId) {
+    setPendingComposerInject({ kind: "group", groupId: props.groupId }, text);
+  } else if (props.agentId) {
+    setPendingComposerInject({ kind: "agent", agentId: props.agentId }, text);
+  } else {
+    const surface = item.linkedSurfaces?.[0];
+    if (surface?.type === "group") {
+      setPendingComposerInject({ kind: "group", groupId: surface.groupId }, text);
+    } else {
+      const agentId = surface?.type === "agent" ? surface.agentId : PERSONAL_ASSISTANT_ID;
+      setPendingComposerInject({ kind: "agent", agentId }, text);
+    }
+  }
+  spaces?.collapse();
 }
 
 function openEdit(scheduleId: string): void {
@@ -173,14 +224,56 @@ async function confirmDelete(): Promise<void> {
   <div class="flex h-full min-h-0 flex-col bg-paper text-foreground">
     <div class="flex shrink-0 items-center gap-2 border-b border-rule px-3 py-2">
       <h2 class="m-0 min-w-0 flex-1 truncate text-sm font-semibold">{{ t("spaceKindRoutines") }}</h2>
-      <button
-        type="button"
-        class="inline-flex min-h-8 items-center gap-1.5 rounded-lg bg-accent px-2.5 text-sm font-semibold text-white outline-none transition duration-200 hover:bg-accent-deep focus-visible:ring-2 focus-visible:ring-accent/40"
-        @click="goCreate"
-      >
-        <PlusIcon class="size-3.5" aria-hidden="true" />
-        {{ t("spaceRoutinesNew") }}
-      </button>
+      <!-- 新建：主按钮手动创建 + 下拉可选让小A帮忙（对齐任务列表页） -->
+      <div class="flex overflow-hidden rounded-lg bg-accent">
+        <button
+          type="button"
+          data-testid="routines-create-button"
+          class="inline-flex min-h-8 items-center gap-1.5 px-2.5 text-sm font-semibold text-white outline-none transition hover:bg-accent-deep focus-visible:ring-2 focus-visible:ring-accent/40"
+          @click="goCreate"
+        >
+          <PlusIcon class="size-3.5" aria-hidden="true" />
+          {{ t("spaceRoutinesNew") }}
+        </button>
+        <DropdownMenuRoot v-model:open="createMenuOpen">
+          <DropdownMenuTrigger
+            data-testid="routines-create-menu"
+            class="inline-flex min-h-8 w-8 items-center justify-center border-l border-white/25 text-white outline-none transition hover:bg-accent-deep focus-visible:ring-2 focus-visible:ring-accent/40"
+            :aria-label="t('schedulesCreateMore')"
+            @keydown.enter.prevent.stop
+          >
+            <ChevronDownIcon
+              class="size-3.5 transition"
+              :class="createMenuOpen ? 'rotate-180' : ''"
+              aria-hidden="true"
+            />
+          </DropdownMenuTrigger>
+          <DropdownMenuPortal>
+            <DropdownMenuContent
+              align="end"
+              :side-offset="6"
+              class="z-50 min-w-48 rounded-lg border border-rule bg-paper p-1 text-foreground shadow-md"
+            >
+              <DropdownMenuItem
+                data-testid="routines-create-manual"
+                class="flex min-h-8 cursor-pointer items-center gap-2 rounded-md px-2 text-sm outline-none transition data-[highlighted]:bg-muted"
+                @select="goCreate"
+              >
+                <PlusIcon class="size-3.5 shrink-0" aria-hidden="true" />
+                <span>{{ t("schedulesCreateManual") }}</span>
+              </DropdownMenuItem>
+              <DropdownMenuItem
+                data-testid="routines-create-with-agent"
+                class="flex min-h-8 cursor-pointer items-center gap-2 rounded-md px-2 text-sm outline-none transition data-[highlighted]:bg-muted"
+                @select="goCreateWithAgent"
+              >
+                <BotIcon class="size-3.5 shrink-0" aria-hidden="true" />
+                <span>{{ t("schedulesCreateWithAgent") }}</span>
+              </DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenuPortal>
+        </DropdownMenuRoot>
+      </div>
     </div>
 
     <div
@@ -240,6 +333,17 @@ async function confirmDelete(): Promise<void> {
           </div>
         </button>
         <div class="mt-2 flex items-center justify-end gap-1">
+          <!-- 气泡：注入 Composer，让当前 Agent 继续改任务 -->
+          <button
+            type="button"
+            data-testid="routines-improve-in-chat"
+            class="grid size-7 place-items-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground"
+            :aria-label="t('schedulesImproveInChat')"
+            :title="t('schedulesImproveInChat')"
+            @click="improveInChat(item)"
+          >
+            <MessageSquareIcon class="size-3.5" aria-hidden="true" />
+          </button>
           <button
             type="button"
             class="grid size-7 place-items-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground"

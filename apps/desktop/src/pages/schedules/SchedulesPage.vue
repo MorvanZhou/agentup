@@ -1,23 +1,36 @@
 <script setup lang="ts">
 import {
+  BotIcon,
+  ChevronDownIcon,
   ClockIcon,
+  DownloadIcon,
   EllipsisIcon,
+  FileUpIcon,
   InfoIcon,
   LoaderCircleIcon,
+  MessageSquareIcon,
   PencilIcon,
   PlayIcon,
   PlusIcon,
   Trash2Icon,
   XIcon,
 } from "@lucide/vue";
+import {
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuPortal,
+  DropdownMenuRoot,
+  DropdownMenuTrigger,
+} from "reka-ui";
 import { computed, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
 
 import { useDesktop } from "../../app/desktop";
+import { setPendingComposerInject } from "../conversation/model/composer/pending-composer-inject";
 import { unreadLabel } from "../conversation/model/sidebar/conversation-row";
 import { DesktopApi } from "../../shared/api/runtime";
 import type { GroupRoom } from "../../shared/api/runtime/groups";
-import type { ScheduleDto } from "../../shared/api/runtime/schedules";
+import type { ScheduleDto, TaskTemplateDto } from "../../shared/api/runtime/schedules";
 import AppDialog from "../../shared/components/AppDialog.vue";
 import AppDropdownMenu, {
   type AppDropdownItem,
@@ -27,9 +40,11 @@ import GroupAvatar from "../../shared/components/avatar/GroupAvatar.vue";
 import AppSwitch from "../../shared/components/AppSwitch.vue";
 import PageChromeHeader from "../../shared/components/PageChromeHeader.vue";
 import UiSkeleton from "../../shared/components/UiSkeleton.vue";
+import { PERSONAL_ASSISTANT_ID } from "../../shared/model/runtime/runtime";
 import { showToast } from "../../shared/model/ui/toast";
 import { t, tf, uiLocale } from "../../shared/model/ui/ui-locale";
 import { readScheduleUnread } from "./model/schedule-unread";
+import { buildTaskInjectText } from "./model/task-inject-text";
 import {
   formatScheduleStatusLabel,
   formatScheduleTimestamp,
@@ -47,7 +62,10 @@ const {
   runningScheduleIds,
   schedulePulseTick,
   unread,
+  openAgentChat,
 } = desktop;
+
+const createMenuOpen = ref(false);
 
 const items = ref<ScheduleDto[]>([]);
 const localGroups = ref<GroupRoom[]>([]);
@@ -56,8 +74,18 @@ const loadError = ref("");
 const tabFilter = ref<"all" | "agent" | "group">("all");
 const togglingIds = ref<Set<string>>(new Set());
 const testingIds = ref<Set<string>>(new Set());
+/** 列表行导出中：按 id 禁用菜单项，避免连点打出多份 zip */
+const exportingIds = ref<Set<string>>(new Set());
 const pendingDelete = ref<ScheduleDto | null>(null);
 const deleting = ref(false);
+const templateInputRef = ref<HTMLInputElement | null>(null);
+const importingTemplate = ref(false);
+/** 待确认的导入：zip 是权威包，json 只兼容旧 files[] 模板一次。 */
+const pendingTemplate = ref<
+  | { kind: "zip"; title: string; bytes: ArrayBuffer }
+  | { kind: "json"; title: string; template: TaskTemplateDto }
+  | null
+>(null);
 
 // 从路由 query 读取单聊或群聊上下文筛选
 const queryAgentId = computed(() =>
@@ -82,17 +110,34 @@ const allGroups = computed(() =>
 
 const runningSet = computed(() => new Set(runningScheduleIds.value));
 
+/** 列表只按展示挂靠筛选；旧 scope 已在解析响应时投影进来。 */
+function appearsOnAgent(item: ScheduleDto, agentId: string): boolean {
+  return (item.linkedSurfaces ?? []).some(
+    (surface) => surface.type === "agent" && surface.agentId === agentId,
+  );
+}
+
+function appearsOnGroup(item: ScheduleDto, groupId: string): boolean {
+  return (item.linkedSurfaces ?? []).some(
+    (surface) => surface.type === "group" && surface.groupId === groupId,
+  );
+}
+
 // 筛选后的列表：兼顾路由精确会话筛选与顶部分类切换
 const filteredItems = computed(() => {
   return items.value.filter((item) => {
     if (queryAgentId.value) {
-      return item.scope?.type === "agent" && item.scope.agentId === queryAgentId.value;
+      return appearsOnAgent(item, queryAgentId.value);
     }
     if (queryGroupId.value) {
-      return item.scope?.type === "group" && item.scope.groupId === queryGroupId.value;
+      return appearsOnGroup(item, queryGroupId.value);
     }
-    if (tabFilter.value === "agent") return item.scope?.type === "agent";
-    if (tabFilter.value === "group") return item.scope?.type === "group";
+    if (tabFilter.value === "agent") {
+      return (item.linkedSurfaces ?? []).some((surface) => surface.type === "agent");
+    }
+    if (tabFilter.value === "group") {
+      return (item.linkedSurfaces ?? []).some((surface) => surface.type === "group");
+    }
     return true;
   });
 });
@@ -169,10 +214,84 @@ function clearSpecificFilter(): void {
 }
 
 function goCreate(): void {
+  createMenuOpen.value = false;
   const query: Record<string, string> = {};
   if (queryAgentId.value) query.agentId = queryAgentId.value;
   else if (queryGroupId.value) query.groupId = queryGroupId.value;
   void router.push({ name: "schedules-new", query });
+}
+
+/** 打开小A，预填「帮我创建任务」前缀，由用户补充要求后发送 */
+function goCreateWithAgent(): void {
+  createMenuOpen.value = false;
+  const prefix = t("schedulesCreateWithAgentPrefix");
+  setPendingComposerInject({ kind: "agent", agentId: PERSONAL_ASSISTANT_ID }, prefix);
+  const agent = conversations.value.find((item) => item.agentId === PERSONAL_ASSISTANT_ID);
+  if (agent) openAgentChat(agent);
+  void router.push({ name: "conversation" });
+}
+
+/** 自动任务包仅交给本机 runtime 导入；默认不挂靠到某个对话或群聊。 */
+function openTemplatePicker(): void {
+  if (importingTemplate.value) return;
+  templateInputRef.value?.click();
+}
+
+async function importTemplateFile(event: Event): Promise<void> {
+  const input = event.target as HTMLInputElement;
+  const file = input.files?.[0];
+  input.value = "";
+  if (!file || importingTemplate.value) return;
+  try {
+    const bytes = await file.arrayBuffer();
+    const head = new Uint8Array(bytes.slice(0, 2));
+    // PK 头 = zip 任务包
+    if (head.length >= 2 && head[0] === 0x50 && head[1] === 0x4b) {
+      const title = file.name.replace(/\.task-template\.zip$/i, "").replace(/\.zip$/i, "") || file.name;
+      pendingTemplate.value = { kind: "zip", title, bytes };
+      return;
+    }
+    const template = JSON.parse(new TextDecoder().decode(bytes)) as TaskTemplateDto;
+    if (!template || template.schemaVersion !== 1 || !Array.isArray(template.files)) {
+      throw new Error(t("schedulesTemplateLegacyRejected"));
+    }
+    pendingTemplate.value = { kind: "json", title: template.title, template };
+  } catch (err) {
+    showToast(err instanceof Error ? err.message : t("schedulesTemplateLegacyRejected"), "error");
+  }
+}
+
+/** 市场安装等同创建任务；二次确认后才传无人值守授权。 */
+async function confirmImportTemplate(): Promise<void> {
+  const cur = session.value;
+  const template = pendingTemplate.value;
+  if (!cur || !template || importingTemplate.value) return;
+  importingTemplate.value = true;
+  try {
+    const created =
+      template.kind === "zip"
+        ? await api.importTaskTemplateZip(
+            cur.token,
+            cur.userId,
+            template.bytes,
+            { unattendedAck: true },
+            uiLocale.value,
+          )
+        : await api.importTaskTemplate(
+            cur.token,
+            cur.userId,
+            template.template,
+            { unattendedAck: true },
+            uiLocale.value,
+          );
+    pendingTemplate.value = null;
+    showToast(t("schedulesTemplateImported"), "success");
+    openDetail(created.id);
+  } catch (err) {
+    showToast(err instanceof Error ? err.message : t("schedulesTemplateImportFailed"), "error");
+  } finally {
+    importingTemplate.value = false;
+  }
 }
 
 function openDetail(scheduleId: string): void {
@@ -204,6 +323,11 @@ function rowMenuItems(item: ScheduleDto): AppDropdownItem[] {
   return [
     { id: "edit", label: t("schedulesEdit"), icon: PencilIcon },
     {
+      id: "improve",
+      label: t("schedulesImproveInChat"),
+      icon: MessageSquareIcon,
+    },
+    {
       id: "test",
       label:
         testingIds.value.has(item.id) || isItemRunning(item)
@@ -211,6 +335,14 @@ function rowMenuItems(item: ScheduleDto): AppDropdownItem[] {
           : t("schedulesTest"),
       icon: PlayIcon,
       disabled: testingIds.value.has(item.id) || isItemRunning(item),
+    },
+    {
+      id: "export",
+      label: exportingIds.value.has(item.id)
+        ? t("schedulesTemplateExporting")
+        : t("schedulesTemplateExport"),
+      icon: DownloadIcon,
+      disabled: exportingIds.value.has(item.id),
     },
     {
       id: "delete",
@@ -233,9 +365,33 @@ function onRowMenu(item: ScheduleDto, id: string): void {
     });
     return;
   }
+  if (id === "improve") {
+    improveInChat(item);
+    return;
+  }
+  if (id === "export") {
+    void exportTemplate(item);
+    return;
+  }
   if (id === "delete") {
     pendingDelete.value = item;
   }
+}
+
+/** 列表「让 Agent 修改」：注入归属会话 Composer（不自动发送），与详情页同源 */
+function improveInChat(item: ScheduleDto): void {
+  const text = buildTaskInjectText(item);
+  const surface = item.linkedSurfaces?.[0];
+  if (surface?.type === "group") {
+    setPendingComposerInject({ kind: "group", groupId: surface.groupId }, text);
+    void router.push({ name: "conversation", query: { group: surface.groupId } });
+    return;
+  }
+  const agentId = surface?.type === "agent" ? surface.agentId : PERSONAL_ASSISTANT_ID;
+  setPendingComposerInject({ kind: "agent", agentId }, text);
+  const agent = conversations.value.find((row) => row.agentId === agentId);
+  if (agent) openAgentChat(agent);
+  void router.push({ name: "conversation" });
 }
 
 function itemUnreadBadge(item: ScheduleDto): string {
@@ -261,6 +417,41 @@ async function handleTest(item: ScheduleDto): Promise<void> {
     const cleared = new Set(testingIds.value);
     cleared.delete(item.id);
     testingIds.value = cleared;
+  }
+}
+
+/** 列表行导出可移植任务包：本机下载 .task-template.zip，与详情页同源 */
+async function exportTemplate(item: ScheduleDto): Promise<void> {
+  const cur = session.value;
+  if (!cur || exportingIds.value.has(item.id)) return;
+  const nextSet = new Set(exportingIds.value);
+  nextSet.add(item.id);
+  exportingIds.value = nextSet;
+  try {
+    const packed = await api.exportTaskTemplate(cur.token, cur.userId, item.id, uiLocale.value);
+    const fileCount = packed.fileCount;
+    const blob = new Blob([packed.bytes], { type: "application/zip" });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    const fileStem =
+      (packed.title || item.title || item.id).replace(/[\\/:*?"<>|]+/g, "-").trim() ||
+      "task-template";
+    link.href = url;
+    link.download = `${fileStem}.task-template.zip`;
+    link.click();
+    URL.revokeObjectURL(url);
+    showToast(
+      fileCount > 0
+        ? tf("schedulesTemplateExportedWithFiles", { count: String(fileCount) })
+        : t("schedulesTemplateExported"),
+      "success",
+    );
+  } catch (err) {
+    showToast(err instanceof Error ? err.message : t("schedulesTemplateExportFailed"), "error");
+  } finally {
+    const cleared = new Set(exportingIds.value);
+    cleared.delete(item.id);
+    exportingIds.value = cleared;
   }
 }
 
@@ -322,15 +513,75 @@ function statusBadgeClass(item: ScheduleDto): string {
     <!-- 定时任务主顶栏 -->
     <PageChromeHeader :title="t('schedulesTitle')">
       <template #actions>
+        <!-- 导入自动任务入口 -->
         <button
           type="button"
-          data-testid="schedules-create-button"
-          class="inline-flex min-h-8 items-center gap-1.5 rounded-lg bg-accent px-3 text-sm font-semibold text-white outline-none transition hover:bg-accent-deep focus-visible:ring-2 focus-visible:ring-accent/40"
-          @click="goCreate"
+          data-testid="schedules-import-template-button"
+          class="inline-flex min-h-8 items-center gap-1.5 rounded-lg border border-rule bg-paper px-3 text-sm font-medium text-foreground outline-none transition hover:bg-muted focus-visible:ring-2 focus-visible:ring-accent/40 disabled:opacity-50"
+          :disabled="importingTemplate"
+          @click="openTemplatePicker"
         >
-          <PlusIcon class="size-4" aria-hidden="true" />
-          <span>{{ t("schedulesCreateBtn") }}</span>
+          <FileUpIcon class="size-4" aria-hidden="true" />
+          <span>{{ importingTemplate ? t("schedulesTemplateImporting") : t("schedulesTemplateImport") }}</span>
         </button>
+        <input
+          ref="templateInputRef"
+          type="file"
+          accept=".zip,application/zip,.json,application/json"
+          data-testid="schedules-import-template-input"
+          class="sr-only"
+          @change="importTemplateFile"
+        />
+        <!-- 新建：主按钮手动创建 + 下拉可选 Agent 创建 -->
+        <div class="flex overflow-hidden rounded-lg bg-accent">
+          <button
+            type="button"
+            data-testid="schedules-create-button"
+            class="inline-flex min-h-8 items-center gap-1.5 px-3 text-sm font-semibold text-white outline-none transition hover:bg-accent-deep focus-visible:ring-2 focus-visible:ring-accent/40"
+            @click="goCreate"
+          >
+            <PlusIcon class="size-4" aria-hidden="true" />
+            <span>{{ t("schedulesCreateBtn") }}</span>
+          </button>
+          <DropdownMenuRoot v-model:open="createMenuOpen">
+            <DropdownMenuTrigger
+              data-testid="schedules-create-menu"
+              class="app-no-drag inline-flex min-h-8 w-8 items-center justify-center border-l border-white/25 text-white outline-none transition hover:bg-accent-deep focus-visible:ring-2 focus-visible:ring-accent/40"
+              :aria-label="t('schedulesCreateMore')"
+              @keydown.enter.prevent.stop
+            >
+              <ChevronDownIcon
+                class="size-3.5 transition"
+                :class="createMenuOpen ? 'rotate-180' : ''"
+                aria-hidden="true"
+              />
+            </DropdownMenuTrigger>
+            <DropdownMenuPortal>
+              <DropdownMenuContent
+                align="end"
+                :side-offset="6"
+                class="app-no-drag z-50 min-w-48 rounded-lg border border-rule bg-paper p-1 text-foreground shadow-md"
+              >
+                <DropdownMenuItem
+                  data-testid="schedules-create-manual"
+                  class="flex min-h-8 cursor-pointer items-center gap-2 rounded-md px-2 text-sm outline-none transition data-[highlighted]:bg-muted"
+                  @select="goCreate"
+                >
+                  <PlusIcon class="size-3.5 shrink-0" aria-hidden="true" />
+                  <span>{{ t("schedulesCreateManual") }}</span>
+                </DropdownMenuItem>
+                <DropdownMenuItem
+                  data-testid="schedules-create-with-agent"
+                  class="flex min-h-8 cursor-pointer items-center gap-2 rounded-md px-2 text-sm outline-none transition data-[highlighted]:bg-muted"
+                  @select="goCreateWithAgent"
+                >
+                  <BotIcon class="size-3.5 shrink-0" aria-hidden="true" />
+                  <span>{{ t("schedulesCreateWithAgent") }}</span>
+                </DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenuPortal>
+          </DropdownMenuRoot>
+        </div>
       </template>
     </PageChromeHeader>
 
@@ -464,7 +715,7 @@ function statusBadgeClass(item: ScheduleDto): string {
               </div>
             </div>
 
-            <!-- 启停 + ⋯（测试/编辑/删除） -->
+            <!-- 启停 + ⋯（编辑/对话改进/测试/导出/删除） -->
             <div class="flex shrink-0 items-center gap-1.5" @click.stop>
               <AppSwitch
                 :model-value="item.enabled"
@@ -574,6 +825,34 @@ function statusBadgeClass(item: ScheduleDto): string {
           @click="confirmDelete"
         >
           {{ t("schedulesDelete") }}
+        </button>
+      </template>
+    </AppDialog>
+
+    <!-- 导入自动任务确认：明确告知导入后会按计划无人值守运行 -->
+    <AppDialog
+      :open="Boolean(pendingTemplate)"
+      :title="t('schedulesTemplateImportConfirmTitle')"
+      :description="tf('schedulesTemplateImportConfirmBody', { title: pendingTemplate?.title ?? '' })"
+      @update:open="(open) => !open && (pendingTemplate = null)"
+    >
+      <template #footer>
+        <button
+          type="button"
+          class="inline-flex min-h-8 items-center rounded-lg border border-rule bg-paper px-3 text-sm font-medium text-foreground outline-none transition hover:bg-muted focus-visible:ring-2 focus-visible:ring-accent/40"
+          :disabled="importingTemplate"
+          @click="pendingTemplate = null"
+        >
+          {{ t("cancel") }}
+        </button>
+        <button
+          type="button"
+          data-testid="schedules-import-template-confirm"
+          class="inline-flex min-h-8 items-center rounded-lg bg-accent px-3 text-sm font-semibold text-white outline-none transition hover:bg-accent-deep focus-visible:ring-2 focus-visible:ring-accent/40 disabled:opacity-45"
+          :disabled="importingTemplate"
+          @click="confirmImportTemplate"
+        >
+          {{ importingTemplate ? t("schedulesTemplateImporting") : t("schedulesTemplateImportConfirm") }}
         </button>
       </template>
     </AppDialog>

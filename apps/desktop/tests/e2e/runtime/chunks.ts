@@ -8,8 +8,14 @@ export function askUserQuestions(multi: boolean): unknown[] {
           question: "用哪个数据库？",
           context: "单区服务",
           options: [
-            { title: "Postgres", description: "托管" },
-            { title: "SQLite", description: "无额外基建" },
+            {
+              title: "Postgres",
+              description: "托管实例，适合多端共用，连接串放在本机配置里",
+            },
+            {
+              title: "SQLite",
+              description: "无额外基建，单文件即可，适合本机先跑通",
+            },
           ],
           allowMultiple: false,
         },
@@ -24,8 +30,14 @@ export function askUserQuestions(multi: boolean): unknown[] {
           question: "用哪个数据库？",
           context: "单区服务",
           options: [
-            { title: "Postgres", description: "托管" },
-            { title: "SQLite", description: "无额外基建" },
+            {
+              title: "Postgres",
+              description: "托管实例，适合多端共用，连接串放在本机配置里",
+            },
+            {
+              title: "SQLite",
+              description: "无额外基建，单文件即可，适合本机先跑通",
+            },
           ],
           allowMultiple: false,
         },

@@ -8,6 +8,7 @@ import {
   agentSdkDir,
   readInstalledSdk,
 } from "../../../../../config/providers/agent-sdk/installer.js";
+import { agentSdkChildEnv } from "../../host/child-env.js";
 import { ensureDshHome, readDshApiKey } from "./home.js";
 
 /**
@@ -152,29 +153,11 @@ export function dshChildEnv(
   const apiKey = readDshApiKey(userDataRoot, templateId);
   if (!apiKey) throw new ConfigError("尚未登录 DeepSeek Harness（请先粘贴 API Key）");
 
-  const pathKey = process.platform === "win32" ? "Path" : "PATH";
-  const env: NodeJS.ProcessEnv = {
+  // 与 Codex/OpenCode 同契约：OS 最小集 + 代理白名单，另带本家 Key
+  const env = agentSdkChildEnv({
     DSH_HOME: home,
     DEEPSEEK_API_KEY: apiKey,
-    HOME: process.env.HOME,
-    USERPROFILE: process.env.USERPROFILE,
-    TMPDIR: process.env.TMPDIR,
-    TEMP: process.env.TEMP,
-    TMP: process.env.TMP,
-    [pathKey]: process.env[pathKey] ?? process.env.PATH ?? "",
-    LANG: process.env.LANG,
-    LC_ALL: process.env.LC_ALL,
-    // 代理 / SSL：厂商请求常经公网
-    HTTPS_PROXY: process.env.HTTPS_PROXY,
-    HTTP_PROXY: process.env.HTTP_PROXY,
-    https_proxy: process.env.https_proxy,
-    http_proxy: process.env.http_proxy,
-    NO_PROXY: process.env.NO_PROXY,
-    no_proxy: process.env.no_proxy,
-    SSL_CERT_FILE: process.env.SSL_CERT_FILE,
-    NODE_EXTRA_CA_CERTS: process.env.NODE_EXTRA_CA_CERTS,
-  };
-  const systemPrompt = extras?.systemPrompt?.trim();
-  if (systemPrompt) env.DSH_SYSTEM_PROMPT = systemPrompt;
+    DSH_SYSTEM_PROMPT: extras?.systemPrompt?.trim() || undefined,
+  });
   return env;
 }

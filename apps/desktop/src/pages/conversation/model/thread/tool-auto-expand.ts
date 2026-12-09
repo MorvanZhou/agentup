@@ -3,7 +3,7 @@ import { computed, inject, ref, type ComputedRef } from "vue";
 
 /**
  * 工具卡是否允许按 preferOpen 自动展开。
- * 群聊主线程 / 旁路只读过程关掉，避免执行中铺开大块输出。
+ * 群聊主线程 / 旁路只读 / 过程折叠段关掉，避免展开步骤时铺开全部 tool 详情。
  */
 export const toolAutoExpandKey = Symbol("toolAutoExpand") as InjectionKey<
   Ref<boolean> | ComputedRef<boolean>

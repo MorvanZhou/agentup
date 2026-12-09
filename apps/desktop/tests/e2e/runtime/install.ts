@@ -37,7 +37,19 @@ export async function installRuntime(
       running: false,
       runCount: typeof item.runCount === "number" ? item.runCount : 0,
       files: Array.isArray(item.files) ? item.files : [],
-      scope: item.scope ?? { type: "agent", agentId: "personal-assistant" },
+      linkedSurfaces: Array.isArray(item.linkedSurfaces)
+        ? item.linkedSurfaces
+        : item.scope && typeof item.scope === "object" && (item.scope as { type?: string }).type === "group"
+          ? [{ type: "group", groupId: (item.scope as { groupId?: string }).groupId }]
+          : [
+              {
+                type: "agent",
+                agentId:
+                  item.scope && typeof item.scope === "object"
+                    ? (item.scope as { agentId?: string }).agentId || "personal-assistant"
+                    : "personal-assistant",
+              },
+            ],
       prompt: typeof item.prompt === "string" ? item.prompt : "执行任务",
       trigger: item.trigger ?? { kind: "cron", expr: "0 9 * * *", timezone: "UTC" },
       ...(Array.isArray(item.triggers) ? { triggers: item.triggers } : {}),
@@ -657,6 +669,11 @@ export async function installRuntime(
   let userSkills: Array<{ name: string; description: string; enabled: boolean }> = [];
   let userAgentsMd = "";
   let userMcpServers: Record<string, unknown> = {};
+  let networkSettings: RuntimeDeps["networkSettings"] = {
+    version: 1,
+    mode: "system",
+    proxy_url: "",
+  };
   // 本机远程开关；start/allow 写入，restore 读取（模拟 remote.json）
   let remoteAllowE2e = Boolean(options?.remoteAllow);
   let personalProfile = {
@@ -895,6 +912,12 @@ export async function installRuntime(
     },
     set userMcpServers(value: Record<string, unknown>) {
       userMcpServers = value;
+    },
+    get networkSettings() {
+      return networkSettings;
+    },
+    set networkSettings(value: RuntimeDeps["networkSettings"]) {
+      networkSettings = value;
     },
     get remoteAllowE2e() {
       return remoteAllowE2e;

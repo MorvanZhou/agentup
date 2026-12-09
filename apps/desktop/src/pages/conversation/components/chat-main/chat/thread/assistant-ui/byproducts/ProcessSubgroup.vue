@@ -10,7 +10,7 @@ import {
   CollapsibleRoot,
   CollapsibleTrigger,
 } from "reka-ui";
-import { computed, ref, watch } from "vue";
+import { computed, provide, ref, watch } from "vue";
 
 import {
   formatGroupDuration,
@@ -24,8 +24,15 @@ import {
   setProcessFoldOverride,
 } from "../../../../../../model/message/process-fold-state";
 import { injectThreadActive } from "../../../../../../model/thread/thread-active";
+import {
+  readonlyToolAutoExpandRef,
+  toolAutoExpandKey,
+} from "../../../../../../model/thread/tool-auto-expand";
 import AssistantPart from "../parts/AssistantPart.vue";
 import ShimmerTitle from "../parts/ShimmerTitle.vue";
+
+/** 展开步骤后 tool 仍默认收起；只有手动点开才看详情（对齐群聊 / 旁路只读）。 */
+provide(toolAutoExpandKey, readonlyToolAutoExpandRef());
 
 const props = defineProps<{
   agentId: string;

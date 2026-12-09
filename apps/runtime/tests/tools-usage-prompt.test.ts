@@ -20,6 +20,10 @@ it("steers models toward dedicated search/read tools instead of the command shel
   expect(text).toContain("> ~20s");
   expect(text).toContain("same shell as `bash`");
   expect(text).toContain("shell_hang_decide");
+  // 定时任务：需登录态 Browser Use 时必须 agent 模式，禁止 script 抠 Cookie / 自起无头
+  expect(text).toContain("propose_task");
+  expect(text).toContain("logged-in Browser Use");
+  expect(text).toContain("do not scrape cookies");
   // 有 tool_search 时区分验 preview（playwright）与外站登录态（browser）；一次 search 装齐
   expect(text).toContain("`playwright`");
   expect(text).toContain("mcp__playwright__browser_*");

@@ -1,5 +1,6 @@
-/** 私人助理、供应商、偏好、用户技能与 MCP：DesktopApi 切片。 */
+/** 私人助理、供应商、偏好、网络、用户技能与 MCP：DesktopApi 切片。 */
 import type {
+  NetworkSettings,
   PersonalAssistantProfile,
   PreferencesUpdate,
   ProviderSettings,
@@ -12,6 +13,14 @@ import type { RuntimeHttp } from "../http";
 
 export class SettingsClient {
   declare protected readonly http: RuntimeHttp;
+
+  networkSettings(token: string): Promise<NetworkSettings> {
+    return settingsApi.networkSettings(this.http, token);
+  }
+
+  saveNetworkSettings(token: string, update: NetworkSettings): Promise<NetworkSettings> {
+    return settingsApi.saveNetworkSettings(this.http, token, update);
+  }
 
   personalAssistantProfile(
     token: string,

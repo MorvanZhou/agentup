@@ -2,16 +2,15 @@ import type { ProviderModelRef, UiLocale } from "../../model/runtime/runtime";
 import { DesktopApiError } from "./error";
 import type { RuntimeHttp } from "./http";
 
-export type ScheduleScopeDto =
-  | {
-      type: "agent";
-      agentId: string;
-    }
-  | {
-      type: "group";
-      groupId: string;
-      executorAgentId: string;
-    };
+export type ScheduleCreatedByDto = {
+  kind: "agent" | "user" | "template";
+  agentId?: string;
+};
+
+/** 展示任务入口，不决定执行方。 */
+export type ScheduleLinkedSurfaceDto =
+  | { type: "agent"; agentId: string }
+  | { type: "group"; groupId: string };
 
 export type ScheduleTimeTriggerDto = {
   kind: "cron" | "interval";
@@ -26,7 +25,15 @@ export type ScheduleConditionTriggerDto = {
   interval: string;
 };
 
-export type ScheduleTriggerDto = ScheduleTimeTriggerDto | ScheduleConditionTriggerDto;
+/** 仅手动任务：可从任务详情运行，不会被后台自动触发。 */
+export type ScheduleManualTriggerDto = {
+  kind: "manual";
+};
+
+export type ScheduleTriggerDto =
+  | ScheduleTimeTriggerDto
+  | ScheduleConditionTriggerDto
+  | ScheduleManualTriggerDto;
 
 export type ScheduleModelSpecDto =
   | { mode: "inherit" }
@@ -36,10 +43,33 @@ export type ScheduleExecutionModeDto = "agent" | "script";
 
 export type ScheduleRunStatusDto = "running" | "completed" | "failed" | "skipped_busy";
 
+/** 运行结果分层。旧记录可能没有，界面回落到 status。 */
+export type ScheduleRunOutcomeDto = "completed" | "failed" | "skipped" | "attention";
+
 export type ScheduleFileDto = {
   path: string;
   fullPath: string;
   size: number;
+};
+
+/** 可在市场或本机交换的任务模板；刻意不包含本机任务 ID 与运行记录。 */
+export type TaskTemplateDto = {
+  schemaVersion: 1;
+  title: string;
+  description?: string;
+  triggers: Array<
+    | { type: "schedule"; kind: "cron" | "interval"; expr: string; timezone: string }
+    | { type: "condition"; command: string; interval: string }
+    | { type: "manual" }
+  >;
+  executor:
+    | { kind: "code"; command: string }
+    | {
+        kind: "model";
+        prompt: string;
+        modelBinding: { provider: { templateId: string; modelId: string } };
+      };
+  files: Array<{ path: string; contentBase64: string }>;
 };
 
 export type ScheduleUploadFileInputDto = {
@@ -65,7 +95,9 @@ export type ScheduleDto = {
   runCount: number;
   /** 任务配置依赖文件（存放在 schedules/<id>/files/）。 */
   files: ScheduleFileDto[];
-  scope: ScheduleScopeDto;
+  createdBy?: ScheduleCreatedByDto;
+  /** 展示挂靠。旧响应若只有 scope，解析时会投影到这里。 */
+  linkedSurfaces?: ScheduleLinkedSurfaceDto[];
   /** 执行方式：`"agent"`（默认）或 `"script"`（纯脚本直跑，免模型）。 */
   executionMode?: ScheduleExecutionModeDto;
   /** 纯脚本直跑模式下执行的 Shell 命令。 */
@@ -101,6 +133,7 @@ export type ScheduleRunDto = {
   scheduleId: string;
   userId: string;
   status: ScheduleRunStatusDto;
+  outcome?: ScheduleRunOutcomeDto;
   triggerSource: "timer" | "manual";
   /** 本轮落点；旧记录可能缺省，视为 isolated */
   launchTarget?: ScheduleLaunchTargetDto;
@@ -139,6 +172,7 @@ export type ScheduleFinishedNoticeDto = {
   scheduleTitle: string;
   runId: string;
   status: "completed" | "failed";
+  outcome?: ScheduleRunOutcomeDto;
   summary: string | null;
   error: string | null;
   finishedAt: string;
@@ -147,7 +181,8 @@ export type ScheduleFinishedNoticeDto = {
 export type ScheduleCreateInput = {
   title: string;
   enabled?: boolean;
-  scope: ScheduleScopeDto;
+  createdBy?: ScheduleCreatedByDto;
+  linkedSurfaces?: ScheduleLinkedSurfaceDto[];
   executionMode?: ScheduleExecutionModeDto;
   command?: string;
   prompt: string;
@@ -156,6 +191,7 @@ export type ScheduleCreateInput = {
   model?: ScheduleModelSpecDto;
   unattendedAck: boolean;
   proposalKey?: string;
+  stagingDir?: string;
   workspaceFiles?: ScheduleWorkspaceFileSpecDto[];
   uploadFiles?: ScheduleUploadFileInputDto[];
 };
@@ -163,7 +199,8 @@ export type ScheduleCreateInput = {
 export type ScheduleUpdateInput = {
   title?: string;
   enabled?: boolean;
-  scope?: ScheduleScopeDto;
+  createdBy?: ScheduleCreatedByDto;
+  linkedSurfaces?: ScheduleLinkedSurfaceDto[];
   executionMode?: ScheduleExecutionModeDto;
   command?: string;
   prompt?: string;
@@ -171,25 +208,52 @@ export type ScheduleUpdateInput = {
   triggers?: ScheduleTriggerDto[];
   model?: ScheduleModelSpecDto;
   proposalKey?: string;
+  stagingDir?: string;
   workspaceFiles?: ScheduleWorkspaceFileSpecDto[];
   removeFiles?: string[];
 };
 
-function parseScope(raw: unknown): ScheduleScopeDto {
-  if (raw && typeof raw === "object") {
-    const obj = raw as Record<string, unknown>;
-    if (obj.type === "group" && typeof obj.groupId === "string") {
-      return {
-        type: "group",
-        groupId: obj.groupId,
-        executorAgentId: typeof obj.executorAgentId === "string" ? obj.executorAgentId : "",
-      };
+/** 旧响应只带 scope 时投影成展示挂靠，执行者不再保留。 */
+function projectLegacyScope(raw: unknown): ScheduleLinkedSurfaceDto[] {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return [];
+  const obj = raw as Record<string, unknown>;
+  if (obj.type === "group" && typeof obj.groupId === "string" && obj.groupId.trim()) {
+    return [{ type: "group", groupId: obj.groupId.trim() }];
+  }
+  if (obj.type === "agent" && typeof obj.agentId === "string" && obj.agentId.trim()) {
+    return [{ type: "agent", agentId: obj.agentId.trim() }];
+  }
+  if (typeof obj.agentId === "string" && obj.agentId.trim()) {
+    return [{ type: "agent", agentId: obj.agentId.trim() }];
+  }
+  return [];
+}
+
+function parseCreatedBy(raw: unknown): ScheduleCreatedByDto | undefined {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+  const obj = raw as Record<string, unknown>;
+  if (obj.kind !== "agent" && obj.kind !== "user" && obj.kind !== "template") return undefined;
+  return {
+    kind: obj.kind,
+    ...(typeof obj.agentId === "string" && obj.agentId.trim() ? { agentId: obj.agentId } : {}),
+  };
+}
+
+function parseLinkedSurfaces(raw: unknown): ScheduleLinkedSurfaceDto[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const surfaces: ScheduleLinkedSurfaceDto[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+    const obj = item as Record<string, unknown>;
+    if (obj.type === "agent" && typeof obj.agentId === "string" && obj.agentId.trim()) {
+      surfaces.push({ type: "agent", agentId: obj.agentId });
+      continue;
     }
-    if (typeof obj.agentId === "string") {
-      return { type: "agent", agentId: obj.agentId };
+    if (obj.type === "group" && typeof obj.groupId === "string" && obj.groupId.trim()) {
+      surfaces.push({ type: "group", groupId: obj.groupId });
     }
   }
-  return { type: "agent", agentId: "personal-assistant" };
+  return surfaces;
 }
 
 /**
@@ -201,6 +265,9 @@ function parseScope(raw: unknown): ScheduleScopeDto {
  */
 export function parseTrigger(raw: unknown): ScheduleTriggerDto {
   const obj = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
+  if (obj.kind === "manual" || obj.type === "manual") {
+    return { kind: "manual" };
+  }
   const isCondition =
     obj.kind === "condition" ||
     obj.type === "condition";
@@ -254,6 +321,13 @@ function parseModelSpec(raw: unknown): ScheduleModelSpecDto {
   return { mode: "inherit" };
 }
 
+function parseOutcome(raw: unknown): ScheduleRunOutcomeDto | undefined {
+  if (raw === "completed" || raw === "failed" || raw === "skipped" || raw === "attention") {
+    return raw;
+  }
+  return undefined;
+}
+
 function parseStatus(raw: unknown): ScheduleRunStatusDto | null {
   if (
     raw === "running" ||
@@ -296,7 +370,8 @@ export function parseSchedule(raw: unknown): ScheduleDto {
     running: obj.running === true,
     runCount: Number.isFinite(runCountRaw) && runCountRaw > 0 ? Math.floor(runCountRaw) : 0,
     files: parseFileEntries(obj.files),
-    scope: parseScope(obj.scope),
+    ...(parseCreatedBy(obj.createdBy) ? { createdBy: parseCreatedBy(obj.createdBy) } : {}),
+    linkedSurfaces: parseLinkedSurfaces(obj.linkedSurfaces) ?? projectLegacyScope(obj.scope),
     executionMode: obj.executionMode === "script" ? "script" : "agent",
     command: typeof obj.command === "string" ? obj.command : "",
     prompt: typeof obj.prompt === "string" ? obj.prompt : "",
@@ -398,11 +473,13 @@ export function parseScheduleRun(raw: unknown): ScheduleRunDto {
     obj.launchTarget === "thread" || obj.launchTarget === "isolated"
       ? obj.launchTarget
       : undefined;
+  const outcome = parseOutcome(obj.outcome);
   return {
     id: typeof obj.id === "string" ? obj.id : "",
     scheduleId: typeof obj.scheduleId === "string" ? obj.scheduleId : "",
     userId: typeof obj.userId === "string" ? obj.userId : "",
     status: parseStatus(obj.status) ?? "failed",
+    ...(outcome ? { outcome } : {}),
     triggerSource: obj.triggerSource === "manual" ? "manual" : "timer",
     ...(launchTarget ? { launchTarget } : {}),
     summary: typeof obj.summary === "string" ? obj.summary : null,
@@ -436,12 +513,14 @@ export function parseSchedulePulsePayload(raw: unknown): {
     ) {
       return [];
     }
+    const outcome = parseOutcome(rec.outcome);
     return [
       {
         scheduleId: rec.scheduleId,
         scheduleTitle: typeof rec.scheduleTitle === "string" ? rec.scheduleTitle : "",
         runId: rec.runId,
         status: rec.status,
+        ...(outcome ? { outcome } : {}),
         summary: typeof rec.summary === "string" ? rec.summary : null,
         error: typeof rec.error === "string" ? rec.error : null,
         finishedAt: typeof rec.finishedAt === "string" ? rec.finishedAt : "",
@@ -663,4 +742,68 @@ export async function deleteScheduleFile(
   );
   const payload = await http.request(url, token, undefined, "DELETE");
   return parseFileEntries(payload.files);
+}
+
+export async function exportTaskTemplate(
+  http: RuntimeHttp,
+  token: string,
+  userId: string,
+  scheduleId: string,
+  locale?: UiLocale,
+): Promise<{ bytes: ArrayBuffer; title: string; fileCount: number }> {
+  const url = withLang(
+    `/tasks/${encodeURIComponent(scheduleId)}/export-template?user_id=${encodeURIComponent(userId)}`,
+    locale,
+  );
+  const { body, headers } = await http.requestBinary(url, token);
+  const fileCount = Number(headers.get("x-task-file-count") ?? "0");
+  let title = "";
+  try {
+    title = decodeURIComponent(headers.get("x-task-template-title") ?? "");
+  } catch {
+    title = "";
+  }
+  return {
+    bytes: body,
+    title,
+    fileCount: Number.isFinite(fileCount) ? fileCount : 0,
+  };
+}
+
+export async function importTaskTemplateZip(
+  http: RuntimeHttp,
+  token: string,
+  userId: string,
+  bytes: ArrayBuffer,
+  options: { unattendedAck: boolean },
+  locale?: UiLocale,
+): Promise<ScheduleDto> {
+  const params = new URLSearchParams({
+    user_id: userId,
+    unattendedAck: options.unattendedAck ? "true" : "false",
+  });
+  const payload = await http.postBytes(
+    withLang(`/tasks/import-template?${params.toString()}`, locale),
+    token,
+    bytes,
+    "application/zip",
+  );
+  return parseSchedule(payload.task);
+}
+
+export async function importTaskTemplate(
+  http: RuntimeHttp,
+  token: string,
+  userId: string,
+  template: TaskTemplateDto,
+  options: { linkedSurfaces?: ScheduleLinkedSurfaceDto[]; unattendedAck: boolean },
+  locale?: UiLocale,
+): Promise<ScheduleDto> {
+  const payload = await http.request(
+    withLang("/tasks/import-template", locale),
+    token,
+    { user_id: userId, template, ...options },
+    "POST",
+  );
+  return parseSchedule(payload.task);
 }

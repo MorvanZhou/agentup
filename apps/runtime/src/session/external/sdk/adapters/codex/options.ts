@@ -5,6 +5,7 @@ import {
   type AskUserOption,
   type AskUserQuestion,
 } from "../../../../tools/ask-user.js";
+import { agentSdkChildEnv } from "../../host/child-env.js";
 import { compactUserPrompt } from "../../host/compact-instruction.js";
 import { mergeExternalTurnMcpServers } from "../../mcp-servers.js";
 import { startExternalMcpServer, type ExternalMcpServer } from "../../../mcp/server.js";
@@ -94,15 +95,8 @@ export function codexClientOptionsOf(
     };
   }
 
-  const pathKey = process.platform === "win32" ? "Path" : "PATH";
-  const env: Record<string, string> = {
-    CODEX_HOME: extras.codexHome,
-    [pathKey]: process.env[pathKey] ?? process.env.PATH ?? "",
-  };
-  if (process.env.HOME) env.HOME = process.env.HOME;
-  if (process.env.USERPROFILE) env.USERPROFILE = process.env.USERPROFILE;
-  if (process.env.LANG) env.LANG = process.env.LANG;
-  if (process.env.LC_ALL) env.LC_ALL = process.env.LC_ALL;
+  // 显式 env 整表替换：共享 OS + 代理白名单，勿继承其它供应商 Key
+  const env = agentSdkChildEnv({ CODEX_HOME: extras.codexHome });
 
   return {
     codexPathOverride: extras.cliPath,
@@ -139,13 +133,7 @@ export function codexCompactClientOptionsOf(extras: {
   cliPath: string;
   codexHome: string;
 }): CodexClientOptions {
-  const pathKey = process.platform === "win32" ? "Path" : "PATH";
-  const env: Record<string, string> = {
-    CODEX_HOME: extras.codexHome,
-    [pathKey]: process.env[pathKey] ?? process.env.PATH ?? "",
-  };
-  if (process.env.HOME) env.HOME = process.env.HOME;
-  if (process.env.USERPROFILE) env.USERPROFILE = process.env.USERPROFILE;
+  const env = agentSdkChildEnv({ CODEX_HOME: extras.codexHome });
   return {
     codexPathOverride: extras.cliPath,
     env,

@@ -32,10 +32,18 @@ import {
   composerUsesFollowUpQueue,
 } from "../../../../../model/composer/composer-actions";
 import { rememberComposerDraft, takeComposerDraft } from "../../../../../model/composer/composer-draft";
+import {
+  subscribeComposerInject,
+  takePendingComposerInject,
+  type ComposerInjectTarget,
+} from "../../../../../model/composer/pending-composer-inject";
 import { insertEmojiAt } from "../../../../../model/composer/emoji-data";
 import { firstMentionedMemberId } from "../../../../../model/composer/mention-text";
 import { injectThreadActions } from "../../../../../model/thread/thread-actions";
-import { injectThreadAgentId } from "../../../../../model/thread/thread-agent-id";
+import {
+  injectThreadAgentId,
+  injectThreadGroupContext,
+} from "../../../../../model/thread/thread-agent-id";
 import { injectThreadApproval } from "../../../../../model/thread/thread-approval";
 import { injectThreadAskUser } from "../../../../../model/thread/thread-ask-user";
 import { injectThreadBusyTurn } from "../../../../../model/thread/thread-busy-turn";
@@ -64,6 +72,7 @@ const aui = useAui();
 const { session } = useDesktop();
 const surface = injectChatSurface();
 const agentId = injectThreadAgentId();
+const groupCtx = injectThreadGroupContext();
 const roster = injectThreadRoster();
 const extras = injectThreadExtras();
 const actions = injectThreadActions();
@@ -432,12 +441,41 @@ const showInterruptSend = computed(() => runActions.value.interrupt);
 const interrupting = ref(false);
 const enqueueing = ref(false);
 
+function composerInjectTarget(): ComposerInjectTarget | null {
+  if (groupCtx) return { kind: "group", groupId: groupCtx.groupId };
+  if (agentId) return { kind: "agent", agentId };
+  return null;
+}
+
+function applyComposerInject(): boolean {
+  const target = composerInjectTarget();
+  if (!target) return false;
+  const injected = takePendingComposerInject(target);
+  if (!injected) return false;
+  aui.composer.setText(injected);
+  return true;
+}
+
+let unsubscribeComposerInject: (() => void) | null = null;
+
 onMounted(() => {
   if (composerAttachSlot) composerAttachSlot.value = composerAttachApi;
+  // 跨页注入优先于同线程草稿；同会话即时注入靠订阅
+  if (applyComposerInject()) {
+    unsubscribeComposerInject = subscribeComposerInject(() => {
+      void applyComposerInject();
+    });
+    return;
+  }
   const draft = takeComposerDraft(agentId);
   if (draft) aui.composer.setText(draft);
+  unsubscribeComposerInject = subscribeComposerInject(() => {
+    void applyComposerInject();
+  });
 });
 onBeforeUnmount(() => {
+  unsubscribeComposerInject?.();
+  unsubscribeComposerInject = null;
   if (composerAttachSlot?.value === composerAttachApi) composerAttachSlot.value = null;
   rememberComposerDraft(agentId, aui.composer.getState().text);
 });

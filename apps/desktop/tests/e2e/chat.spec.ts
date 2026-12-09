@@ -77,8 +77,11 @@ test("招募并同步后，发送消息会呈现文本、推理和工具调用",
   await page.getByRole("button", { name: "Thinking" }).click();
   await expect(page.getByText("先看")).toBeVisible();
   await processTriggers.nth(1).click();
-  await expect(page.getByRole("button", { name: /Read/ })).toBeVisible();
-  await page.getByRole("button", { name: /Read/ }).click();
+  // 展开步骤后 tool 默认收起，须再点才见详情
+  const readCard = page.getByRole("button", { name: /Read/ });
+  await expect(readCard).toBeVisible();
+  await expect(readCard).toHaveAttribute("aria-expanded", "false");
+  await readCard.click();
   await expect(page.getByText("病历")).toBeVisible();
 });
 
@@ -203,6 +206,7 @@ test("已招募的会话会读回本机聊天记录，续聊不会并入上一�
   await page.getByRole("button", { name: /\d+ 个步骤/ }).click();
   const bashCard = page.getByRole("button", { name: /^bash\b/i });
   await expect(bashCard).toBeVisible();
+  await expect(bashCard).toHaveAttribute("aria-expanded", "false");
   await bashCard.click();
   // 展开体用 `$ ` 前缀，避开摘要行同名文案的 strict 命中
   await expect(page.getByText("$ node check-weather.mjs 上海")).toBeVisible();

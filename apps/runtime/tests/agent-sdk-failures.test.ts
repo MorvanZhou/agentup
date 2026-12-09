@@ -117,6 +117,20 @@ it("分类：原始错误文本 → 可执行的原因码", () => {
     ),
   ).toBe("incompatible");
   expect(classifyAgentSdkFailure("something weird")).toBe("unknown");
+  // 代理 / DNS hang：引导查 HTTP_PROXY，而非笼统 unknown
+  expect(classifyAgentSdkFailure("connect ECONNREFUSED 127.0.0.1:7891")).toBe("network");
+  expect(classifyAgentSdkFailure("getaddrinfo ENOTFOUND api.openai.com")).toBe("network");
+  expect(classifyAgentSdkFailure("启动后长时间无输出")).toBe("network");
+});
+
+it("文案：network 提示代理 / TUN", () => {
+  const marked = markAgentSdkFailure("network", "启动后长时间无输出");
+  const zh = agentSdkFailureNotice(marked, "zh");
+  const en = agentSdkFailureNotice(marked, "en");
+  expect(zh).toContain("HTTP_PROXY");
+  expect(zh).toContain("代理");
+  expect(en).toContain("HTTP_PROXY");
+  expect(en).not.toBe(zh);
 });
 
 it("分类：本机状态优先于错误文本", () => {

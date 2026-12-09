@@ -1,4 +1,6 @@
 import type {
+  NetworkProxyMode,
+  NetworkSettings,
   PersonalAssistantProfile,
   PreferencesUpdate,
   ProviderModelRef,
@@ -391,6 +393,45 @@ export async function uninstallAgentSdk(
       "DELETE",
     ),
   );
+}
+
+export async function networkSettings(http: RuntimeHttp, token: string): Promise<NetworkSettings> {
+  return readNetworkSettings(await http.request("/settings/network", token));
+}
+
+export async function saveNetworkSettings(
+  http: RuntimeHttp,
+  token: string,
+  update: NetworkSettings,
+): Promise<NetworkSettings> {
+  return readNetworkSettings(
+    await http.request(
+      "/settings/network",
+      token,
+      {
+        mode: update.mode,
+        proxy_url: update.proxyUrl,
+      },
+      "PUT",
+    ),
+  );
+}
+
+function readNetworkSettings(payload: Record<string, unknown>): NetworkSettings {
+  const mode = payload.mode;
+  if (mode !== "system" && mode !== "custom" && mode !== "off") {
+    throw new DesktopApiError("网络配置无效");
+  }
+  const proxyUrl =
+    typeof payload.proxy_url === "string"
+      ? payload.proxy_url
+      : typeof payload.http_proxy === "string"
+        ? payload.http_proxy
+        : "";
+  return {
+    mode: mode as NetworkProxyMode,
+    proxyUrl,
+  };
 }
 
 export async function preferences(http: RuntimeHttp, token: string): Promise<UserPreferences> {

@@ -16,11 +16,15 @@ test("单题 ask_user：可选选项并提交答案", async ({ page }) => {
   await expect(dock).toBeVisible();
   await expect(dock.getByText("第 1/1 题 · 单选")).toBeVisible();
   await expect(dock.getByRole("heading", { name: "用哪个数据库？" })).toBeVisible();
+  // 标题与说明分行展示，长说明仍完整可读
+  const postgres = dock.getByRole("option", { name: /Postgres/ });
+  await expect(postgres).toBeVisible();
+  await expect(postgres.getByText("托管实例，适合多端共用，连接串放在本机配置里")).toBeVisible();
 
   const decision = page.waitForRequest((request) =>
     request.url().includes("/runtime/ask-user/ask-user-respiratory-doctor"),
   );
-  await dock.getByRole("option", { name: /Postgres/ }).click();
+  await postgres.click();
   await page.getByRole("button", { name: "提交" }).click();
   expect((await decision).postDataJSON()).toEqual({
     answer: {

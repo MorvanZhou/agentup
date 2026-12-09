@@ -68,6 +68,8 @@ export const en: Record<string, string> = {
     "The local agent app is being rate limited ({detail}). Wait a moment and retry, or split the task into smaller steps.",
   "agentSdk.fail.timeout":
     "The local agent app produced no result within {detail}. It may still be running; retry, or check its terminal for progress.",
+  "agentSdk.fail.network":
+    "The local agent app could not reach the vendor service ({detail}). For overseas models, set HTTP_PROXY/HTTPS_PROXY for the app, or enable TUN/system proxy, then retry.",
   "agentSdk.fail.incompatible":
     "The connected local agent app cannot be called by AgentUp ({detail}). Remove the connection in Settings and connect again.",
   "agentSdk.fail.unknown":
@@ -150,6 +152,7 @@ export const en: Record<string, string> = {
   "schedule.skippedBusy": "Skipped because the previous run was still in progress.",
   "schedule.modelUnavailable": "The configured model for this scheduled task is unavailable or disabled.",
   "schedule.noModelConfigured": "No available model is configured. Configure a provider in Settings first.",
+  "schedule.fixedProviderRequired": "Choose a fixed provider and model for this task before it can run.",
   "schedule.agentUnavailable": "Could not open the Agent assigned to this scheduled task.",
   "schedule.groupUnavailable": "The group no longer exists or the executor member was removed.",
   "schedule.fileInvalidPath": "Invalid task dependency file path or symbolic link is not allowed.",

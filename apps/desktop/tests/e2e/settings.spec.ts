@@ -93,6 +93,34 @@ test("切换账号外观偏好并应用到 document", async ({ page }) => {
   await expect(page.locator("html")).not.toHaveClass(/dark/);
 });
 
+test("设置网络代理：自定义地址可保存", async ({ page }) => {
+  await installRuntime(page);
+  await signIn(page);
+  await openUserMenu(page);
+  await page.getByRole("menuitem", { name: "设置" }).click();
+  const loaded = page.waitForResponse(
+    (response) =>
+      response.request().method() === "GET" &&
+      new URL(response.url()).pathname.endsWith("/settings/network"),
+  );
+  await page.getByRole("button", { name: "网络", exact: true }).click();
+  await loaded;
+
+  await expect(page.getByRole("heading", { name: "网络", exact: true })).toBeVisible();
+  await page.getByRole("button", { name: /^自定义/ }).click();
+  await page.getByRole("textbox", { name: "代理地址" }).fill("http://127.0.0.1:7891");
+  const saved = page.waitForRequest((request) => {
+    if (request.method() !== "PUT") return false;
+    return new URL(request.url()).pathname.endsWith("/settings/network");
+  });
+  await page.getByRole("button", { name: "保存代理" }).click();
+  expect((await saved).postDataJSON()).toMatchObject({
+    mode: "custom",
+    proxy_url: "http://127.0.0.1:7891",
+  });
+  await expect(page.getByRole("status")).toHaveText("网络设置已保存");
+});
+
 test("配置本地 Ollama，并展示平台 AI 占位", async ({ page }) => {
   await installRuntime(page, { modelConfigured: false });
   await signIn(page);

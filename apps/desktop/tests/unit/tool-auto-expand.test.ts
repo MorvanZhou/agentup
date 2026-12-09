@@ -15,7 +15,7 @@ describe("shouldAutoExpandToolCard", () => {
     ).toBe(true);
   });
 
-  it("群聊 / 旁路只读过程禁止自动展开", () => {
+  it("群聊 / 旁路只读 / 过程折叠段禁止自动展开", () => {
     expect(
       shouldAutoExpandToolCard({
         allowAutoExpand: false,

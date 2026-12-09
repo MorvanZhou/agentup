@@ -95,6 +95,12 @@ export type RuntimeDeps = {
   userSkills: Array<{ name: string; description: string; enabled: boolean }>;
   userAgentsMd: string;
   userMcpServers: Record<string, unknown>;
+  /** 本机网络 / 代理（snake_case，对齐 /settings/network） */
+  networkSettings: {
+    version: number;
+    mode: "system" | "custom" | "off";
+    proxy_url: string;
+  };
   remoteAllowE2e: boolean;
   personalProfile: { name: string; role: string; background: string; avatar_url: string | null };
   accountAvatarUrl: string | null;

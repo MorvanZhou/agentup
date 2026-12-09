@@ -14,6 +14,12 @@ description: 打开网址、网页点击/输入、填表、截图或读取页面
 
 已登录任务**禁止**切到 `playwright`（headless 没有那份登录态）。关有窗后仍调 `mcp__browser__*`。
 
+## 定时 / 自动化任务
+
+需要复用当前登录态做巡检、通知「页面变了」时：用 `propose_task` 的 **`execution_mode='agent'`**，在 `prompt` 里写清打开哪页、比对什么、如何交卷；跑起来再 `tool_search` `browser` → `mcp__browser__*`。
+
+**不要**为这类任务建 `execution_mode='script'`（脚本拿不到这份登录态），也**不要**把 Cookie 抠进脚本或自起无头 Playwright。仅当接口有稳定公开凭证、且不依赖浏览器登录时，才考虑纯脚本。
+
 ## 工具种类（两套同名后缀）
 
 | 种类 | 工具 | 用途 |

@@ -51,8 +51,9 @@ export async function executeScheduledThreadRun(
     throw new ScheduleError(t("schedule.commandRequired", locale), 400);
   }
 
-  if (schedule.scope.type === "group") {
-    deps.groupTurns.post(schedule.userId, schedule.scope.groupId, prompt);
+  const groupSurface = schedule.linkedSurfaces.find((surface) => surface.type === "group");
+  if (groupSurface?.type === "group") {
+    deps.groupTurns.post(schedule.userId, groupSurface.groupId, prompt);
     return { summary: t("schedule.threadDispatched", locale) };
   }
 

@@ -306,6 +306,15 @@ export type ThemeMode = "system" | "light" | "dark";
 export type UiLocale = "zh" | "en";
 export type ChatFontSize = "sm" | "md" | "lg";
 
+/** 本机代理：跟随系统 / 自定义 / 关闭（机级，非账号 preferences）。 */
+export type NetworkProxyMode = "system" | "custom" | "off";
+
+export interface NetworkSettings {
+  mode: NetworkProxyMode;
+  /** 自定义时的唯一代理 URL；底层展开为 HTTP(S)_PROXY */
+  proxyUrl: string;
+}
+
 export interface UserPreferences {
   themeMode: ThemeMode;
   skipEditResendConfirm: boolean;

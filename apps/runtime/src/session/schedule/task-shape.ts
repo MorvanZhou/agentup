@@ -4,15 +4,22 @@
  */
 import type {
   ScheduleConditionTrigger,
+  ScheduleCreatedBy,
   ScheduleExecutionMode,
+  ScheduleLinkedSurface,
   ScheduleModelSpec,
   ScheduleRecord,
   ScheduleRunStatus,
-  ScheduleScope,
   ScheduleTimeTrigger,
   ScheduleTrigger,
 } from "./types.js";
-import { isConditionTrigger, isTimeTrigger } from "./types.js";
+import {
+  isConditionTrigger,
+  isManualTrigger,
+  isTimeTrigger,
+  readLegacyScheduleScope,
+  scopeToLinkedSurfaces,
+} from "./types.js";
 
 export const TASK_SCHEMA_VERSION = 1 as const;
 
@@ -31,7 +38,12 @@ export type TaskConditionTrigger = {
   interval: string;
 };
 
-export type TaskTrigger = TaskScheduleTrigger | TaskConditionTrigger;
+/** 显式手动触发器，不参与后台调度。 */
+export type TaskManualTrigger = {
+  type: "manual";
+};
+
+export type TaskTrigger = TaskScheduleTrigger | TaskConditionTrigger | TaskManualTrigger;
 
 export type TaskModelExecutor = {
   kind: "model";
@@ -56,7 +68,9 @@ export type TaskRecord = {
   userId: string;
   title: string;
   enabled: boolean;
-  scope: ScheduleScope;
+  createdBy?: ScheduleCreatedBy;
+  /** 展示挂靠是权威绑定；旧盘面只有 scope 时读入后投影，写回不再带 scope。 */
+  linkedSurfaces: ScheduleLinkedSurface[];
   triggers: TaskTrigger[];
   executor: TaskExecutor;
   unattendedAckAt: string;
@@ -103,28 +117,47 @@ function asModelSpec(raw: unknown): ScheduleModelSpec {
   return { mode: "inherit" };
 }
 
-function asScope(raw: unknown): ScheduleScope {
-  if (!isRecord(raw)) {
-    return { type: "agent", agentId: "personal-assistant" };
+function asCreatedBy(raw: unknown): ScheduleCreatedBy | undefined {
+  if (!isRecord(raw)) return undefined;
+  if (raw.kind !== "agent" && raw.kind !== "user" && raw.kind !== "template") return undefined;
+  return {
+    kind: raw.kind,
+    ...(typeof raw.agentId === "string" && raw.agentId.trim()
+      ? { agentId: raw.agentId.trim() }
+      : {}),
+  };
+}
+
+function asLinkedSurfaces(raw: unknown, legacyScopeRaw: unknown): ScheduleLinkedSurface[] {
+  // 显式数组（含空数组）以盘面为准；缺字段才把旧 scope 投影成挂靠。
+  if (!Array.isArray(raw)) {
+    const legacy = readLegacyScheduleScope(legacyScopeRaw);
+    return legacy ? scopeToLinkedSurfaces(legacy) : [];
   }
-  if (raw.type === "agent" && typeof raw.agentId === "string") {
-    return { type: "agent", agentId: raw.agentId };
+  const surfaces: ScheduleLinkedSurface[] = [];
+  const seen = new Set<string>();
+  for (const item of raw) {
+    if (!isRecord(item)) continue;
+    const surface =
+      item.type === "agent" && typeof item.agentId === "string" && item.agentId.trim()
+        ? ({ type: "agent", agentId: item.agentId.trim() } as const)
+        : item.type === "group" && typeof item.groupId === "string" && item.groupId.trim()
+          ? ({ type: "group", groupId: item.groupId.trim() } as const)
+          : null;
+    if (!surface) continue;
+    const key = `${surface.type}:${surface.type === "agent" ? surface.agentId : surface.groupId}`;
+    if (!seen.has(key)) {
+      seen.add(key);
+      surfaces.push(surface);
+    }
   }
-  if (
-    raw.type === "group" &&
-    typeof raw.groupId === "string" &&
-    typeof raw.executorAgentId === "string"
-  ) {
-    return {
-      type: "group",
-      groupId: raw.groupId,
-      executorAgentId: raw.executorAgentId,
-    };
-  }
-  return { type: "agent", agentId: "personal-assistant" };
+  return surfaces;
 }
 
 function scheduleTriggerFromCompat(tr: ScheduleTrigger): TaskTrigger | null {
+  if (isManualTrigger(tr)) {
+    return { type: "manual" };
+  }
   if (isConditionTrigger(tr)) {
     const command = tr.command.trim();
     const interval = tr.interval.trim();
@@ -183,7 +216,8 @@ export function legacyScheduleToTask(record: ScheduleRecord): TaskRecord {
     userId: record.userId,
     title: record.title,
     enabled: record.enabled,
-    scope: record.scope,
+    ...(record.createdBy ? { createdBy: record.createdBy } : {}),
+    linkedSurfaces: record.linkedSurfaces ?? [],
     triggers,
     executor,
     unattendedAckAt: record.unattendedAckAt,
@@ -202,6 +236,9 @@ export function legacyScheduleToTask(record: ScheduleRecord): TaskRecord {
 }
 
 function taskTriggerToCompat(t: TaskTrigger): ScheduleTrigger {
+  if (t.type === "manual") {
+    return { kind: "manual" };
+  }
   if (t.type === "condition") {
     return { kind: "condition", command: t.command, interval: t.interval };
   }
@@ -221,7 +258,8 @@ export function taskToScheduleCompat(task: TaskRecord): ScheduleRecord {
     userId: task.userId,
     title: task.title,
     enabled: task.enabled,
-    scope: task.scope,
+    ...(task.createdBy ? { createdBy: task.createdBy } : {}),
+    linkedSurfaces: task.linkedSurfaces,
     trigger,
     triggers: triggersField,
     unattendedAckAt: task.unattendedAckAt,
@@ -267,6 +305,10 @@ function parseV1Task(raw: Record<string, unknown>): TaskRecord | null {
   const triggers: TaskTrigger[] = [];
   for (const item of raw.triggers) {
     if (!isRecord(item)) continue;
+    if (item.type === "manual") {
+      triggers.push({ type: "manual" });
+      continue;
+    }
     if (item.type === "condition") {
       if (typeof item.command !== "string" || !item.command.trim()) continue;
       const interval =
@@ -316,6 +358,8 @@ function parseV1Task(raw: Record<string, unknown>): TaskRecord | null {
     raw.lastRunStatus === "skipped_busy"
       ? raw.lastRunStatus
       : null;
+  const linkedSurfaces = asLinkedSurfaces(raw.linkedSurfaces, raw.scope);
+  const createdBy = asCreatedBy(raw.createdBy);
 
   return {
     schemaVersion: TASK_SCHEMA_VERSION,
@@ -323,7 +367,8 @@ function parseV1Task(raw: Record<string, unknown>): TaskRecord | null {
     userId: raw.userId,
     title: raw.title,
     enabled: raw.enabled !== false,
-    scope: asScope(raw.scope),
+    ...(createdBy ? { createdBy } : {}),
+    linkedSurfaces,
     triggers,
     executor,
     unattendedAckAt:
@@ -361,12 +406,14 @@ function parseLegacyScheduleObject(raw: Record<string, unknown>): TaskRecord | n
       ? raw.lastRunStatus
       : null;
 
+  const createdBy = asCreatedBy(raw.createdBy);
   const legacy: ScheduleRecord = {
     id: raw.id,
     userId: raw.userId,
     title: raw.title,
     enabled: raw.enabled !== false,
-    scope: asScope(raw.scope),
+    ...(createdBy ? { createdBy } : {}),
+    linkedSurfaces: asLinkedSurfaces(raw.linkedSurfaces, raw.scope),
     executionMode,
     ...(typeof raw.command === "string" && raw.command ? { command: raw.command } : {}),
     prompt: typeof raw.prompt === "string" ? raw.prompt : "",
@@ -388,6 +435,11 @@ function parseLegacyScheduleObject(raw: Record<string, unknown>): TaskRecord | n
     updatedAt: typeof raw.updatedAt === "string" ? raw.updatedAt : new Date(0).toISOString(),
   };
   return legacyScheduleToTask(legacy);
+}
+
+/** 盘面还带着权威 scope 时，读完应写回去掉该字段的新形。 */
+export function taskDiskDropsLegacyScope(raw: unknown): boolean {
+  return isRecord(raw) && Object.prototype.hasOwnProperty.call(raw, "scope");
 }
 
 /** 读盘：v1 task.json 或旧 schedule.json 对象 */

@@ -20,6 +20,7 @@ import {
   hasCodexAuth,
   readCodexAccountLabel,
 } from "./home.js";
+import { agentSdkChildEnv } from "../../host/child-env.js";
 import { positiveTokenCount, withTokenLimits } from "../../host/model-meta.js";
 import { resolveCodexCliPath, withTimeout } from "./load.js";
 
@@ -511,16 +512,8 @@ async function runCodexLoginStatus(
 }
 
 function codexCliEnv(home: string): NodeJS.ProcessEnv {
-  // 最小环境：不继承 runtime 其它供应商明文 Key
-  const pathKey = process.platform === "win32" ? "Path" : "PATH";
-  return {
-    CODEX_HOME: home,
-    HOME: process.env.HOME,
-    USERPROFILE: process.env.USERPROFILE,
-    [pathKey]: process.env[pathKey] ?? process.env.PATH ?? "",
-    LANG: process.env.LANG,
-    LC_ALL: process.env.LC_ALL,
-  };
+  // 最小环境 + 代理白名单：不继承 runtime 其它供应商明文 Key
+  return agentSdkChildEnv({ CODEX_HOME: home });
 }
 
 function firstHttpUrl(text: string): string | null {

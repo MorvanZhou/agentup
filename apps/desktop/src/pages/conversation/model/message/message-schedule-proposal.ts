@@ -1,6 +1,6 @@
 import type {
   ScheduleExecutionModeDto,
-  ScheduleScopeDto,
+  ScheduleLinkedSurfaceDto,
   ScheduleTriggerDto,
 } from "../../../../shared/api/runtime/schedules";
 import {
@@ -38,8 +38,10 @@ export type ProposedScheduleItem = {
   /** 是否在本次提议中显式指定了新的触发规则（update 未传 preset 时由原任务补齐）。 */
   hasExplicitTrigger?: boolean;
   enabled?: boolean;
-  scope?: ScheduleScopeDto;
-  executorAgentId?: string;
+  /** 展示挂靠。旧气泡若只带 scope，解析时投影到这里。 */
+  linkedSurfaces?: ScheduleLinkedSurfaceDto[];
+  /** 确认后从当前会话工作区整树同步到任务 home/ 的目录。 */
+  stagingDir?: string;
   files: ProposedScheduleFile[];
   removeFiles?: string[];
 };
@@ -47,6 +49,38 @@ export type ProposedScheduleItem = {
 export type AgentUpScheduleProposal = {
   proposals: ProposedScheduleItem[];
 };
+
+/** 旧提议卡可能只带 scope；读入时投影成展示挂靠，丢掉执行者。 */
+function readProposalSurfaces(rec: Record<string, unknown>): ScheduleLinkedSurfaceDto[] {
+  const rawList = rec.linkedSurfaces ?? rec.linked_surfaces;
+  if (Array.isArray(rawList)) {
+    const surfaces: ScheduleLinkedSurfaceDto[] = [];
+    for (const item of rawList) {
+      if (!item || typeof item !== "object") continue;
+      const surface = item as Record<string, unknown>;
+      if (surface.type === "agent" && typeof surface.agentId === "string" && surface.agentId.trim()) {
+        surfaces.push({ type: "agent", agentId: surface.agentId.trim() });
+      } else if (
+        surface.type === "group" &&
+        typeof surface.groupId === "string" &&
+        surface.groupId.trim()
+      ) {
+        surfaces.push({ type: "group", groupId: surface.groupId.trim() });
+      }
+    }
+    return surfaces;
+  }
+  if (rec.scope && typeof rec.scope === "object") {
+    const sc = rec.scope as Record<string, unknown>;
+    if (sc.type === "group" && typeof sc.groupId === "string" && sc.groupId.trim()) {
+      return [{ type: "group", groupId: sc.groupId.trim() }];
+    }
+    if (sc.type === "agent" && typeof sc.agentId === "string" && sc.agentId.trim()) {
+      return [{ type: "agent", agentId: sc.agentId.trim() }];
+    }
+  }
+  return [];
+}
 
 export function isProposeScheduleToolName(name: unknown): boolean {
   return (
@@ -161,28 +195,7 @@ function parseSingleProposal(raw: unknown): ProposedScheduleItem | null {
   const trigger = triggers[0];
   if (!trigger) return null;
 
-  let scope: ScheduleScopeDto | undefined;
-  if (rec.scope && typeof rec.scope === "object") {
-    const sc = rec.scope as Record<string, unknown>;
-    if (
-      sc.type === "group" &&
-      typeof sc.groupId === "string" &&
-      sc.groupId.trim()
-    ) {
-      scope = {
-        type: "group",
-        groupId: sc.groupId.trim(),
-        executorAgentId:
-          typeof sc.executorAgentId === "string" ? sc.executorAgentId.trim() : "",
-      };
-    } else if (
-      sc.type === "agent" &&
-      typeof sc.agentId === "string" &&
-      sc.agentId.trim()
-    ) {
-      scope = { type: "agent", agentId: sc.agentId.trim() };
-    }
-  }
+  const linkedSurfaces = readProposalSurfaces(rec);
 
   const files: ProposedScheduleFile[] = [];
   if (Array.isArray(rec.files)) {
@@ -216,13 +229,19 @@ function parseSingleProposal(raw: unknown): ProposedScheduleItem | null {
       ? rec.id.trim()
       : slugifyId(
           `${action}-${scheduleId || title}-${
-            trigger.kind === "condition" ? trigger.command : trigger.expr
+            trigger.kind === "condition"
+              ? trigger.command
+              : trigger.kind === "manual"
+                ? "manual"
+                : trigger.expr
           }`,
         );
-  const executorAgentId =
-    typeof rec.executorAgentId === "string" && rec.executorAgentId.trim()
-      ? rec.executorAgentId.trim()
-      : undefined;
+  const stagingDir =
+    typeof rec.stagingDir === "string" && rec.stagingDir.trim()
+      ? rec.stagingDir.trim()
+      : typeof rec.staging_dir === "string" && rec.staging_dir.trim()
+        ? rec.staging_dir.trim()
+        : undefined;
 
   return {
     id,
@@ -236,8 +255,8 @@ function parseSingleProposal(raw: unknown): ProposedScheduleItem | null {
     ...(triggers.length > 1 ? { triggers } : {}),
     hasExplicitTrigger: true,
     ...(typeof rec.enabled === "boolean" ? { enabled: rec.enabled } : {}),
-    ...(scope ? { scope } : {}),
-    ...(executorAgentId ? { executorAgentId } : {}),
+    ...(linkedSurfaces.length > 0 ? { linkedSurfaces } : {}),
+    ...(stagingDir ? { stagingDir } : {}),
     files,
     ...(removeFiles.length > 0 ? { removeFiles } : {}),
   };
@@ -289,6 +308,9 @@ function hasFlatConditionCommandField(rec: Record<string, unknown>): boolean {
 function parseTriggerDto(raw: unknown): ScheduleTriggerDto | null {
   if (!raw || typeof raw !== "object") return null;
   const triggerRaw = raw as Record<string, unknown>;
+  if (triggerRaw.kind === "manual" || triggerRaw.type === "manual") {
+    return { kind: "manual" };
+  }
   if (triggerRaw.kind === "condition") {
     // 模型常发 {kind:'condition', condition_command}（无 command）
     const command = resolveConditionCommandField(triggerRaw, "raw");
@@ -317,6 +339,9 @@ function parseTriggerDto(raw: unknown): ScheduleTriggerDto | null {
 }
 
 function parseTriggerLine(outText: string): ScheduleTriggerDto | null {
+  if (/^trigger:\s*manual(?:\s+only)?\s*$/m.test(outText)) {
+    return { kind: "manual" };
+  }
   const conditionMatch = outText.match(
     /^trigger:\s*condition\s+"(.+?)"\s+every\s+(\S+)\s*$/m,
   );
@@ -445,6 +470,7 @@ export function scheduleProposalsFromParts(
       presetRaw === "weekly" ||
       presetRaw === "interval" ||
       presetRaw === "cron" ||
+      presetRaw === "manual" ||
       presetRaw === "condition" ||
       Array.isArray(input.triggers) ||
       typeof input.time === "string" ||
@@ -486,7 +512,7 @@ export function scheduleProposalsFromParts(
     const removeFiles = Array.isArray(rawRemove)
       ? rawRemove
           .filter((x): x is string => typeof x === "string" && Boolean(x.trim()))
-          .map((x) => x.trim().replace(/^ATTACHMENTS\//i, ""))
+          .map((x) => x.trim().replace(/^(?:ATTACHMENTS\/|home\/)/i, ""))
       : [];
 
     const id =
@@ -494,15 +520,20 @@ export function scheduleProposalsFromParts(
       headerMatch?.[2]?.trim() ||
       slugifyId(
         `${action}-${scheduleId || title}-${
-          trigger.kind === "condition" ? trigger.command : trigger.expr
+          trigger.kind === "condition"
+            ? trigger.command
+            : trigger.kind === "manual"
+              ? "manual"
+              : trigger.expr
         }`,
       );
     if (seen.has(id)) continue;
     seen.add(id);
-    const executorRaw = input.executor_agent_id ?? input.executorAgentId;
-    const executorAgentId =
-      typeof executorRaw === "string" && executorRaw.trim()
-        ? executorRaw.trim()
+    const linkedSurfaces = readProposalSurfaces(input);
+    const stagingDirRaw = input.staging_dir ?? input.stagingDir;
+    const stagingDir =
+      typeof stagingDirRaw === "string" && stagingDirRaw.trim()
+        ? stagingDirRaw.trim()
         : undefined;
     proposals.push({
       id,
@@ -516,7 +547,8 @@ export function scheduleProposalsFromParts(
       ...(triggers.length > 1 ? { triggers } : {}),
       hasExplicitTrigger: hasExplicitTrigger || Boolean(parseTriggerLine(outText)),
       ...(typeof input.enabled === "boolean" ? { enabled: input.enabled } : {}),
-      ...(executorAgentId ? { executorAgentId } : {}),
+      ...(linkedSurfaces.length > 0 ? { linkedSurfaces } : {}),
+      ...(stagingDir ? { stagingDir } : {}),
       files,
       ...(removeFiles.length > 0 ? { removeFiles } : {}),
     });
@@ -546,6 +578,9 @@ function triggerFromFlatInput(
       command: conditionCommand,
       interval: resolveConditionIntervalField(input, "flat"),
     };
+  }
+  if (presetRaw === "manual") {
+    return { kind: "manual" };
   }
 
   if (presetRaw === "cron") {

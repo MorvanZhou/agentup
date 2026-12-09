@@ -103,4 +103,29 @@ export class SchedulesClient {
   ) {
     return schedulesApi.deleteScheduleFile(this.http, token, userId, scheduleId, relPath, locale);
   }
+
+  exportTaskTemplate(token: string, userId: string, scheduleId: string, locale?: UiLocale) {
+    return schedulesApi.exportTaskTemplate(this.http, token, userId, scheduleId, locale);
+  }
+
+  importTaskTemplate(
+    token: string,
+    userId: string,
+    template: schedulesApi.TaskTemplateDto,
+    options: { linkedSurfaces?: schedulesApi.ScheduleLinkedSurfaceDto[]; unattendedAck: boolean },
+    locale?: UiLocale,
+  ) {
+    return schedulesApi.importTaskTemplate(this.http, token, userId, template, options, locale);
+  }
+
+  /** 导入 .task-template.zip。旧 JSON 仍走 importTaskTemplate。 */
+  importTaskTemplateZip(
+    token: string,
+    userId: string,
+    bytes: ArrayBuffer,
+    options: { unattendedAck: boolean },
+    locale?: UiLocale,
+  ) {
+    return schedulesApi.importTaskTemplateZip(this.http, token, userId, bytes, options, locale);
+  }
 }

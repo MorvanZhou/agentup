@@ -6,6 +6,7 @@ import {
   resolveMenuPlacement,
   type MenuPlacement,
 } from "../model/ui/menu-placement";
+import AgentAvatar from "./avatar/AgentAvatar.vue";
 import ProviderLogo from "./ProviderLogo.vue";
 
 export type AppSelectOption = {
@@ -19,6 +20,8 @@ export type AppSelectOption = {
   hint?: string;
   /** 供应商 logo：传 vendorId，由 ProviderLogo 解析 */
   icon?: string;
+  /** Agent 头像 URL；有值时优先于 icon，触发器与下拉项同显 */
+  avatarUrl?: string;
 };
 
 const props = withDefaults(
@@ -407,8 +410,15 @@ onBeforeUnmount(() => {
               :aria-label="activeHint"
               :title="activeHint"
             />
+            <!-- 级联触发：Agent 头像优先，否则供应商 logo -->
+            <AgentAvatar
+              v-if="selected?.avatarUrl !== undefined"
+              :name="selected.label"
+              :avatar-url="selected.avatarUrl"
+              size="xs"
+            />
             <ProviderLogo
-              v-if="selected?.icon"
+              v-else-if="selected?.icon"
               size="sm"
               :vendor-id="selected.icon"
               :label="selected.label"
@@ -475,8 +485,14 @@ onBeforeUnmount(() => {
                         :class="option.active ? 'bg-emerald-500' : 'bg-transparent'"
                         aria-hidden="true"
                       />
+                      <AgentAvatar
+                        v-if="option.avatarUrl !== undefined"
+                        :name="option.label"
+                        :avatar-url="option.avatarUrl"
+                        size="sm"
+                      />
                       <ProviderLogo
-                        v-if="option.icon"
+                        v-else-if="option.icon"
                         size="md"
                         :vendor-id="option.icon"
                         :label="option.label"
@@ -531,8 +547,15 @@ onBeforeUnmount(() => {
             :aria-label="activeHint"
             :title="activeHint"
           />
+          <!-- 单列触发：Agent 头像优先，否则供应商 logo -->
+          <AgentAvatar
+            v-if="selected?.avatarUrl !== undefined"
+            :name="selected.label"
+            :avatar-url="selected.avatarUrl"
+            size="xs"
+          />
           <ProviderLogo
-            v-if="selected?.icon"
+            v-else-if="selected?.icon"
             size="sm"
             :vendor-id="selected.icon"
             :label="selected.label"
@@ -609,8 +632,14 @@ onBeforeUnmount(() => {
                       :class="option.active ? 'bg-emerald-500' : 'bg-transparent'"
                       aria-hidden="true"
                     />
+                    <AgentAvatar
+                      v-if="option.avatarUrl !== undefined"
+                      :name="option.label"
+                      :avatar-url="option.avatarUrl"
+                      size="sm"
+                    />
                     <ProviderLogo
-                      v-if="option.icon"
+                      v-else-if="option.icon"
                       size="md"
                       :vendor-id="option.icon"
                       :label="option.label"

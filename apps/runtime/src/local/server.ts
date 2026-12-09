@@ -3,6 +3,7 @@ import type { Server } from "node:http";
 import { createAdaptorServer } from "@hono/node-server";
 
 import { type LocalConfig, type ModelConfig } from "../config/load.js";
+import { bootstrapNetworkEnv } from "../config/network/index.js";
 import { loadModelConfig } from "../config/provider/index.js";
 import { Runtime, type Visit } from "../package/sync.js";
 import { BackgroundJobs } from "../session/background/index.js";
@@ -66,6 +67,8 @@ function resolveWakeVisit(
 /** 只监听本机，供桌面界面调用。业务仍由 runtime 访问 backend。 */
 export function startLocalServer(config: LocalConfig, options: LocalServerOptions = {}): Promise<LocalServer> {
   if (config.host !== "127.0.0.1") return Promise.reject(new LocalError("只能监听 127.0.0.1", 500));
+  // 本机代理：拍 shell 快照后按 settings/network.json 写入 process.env
+  bootstrapNetworkEnv(config.userDataRoot);
   const approvals = new ApprovalBroker(config.userDataRoot);
   const askUser = new AskUserBroker(config.userDataRoot);
   const shellHang = new ShellHangBroker();

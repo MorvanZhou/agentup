@@ -50,10 +50,10 @@ it("serves /tasks CRUD with tasks/task keys, dual /schedules view, and pulse.tas
       body: JSON.stringify({
         user_id: "guest",
         title: "任务巡检",
-        scope: { type: "agent", agentId: "personal-assistant" },
+        linkedSurfaces: [{ type: "agent", agentId: "personal-assistant" }],
         prompt: "巡检",
         trigger: { kind: "cron", expr: "0 9 * * *", timezone: "UTC" },
-        model: { mode: "inherit" },
+        model: { mode: "fixed", ref: { templateId: "ollama", modelId: "qwen2.5:7b" } },
         unattendedAck: true,
       }),
     });
@@ -143,6 +143,138 @@ it("serves /tasks CRUD with tasks/task keys, dual /schedules view, and pulse.tas
   }
 });
 
+it("round-trips a task template with its command and home file", async () => {
+  const { startLocalServer } = await import("../src/local/server.js");
+  const server = await startLocalServer(
+    {
+      host: "127.0.0.1",
+      port: 0,
+      userDataRoot: dataRoot,
+      backendUrl: "http://127.0.0.1:65530",
+    },
+    {},
+  );
+  try {
+    const headers = {
+      authorization: "Bearer guest",
+      "content-type": "application/json",
+    };
+    const createdRes = await fetch(`${server.url}/tasks`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        user_id: "guest",
+        title: "脚本模板",
+        executionMode: "script",
+        command: "node hello.mjs",
+        prompt: "生成问候",
+        trigger: { kind: "manual" },
+        unattendedAck: true,
+      }),
+    });
+    expect(createdRes.status).toBe(201);
+    const { task: created } = (await createdRes.json()) as { task: { id: string } };
+
+    const fileRes = await fetch(`${server.url}/tasks/${created.id}/files`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        user_id: "guest",
+        files: [{ name: "hello.mjs", contentBase64: Buffer.from("console.log('hello')\n").toString("base64") }],
+      }),
+    });
+    expect(fileRes.status).toBe(200);
+
+    const exportRes = await fetch(
+      `${server.url}/tasks/${created.id}/export-template?user_id=guest`,
+      { headers },
+    );
+    expect(exportRes.status).toBe(200);
+    expect(exportRes.headers.get("content-type")).toContain("application/zip");
+    expect(exportRes.headers.get("x-task-file-count")).toBe("1");
+    const zipBytes = Buffer.from(await exportRes.arrayBuffer());
+    expect(zipBytes.subarray(0, 2).toString("utf8")).toBe("PK");
+
+    const { readTaskTemplateZip } = await import("../src/session/schedule/task-template-zip.js");
+    const unpacked = await readTaskTemplateZip(zipBytes);
+    expect(unpacked.manifest).toMatchObject({
+      executor: { kind: "code", command: "node hello.mjs" },
+    });
+    expect(unpacked.files.map((file) => file.path)).toEqual(["hello.mjs"]);
+    expect(unpacked.files[0]?.bytes.toString("utf8")).toBe("console.log('hello')\n");
+    expect("files" in (unpacked.manifest as object)).toBe(false);
+
+    const importRes = await fetch(
+      `${server.url}/tasks/import-template?user_id=guest&unattendedAck=true`,
+      {
+        method: "POST",
+        headers: { authorization: "Bearer guest", "content-type": "application/zip" },
+        body: zipBytes,
+      },
+    );
+    expect(importRes.status).toBe(201);
+    const { task: imported } = (await importRes.json()) as {
+      task: { id: string; command: string; files: Array<{ path: string }> };
+    };
+    expect(imported.id).not.toBe(created.id);
+    expect(imported.command).toBe("node hello.mjs");
+    expect(imported.files.map((file) => file.path)).toEqual(["hello.mjs"]);
+    expect(
+      fs.readFileSync(
+        path.join(dataRoot, "users", "guest", ".runtime", "tasks", imported.id, "home", "hello.mjs"),
+        "utf8",
+      ),
+    ).toBe("console.log('hello')\n");
+
+    // 旧 JSON（files[]+base64）仍可导入一次
+    const legacyRes = await fetch(`${server.url}/tasks/import-template`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        user_id: "guest",
+        unattendedAck: true,
+        template: {
+          schemaVersion: 1,
+          title: "旧 JSON",
+          triggers: [{ type: "manual" }],
+          executor: { kind: "code", command: "node hello.mjs" },
+          files: [
+            {
+              path: "hello.mjs",
+              contentBase64: Buffer.from("console.log('legacy')\n").toString("base64"),
+            },
+          ],
+        },
+      }),
+    });
+    expect(legacyRes.status).toBe(201);
+
+    // 脚本命令依赖本地文件但 home 空 → 导出应拒绝（否则导入端不可用）
+    const emptyRes = await fetch(`${server.url}/tasks`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        user_id: "guest",
+        title: "空依赖脚本",
+        executionMode: "script",
+        command: "node missing.mjs",
+        prompt: "缺文件",
+        trigger: { kind: "manual" },
+        unattendedAck: true,
+      }),
+    });
+    expect(emptyRes.status).toBe(201);
+    const { task: emptyTask } = (await emptyRes.json()) as { task: { id: string } };
+    const emptyExport = await fetch(
+      `${server.url}/tasks/${emptyTask.id}/export-template?user_id=guest`,
+      { headers },
+    );
+    expect(emptyExport.status).toBe(400);
+  } finally {
+    await server.close();
+  }
+});
+
 it("GET /tasks/:id/probes returns condition probe logs including skipped_busy", async () => {
   const { startLocalServer } = await import("../src/local/server.js");
   const server = await startLocalServer(
@@ -171,7 +303,7 @@ it("GET /tasks/:id/probes returns condition probe logs including skipped_busy", 
       body: JSON.stringify({
         user_id: "guest",
         title: "条件探针 HTTP",
-        scope: { type: "agent", agentId: "personal-assistant" },
+        linkedSurfaces: [{ type: "agent", agentId: "personal-assistant" }],
         prompt: "条件为真时跑",
         triggers: [
           {

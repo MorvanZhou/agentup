@@ -20,7 +20,12 @@ const SAFE_ID = /^[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*$/;
 /** 需要在物化表面拷贝进 `.pi/` 的包级单文件（修改不回写运行包）。 */
 const PACKAGE_SURFACE_FILES = ["mcp.json", "SYSTEM.md", "AGENTS.md", "settings.json"] as const;
 
-export type WorkspaceSurfaceMode = "native" | "materialize-run" | "materialize-group-member";
+export type WorkspaceSurfaceMode =
+  | "native"
+  | "materialize-run"
+  | "materialize-group-member"
+  /** 任务模型跑：空白 run 目录，不物化 Agent .pi。 */
+  | "task-runner";
 
 export type WorkspaceRootAccess = "readwrite" | "readonly";
 
@@ -58,7 +63,7 @@ export const WORKSPACE_RECIPES: Record<ExecutionMode, WorkspaceRecipe> = {
     projectRootsFrom: "group",
   },
   schedule: {
-    surface: "materialize-run",
+    surface: "task-runner",
     projectRootsFrom: "none",
   },
 };
@@ -168,27 +173,34 @@ export function resolveWorkspaceBinding(input: ResolveWorkspaceBindingInput): Wo
     };
   }
 
-  if (recipe.surface === "materialize-run") {
+  if (recipe.surface === "materialize-run" || recipe.surface === "task-runner") {
     if (!input.scheduleRun?.workspaceDir || !input.scheduleRun?.sessionDir) {
       throw new Error("schedule 模式必须提供 scheduleRun 工作区与会话目录");
     }
     const processCwd = path.resolve(input.scheduleRun.workspaceDir);
     const sessionDir = path.resolve(input.scheduleRun.sessionDir);
+    // task-runner 的包根与 agentDir 都在本次 run 内，不指向任何 Agent / 私人助理包
+    const hostPackageRoot = recipe.surface === "task-runner" ? processCwd : packageRoot;
+    const hostAgentDir =
+      recipe.surface === "task-runner" ? path.join(sessionDir, ".agent") : agentDir;
     return {
       mode,
       processCwd,
-      packageRoot,
+      packageRoot: hostPackageRoot,
       layoutRoot: processCwd,
       deliveryRoot: processCwd,
       sessionDir,
-      agentDir,
+      agentDir: hostAgentDir,
       surface: recipe.surface,
       projectRootsFrom: recipe.projectRootsFrom,
       ...(input.groupId ? { groupId: input.groupId } : {}),
-      staticRoots: [
-        { path: processCwd, access: "readwrite", role: "primary" },
-        ...readonlyPackageRoots,
-      ],
+      staticRoots:
+        recipe.surface === "task-runner"
+          ? [{ path: processCwd, access: "readwrite", role: "primary" }]
+          : [
+              { path: processCwd, access: "readwrite", role: "primary" },
+              ...readonlyPackageRoots,
+            ],
     };
   }
 
@@ -299,6 +311,7 @@ export function isBindingReadOnly(binding: WorkspaceBinding, candidatePath: stri
  * - native：确保三分目录 + syncSkillsProject
  * - materialize-group-member：成员沙箱物化 .pi + 链接群共享三分目录 + syncSkillsProject
  * - materialize-run：run 空白三分目录 + 物化 .pi + syncSkillsProject
+ * - task-runner：只建 run 三分目录，不物化 Agent .pi、不同步运行包技能
  */
 export function materializeWorkspaceBinding(
   binding: WorkspaceBinding,
@@ -320,6 +333,11 @@ export function materializeWorkspaceBinding(
     materializePackageSurface(binding.processCwd, binding.packageRoot);
   } else if (binding.surface === "materialize-run") {
     materializePackageSurface(binding.processCwd, binding.packageRoot);
+  }
+
+  // 模型任务跑不挂 Agent 包，也不把 visit 上的技能投影进 run
+  if (binding.surface === "task-runner") {
+    return {};
   }
 
   const projected = syncSkillsProject({

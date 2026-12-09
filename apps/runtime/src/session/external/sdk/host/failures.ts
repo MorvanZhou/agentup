@@ -13,6 +13,7 @@ export type AgentSdkFailureCode =
   | "quota"
   | "rate_limited"
   | "timeout"
+  | "network"
   | "incompatible"
   | "unknown";
 
@@ -23,6 +24,7 @@ const CODES: readonly string[] = [
   "quota",
   "rate_limited",
   "timeout",
+  "network",
   "incompatible",
   "unknown",
 ];
@@ -87,8 +89,21 @@ export function classifyAgentSdkFailure(raw: string, state?: string | null): Age
     return "model_unavailable";
   }
   if (/登录|login|auth|unauthorized|401/i.test(text)) return "not_logged_in";
+  if (isNetworkText(text)) return "network";
   if (/timed?\s*out|timeout|超时/i.test(text)) return "timeout";
   return "unknown";
+}
+
+/** 代理缺失 / DNS / 隧道失败等：引导查 HTTP_PROXY 或 TUN。 */
+function isNetworkText(text: string): boolean {
+  return (
+    /ECONNREFUSED|ENOTFOUND|ECONNRESET|ETIMEDOUT|EAI_AGAIN|ENETUNREACH|EHOSTUNREACH/i.test(
+      text,
+    ) ||
+    /getaddrinfo|socket hang up|network\s*(error|unreachable)|tunnel|proxy|socks/i.test(text) ||
+    /无法连接|连接失败|网络不可达|代理|DNS/i.test(text) ||
+    /启动后长时间无输出|首包超时|no\s*output\s*after\s*start/i.test(text)
+  );
 }
 
 function isQuotaText(text: string): boolean {

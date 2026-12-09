@@ -14,6 +14,7 @@ import { registerPersonalAssistantRoutes } from "./personal-assistant.js";
 import { registerPreferencesRoutes } from "./preferences.js";
 import { registerProjectRootsRoutes } from "./project-roots.js";
 import { registerSchedulesRoutes } from "./schedules.js";
+import { registerNetworkRoutes } from "./network.js";
 import { registerSettingsRoutes } from "./settings.js";
 import { registerStateRoutes } from "./state.js";
 import { registerTeamsRoutes } from "./teams.js";
@@ -27,6 +28,7 @@ export function registerLocalRoutes(app: Hono<LocalAppEnv>, deps: LocalAppDeps):
   registerAuthRoutes(app, deps);
   registerRemoteRoutes(app, deps);
   registerSettingsRoutes(app, deps);
+  registerNetworkRoutes(app, deps);
   registerCommunitySkillsRoutes(app, deps);
   registerPreferencesRoutes(app, deps);
   registerStateRoutes(app, deps);

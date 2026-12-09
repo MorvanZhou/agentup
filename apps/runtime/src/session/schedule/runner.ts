@@ -10,6 +10,7 @@ import {
   tryEnabledModelRef,
   type ModelRef,
 } from "../../config/provider/index.js";
+import type { Visit } from "../../package/sync.js";
 import { HttpPackageSource } from "../../control/client.js";
 import { t, type UiLocale } from "../../i18n/index.js";
 import { isLocalAgentId, localAgentVisit } from "../../local/agents/local-agent.js";
@@ -17,7 +18,7 @@ import {
   PERSONAL_ASSISTANT_ID,
   personalAssistantVisit,
 } from "../../local/assistant/personal-assistant.js";
-import { Runtime, type Visit } from "../../package/sync.js";
+import { Runtime } from "../../package/sync.js";
 import { detectHostEnvironment, spawnArgsForCommand } from "../environment.js";
 import { openProfiledSession } from "../core/session-factory.js";
 import type { GroupStore } from "../group/store.js";
@@ -57,6 +58,8 @@ export type ScheduleRunExecutionResult = {
   summary: string;
   error?: string;
   modelRef?: ModelRef | null;
+  /** 进程非零退出但已有 stdout：结果要人看，不是框架失败。 */
+  needsAttention?: boolean;
 };
 
 export type ScheduleVisitResolverDeps = {
@@ -66,29 +69,60 @@ export type ScheduleVisitResolverDeps = {
   groupStore: GroupStore;
 };
 
-/** 解析定时任务执行方的 Visit（支持私人助理、本地 Agent、已同步/可同步市场 Agent、群成员）。 */
+/**
+ * 隔离模型跑的空宿主。目录在 `users/<uid>/task-host`。
+ * kind=personal 只为让 userDataRootFromVisit 走对层数；这里没有 .pi，
+ * 也不会打开私人助理或任何 Agent 包。
+ */
+export function platformTaskHostVisit(userDataRoot: string, userId: string): Visit {
+  if (!userId || userId === "." || userId === ".." || /[/\\\u0000]/.test(userId)) {
+    throw new ScheduleError("请求无效", 400);
+  }
+  const root = path.join(userDataRoot, "users", userId, "task-host");
+  fs.mkdirSync(root, { recursive: true });
+  return {
+    kind: "personal",
+    userId,
+    agentId: "task-host",
+    root,
+    packageVersion: 0,
+    packageDigest: "task-host",
+    tools: [],
+    modelCapabilities: ["tools"],
+    projectTrust: "granted",
+  };
+}
+
+/**
+ * 隔离模型跑只接受固定 Provider。跟随会话（inherit）在这里直接失败。
+ */
+export function resolveScheduleFixedModel(
+  deps: { userDataRoot: string },
+  schedule: ScheduleRecord,
+  locale: UiLocale = "zh",
+): { ref: ModelRef; config: ModelConfig } {
+  const model = schedule.model;
+  if (model.mode !== "fixed" || !model.ref.templateId?.trim() || !model.ref.modelId?.trim()) {
+    throw new ScheduleError(t("schedule.fixedProviderRequired", locale), 400);
+  }
+  const resolvedRef = tryEnabledModelRef(deps.userDataRoot, model.ref);
+  if (!resolvedRef) {
+    throw new ScheduleError(t("schedule.modelUnavailable", locale), 400);
+  }
+  return { ref: resolvedRef, config: loadModelConfigFromRef(deps.userDataRoot, resolvedRef) };
+}
+
+/**
+ * 手动投递到 Agent 会话时，用展示挂靠里的 Agent 打开 Visit。
+ * 没有 Agent 挂靠则用私人助理。群挂靠不挑选群成员当执行者。
+ */
 export async function resolveScheduleExecutorVisit(
   deps: ScheduleVisitResolverDeps,
   schedule: ScheduleRecord,
   locale: UiLocale = "zh",
 ): Promise<Visit> {
-  let agentId: string;
-  const scope = schedule.scope;
-  if (scope.type === "group") {
-    let room;
-    try {
-      room = deps.groupStore.get(schedule.userId, scope.groupId, "current");
-    } catch {
-      throw new ScheduleError(t("schedule.groupUnavailable", locale), 400);
-    }
-    const isMember = room.members.some((m) => m.agentId === scope.executorAgentId);
-    if (!isMember) {
-      throw new ScheduleError(t("schedule.groupUnavailable", locale), 400);
-    }
-    agentId = scope.executorAgentId;
-  } else {
-    agentId = scope.agentId;
-  }
+  const agentSurface = schedule.linkedSurfaces.find((surface) => surface.type === "agent");
+  const agentId = agentSurface?.type === "agent" ? agentSurface.agentId : PERSONAL_ASSISTANT_ID;
 
   if (agentId === PERSONAL_ASSISTANT_ID) {
     return personalAssistantVisit(deps.userDataRoot, schedule.userId);
@@ -136,16 +170,22 @@ export function resolveScheduleModel(
     if (!resolvedRef) {
       throw new ScheduleError(t("schedule.modelUnavailable", locale), 400);
     }
-  } else if (schedule.scope.type === "group") {
-    const room = deps.groupStore.get(schedule.userId, schedule.scope.groupId, "current");
-    if (room.modelMode !== "perAgent" && room.model) {
-      resolvedRef = tryEnabledModelRef(deps.userDataRoot, room.model);
+  } else {
+    // inherit：宿主壳（通常为私人助理）会话。群展示挂靠仍可读该群统一模型，但不跟某个成员。
+    const groupSurface = schedule.linkedSurfaces.find((surface) => surface.type === "group");
+    if (groupSurface?.type === "group") {
+      try {
+        const room = deps.groupStore.get(schedule.userId, groupSurface.groupId, "current");
+        if (room.modelMode !== "perAgent" && room.model) {
+          resolvedRef = tryEnabledModelRef(deps.userDataRoot, room.model);
+        }
+      } catch {
+        /* ignore */
+      }
     }
     if (!resolvedRef) {
       resolvedRef = peekVisitModelRef(deps.userDataRoot, path.join(visit.root, "sessions"));
     }
-  } else {
-    resolvedRef = peekVisitModelRef(deps.userDataRoot, path.join(visit.root, "sessions"));
   }
 
   if (!resolvedRef) {
@@ -173,19 +213,22 @@ export function formatScheduledPrompt(
   if (bundledFiles && bundledFiles.length > 0) {
     lines.push(
       "",
-      "## Bundled Task Files (staged in `ATTACHMENTS/`)",
-      "The following task dependency files are available in `ATTACHMENTS/` for this run (treat as read-only inputs; copy into `WORK/` if you need to edit them):",
-      ...bundledFiles.map((f) => `- \`ATTACHMENTS/${f.path}\` (${f.size} bytes)`),
+      "## Task home files",
+      "Dependency files are projected into this run workspace with the same relative paths as task home/. Prefer those relative paths; put deliverables under `ARTIFACT/`.",
+      ...bundledFiles.map((f) => `- \`${f.path}\` (${f.size} bytes)`),
     );
   }
-  lines.push("", "## Instructions", prompt.trim());
+  // 旧任务 prompt 可能仍写 ATTACHMENTS/；运行时已投影到工作区根，剥前缀与 home 模式对齐。
+  const normalizedPrompt = rewriteLegacyAttachmentsCommand(prompt.trim());
+  lines.push("", "## Instructions", normalizedPrompt);
   return lines.join("\n");
 }
 
 /**
  * 执行一次独立的无人值守定时任务回合：
  * - 独立全新 Pi session（`sessions/` 在 `runs/<runId>/sessions`）
- * - 独立空白 `runs/<runId>/workspace`（`surface: "materialize-run"`）
+ * - 独立空白 `runs/<runId>/workspace`（`surface: "task-runner"`，不物化 Agent .pi）
+ * - 平台宿主工具；visit 只作空 task-host，不加载挂靠 Agent 包
  * - 无人值守审批闸门（自动放行常规工具、硬拒 computer takeover、禁 projectMount）
  * - 无人值守命令超时（不挂人审 shell-hang、不挂 checkpoint）
  */
@@ -204,6 +247,7 @@ export async function executeScheduledRun(
   const isolatedAskUser = new AskUserBroker();
 
   const hostEnv = detectHostEnvironment();
+  const groupSurface = input.schedule.linkedSurfaces.find((surface) => surface.type === "group");
   const opened = await openProfiledSession({
     kind: "schedule",
     visit,
@@ -212,7 +256,7 @@ export async function executeScheduledRun(
     askUser: isolatedAskUser,
     scheduleId: input.schedule.id,
     runId: input.runId,
-    ...(input.schedule.scope.type === "group" ? { groupId: input.schedule.scope.groupId } : {}),
+    ...(groupSurface?.type === "group" ? { groupId: groupSurface.groupId } : {}),
     scheduleRun: {
       workspaceDir: input.workspaceDir,
       sessionDir: input.sessionDir,
@@ -340,6 +384,8 @@ export type ScheduleScriptExecutionInput = {
   schedule: ScheduleRecord;
   runId: string;
   workspaceDir: string;
+  /** 任务的常驻源码与运行目录。 */
+  homeDir: string;
   bundledFiles?: ScheduleFileEntry[];
   signal?: AbortSignal;
   locale?: UiLocale;
@@ -350,7 +396,8 @@ export type ScheduleScriptExecutionInput = {
 /**
  * 纯脚本直跑模式（`executionMode === "script"`）：
  * - 零 LLM 调用、无需配置任何模型供应商
- * - 在本次 run 独立隔离目录 `runs/<runId>/workspace`（含 `WORK/`、`ARTIFACT/`、`ATTACHMENTS/`）下直接执行 `schedule.command`
+ * - 在任务常驻 `home/` 下直接执行 `schedule.command`
+ * - 旧 files/ 任务会在 home 仍为空时投影进来；旧 `ATTACHMENTS/` 命令自动改为 home 相对路径
  * - stdout 直接作为本次 run 的 `summary`，`ARTIFACT/` 产物同样自动收集归档，非 0 退出码或超时计入 `error`
  */
 export async function executeScheduledScriptRun(
@@ -373,13 +420,43 @@ export async function executeScheduledScriptRun(
     };
   }
 
-  for (const sub of ["WORK", "ARTIFACT", "ATTACHMENTS"]) {
+  for (const sub of ["WORK", "ARTIFACT"]) {
     fs.mkdirSync(path.join(input.workspaceDir, sub), { recursive: true });
+  }
+  fs.mkdirSync(input.homeDir, { recursive: true });
+  const homeWasEmpty = isDirectoryEmpty(input.homeDir);
+  // 兼容现有脚本的相对 ARTIFACT/ 输出；结束时会投影回本次 run 的产物目录。
+  fs.mkdirSync(path.join(input.homeDir, "ARTIFACT"), { recursive: true });
+  if (homeWasEmpty && input.bundledFiles?.length) {
+    for (const file of input.bundledFiles) {
+      const dest = path.resolve(input.homeDir, file.path);
+      if (!isInsideDirectory(input.homeDir, dest) || dest === input.homeDir) continue;
+      fs.mkdirSync(path.dirname(dest), { recursive: true });
+      fs.copyFileSync(file.fullPath, dest);
+    }
   }
 
   const maxDurationMs = input.maxDurationMs ?? DEFAULT_SCRIPT_MAX_DURATION_MS;
   const maxOutputBytes = input.maxOutputBytes ?? DEFAULT_SCRIPT_MAX_OUTPUT_BYTES;
-  const spawnSpec = spawnArgsForCommand(command);
+  const normalizedCommand = rewriteLegacyAttachmentsCommand(command);
+  // 脚本 cwd=home/，不会物化 Agent 的 .pi；给用户可读错误而不是 Node MODULE_NOT_FOUND
+  if (/(^|[\s"'`])(?:\.\/)?\.pi\//.test(normalizedCommand) || normalizedCommand.includes("/.pi/")) {
+    return {
+      summary: "",
+      modelRef: null,
+      error:
+        "脚本任务的工作目录是任务 home/，不会加载 Agent 包内的 `.pi/skills`。请把脚本同步进任务 home（对话里用 WORK/<slug>/ + staging_dir），命令改为相对 home 的路径（例如 `node check-weather.mjs`）。",
+    };
+  }
+  const missingEntry = findMissingHomeRelativeEntry(input.homeDir, normalizedCommand);
+  if (missingEntry) {
+    return {
+      summary: "",
+      modelRef: null,
+      error: `任务 home 中找不到脚本入口：${missingEntry}。请先用 staging_dir 把文件同步进任务后再运行。`,
+    };
+  }
+  const spawnSpec = spawnArgsForCommand(normalizedCommand);
 
   const stdoutChunks: Buffer[] = [];
   const stderrChunks: Buffer[] = [];
@@ -411,13 +488,14 @@ export async function executeScheduledScriptRun(
     let aborted = false;
 
     const child = spawn(spawnSpec.file, spawnSpec.args, {
-      cwd: input.workspaceDir,
+      cwd: input.homeDir,
       detached: process.platform !== "win32",
       env: {
         ...process.env,
         AGENTUP_SCHEDULE_ID: input.schedule.id,
         AGENTUP_RUN_ID: input.runId,
         AGENTUP_WORKSPACE: input.workspaceDir,
+        AGENTUP_TASK_HOME: input.homeDir,
       },
       stdio: [spawnSpec.stdinCommand != null ? "pipe" : "ignore", "pipe", "pipe"],
       windowsHide: shouldWindowsHideChild(),
@@ -463,6 +541,7 @@ export async function executeScheduledScriptRun(
       settled = true;
       clearTimeout(timer);
       input.signal?.removeEventListener("abort", onAbort);
+      copyScriptArtifactsToRunWorkspace(input.homeDir, input.workspaceDir);
 
       const stdoutText = formatStream(stdoutChunks, stdoutTruncated);
       const stderrText = formatStream(stderrChunks, stderrTruncated);
@@ -497,10 +576,13 @@ export async function executeScheduledScriptRun(
           : locale === "en"
             ? `Script exited with code ${code ?? 1}`
             : `脚本退出码 ${code ?? 1}`;
+        // 有标准输出的非零退出要人看；超时、信号、空输出仍算失败
+        const needsAttention = exitSignal == null && Boolean(stdoutText);
         resolve({
           summary: stdoutText,
           error: stderrText || fallbackErr,
           modelRef: null,
+          ...(needsAttention ? { needsAttention: true } : {}),
         });
         return;
       }
@@ -514,4 +596,49 @@ export async function executeScheduledScriptRun(
     child.once("error", (err) => finish(1, null, err));
     child.once("close", (code, exitSignal) => finish(code, exitSignal));
   });
+}
+
+/** 将旧 `ATTACHMENTS/foo` 引用改为 home 内的 `foo`，保留其它命令文本。 */
+export function rewriteLegacyAttachmentsCommand(command: string): string {
+  return command.replace(/(^|[^A-Za-z0-9_-])(?:\.\/)?ATTACHMENTS\//g, "$1");
+}
+
+/** 从 command 里抠出相对路径脚本入口，检查是否已在 home/ 中。 */
+function findMissingHomeRelativeEntry(homeDir: string, command: string): string | null {
+  const candidates = command.match(
+    /(?:^|[\s"'`])(?:\.\/)?((?:[\w.-]+\/)*[\w.-]+\.(?:mjs|js|cjs|py|sh|ts))\b/g,
+  );
+  if (!candidates) return null;
+  for (const raw of candidates) {
+    const rel = raw.replace(/^[\s"'`]+/, "").replace(/^\.\//, "");
+    if (!rel || rel.startsWith("/") || rel.includes("..")) continue;
+    const abs = path.resolve(homeDir, rel);
+    if (!isInsideDirectory(homeDir, abs) && abs !== path.resolve(homeDir)) continue;
+    if (!fs.existsSync(abs)) return rel;
+  }
+  return null;
+}
+
+function isDirectoryEmpty(dir: string): boolean {
+  try {
+    return fs.readdirSync(dir).length === 0;
+  } catch {
+    return true;
+  }
+}
+
+function isInsideDirectory(root: string, target: string): boolean {
+  const rel = path.relative(path.resolve(root), path.resolve(target));
+  return rel !== "" && !rel.startsWith(`..${path.sep}`) && rel !== ".." && !path.isAbsolute(rel);
+}
+
+function copyScriptArtifactsToRunWorkspace(homeDir: string, workspaceDir: string): void {
+  const source = path.join(homeDir, "ARTIFACT");
+  const destination = path.join(workspaceDir, "ARTIFACT");
+  if (!fs.existsSync(source)) return;
+  try {
+    fs.cpSync(source, destination, { recursive: true, force: true });
+  } catch {
+    // 产物投影失败不应覆盖原脚本的退出结果。
+  }
 }

@@ -98,5 +98,37 @@ export async function trySettings(
         await json(route, 200, { content: deps.userAgentsMd });
         return true;
       }
+      if (request.method() === "GET" && path === "/settings/network") {
+        await json(route, 200, deps.networkSettings);
+        return true;
+      }
+      if (request.method() === "PUT" && path === "/settings/network") {
+        const body = request.postDataJSON() as {
+          mode?: string;
+          proxy_url?: string;
+          http_proxy?: string;
+        };
+        if (body.mode !== "system" && body.mode !== "custom" && body.mode !== "off") {
+          await json(route, 400, { error: "网络配置 mode 无效" });
+          return true;
+        }
+        const proxyUrl =
+          typeof body.proxy_url === "string"
+            ? body.proxy_url.trim()
+            : typeof body.http_proxy === "string"
+              ? body.http_proxy.trim()
+              : "";
+        if (body.mode === "custom" && !proxyUrl) {
+          await json(route, 400, { error: "自定义代理须填写代理地址" });
+          return true;
+        }
+        deps.networkSettings = {
+          version: 1,
+          mode: body.mode,
+          proxy_url: proxyUrl,
+        };
+        await json(route, 200, deps.networkSettings);
+        return true;
+      }
   return false;
 }

@@ -359,9 +359,9 @@ function stepHint(index: number): string {
         {{ current.context }}
       </p>
 
-      <!-- 选项：限制高度避免挡住大半对话 -->
+      <!-- 选项：标题/说明分行；限制高度避免挡住大半对话 -->
       <div
-        class="mt-2.5 flex max-h-48 flex-col gap-1 overflow-y-auto overscroll-contain pr-0.5"
+        class="mt-2.5 flex max-h-64 flex-col gap-1.5 overflow-y-auto overscroll-contain pr-0.5"
         role="listbox"
         :aria-label="isMultiple ? t('askOptionsMultiple') : t('askOptionsSingle')"
         :aria-multiselectable="isMultiple || undefined"
@@ -373,16 +373,17 @@ function stepHint(index: number): string {
           role="option"
           :aria-selected="selected.includes(option.title)"
           :class="[
-            'flex min-h-8 w-full cursor-pointer items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left text-sm transition duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/30',
+            'flex min-h-8 w-full cursor-pointer items-start gap-2.5 rounded-lg px-2.5 py-2 text-left text-sm transition duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/30',
             selected.includes(option.title)
               ? 'bg-muted text-foreground'
               : 'text-foreground hover:bg-paper-deep',
           ]"
           @click="toggleOption(option.title)"
         >
+          <!-- 单选点对齐首行字高，多行说明时勿垂直居中整块 -->
           <span
             :class="[
-              'grid size-4 shrink-0 place-items-center border',
+              'mt-0.5 grid size-4 shrink-0 place-items-center border',
               isMultiple ? 'rounded-[3px]' : 'rounded-full',
               selected.includes(option.title)
                 ? 'border-foreground bg-foreground text-background'
@@ -392,17 +393,20 @@ function stepHint(index: number): string {
           >
             <CheckIcon v-if="selected.includes(option.title)" class="size-2.5" />
           </span>
-          <span class="min-w-0 flex-1">
-            <span class="font-medium">{{ option.title }}</span>
-            <span v-if="option.description" class="text-muted-foreground">
-              · {{ option.description }}
+          <span class="min-w-0 flex-1 break-words leading-snug">
+            <span class="block font-medium">{{ option.title }}</span>
+            <span
+              v-if="option.description"
+              class="mt-0.5 block text-xs leading-snug text-muted-foreground"
+            >
+              {{ option.description }}
             </span>
           </span>
         </button>
 
         <div
           :class="[
-            'flex min-h-8 w-full items-center gap-2.5 rounded-lg border px-2.5 py-1.5 text-sm transition duration-200',
+            'flex min-h-8 w-full items-center gap-2.5 rounded-lg border px-2.5 py-2 text-sm transition duration-200',
             freeformActive
               ? 'border-foreground/20 bg-muted'
               : 'border-transparent hover:bg-paper-deep',

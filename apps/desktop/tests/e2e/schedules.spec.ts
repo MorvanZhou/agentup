@@ -47,6 +47,11 @@ test("主导航进入定时任务空态、从单聊与群聊互动列日常任�
   const submitBtn = page.getByTestId("schedule-submit-button");
   await expect(submitBtn).toBeDisabled();
   await expect(page.getByTestId("schedule-create-test-button")).toBeDisabled();
+  // 展开时间卡：频率含每天/间隔/Cron；「仅手动」在底部新增轨，不进本卡频率。
+  await expect(page.getByTestId("schedule-trigger-primary")).toContainText("每天定时");
+  await expect(page.getByTestId("schedule-trigger-primary")).toContainText("按固定间隔");
+  await expect(page.getByTestId("schedule-trigger-primary")).not.toContainText("仅手动运行");
+  await expect(page.getByTestId("schedule-add-trigger")).toContainText("仅手动运行");
 
   await page.locator("#schedule-title-input").fill("群聊晚间巡检");
   await page.locator("#schedule-prompt-input").fill("执行 ATTACHMENTS/check.mjs 并写入 ARTIFACT/summary.md");
@@ -85,6 +90,8 @@ test("主导航进入定时任务空态、从单聊与群聊互动列日常任�
   await page.getByTestId("schedule-row-menu-sch-weather").click();
   await expect(page.getByRole("menuitem", { name: "测试" })).toBeVisible();
   await expect(page.getByRole("menuitem", { name: "编辑" })).toBeVisible();
+  await expect(page.getByRole("menuitem", { name: "让 Agent 修改" })).toBeVisible();
+  await expect(page.getByRole("menuitem", { name: "导出自动任务" })).toBeVisible();
   await expect(page.getByRole("menuitem", { name: "删除" })).toBeVisible();
   await page.keyboard.press("Escape");
 
@@ -100,6 +107,50 @@ test("主导航进入定时任务空态、从单聊与群聊互动列日常任�
   await page.getByRole("button", { name: "新建任务" }).first().click();
   await expect(page.getByTestId("schedule-submit-button")).toBeVisible();
   await expect(page.locator("#schedule-title-input")).toBeVisible();
+});
+
+test("任务列表可导入自动任务，列表与详情均提供导出入口", async ({ page }) => {
+  await installRuntime(page, {
+    schedules: [
+      {
+        id: "sch-template",
+        title: "已有脚本任务",
+        executionMode: "script",
+        command: "node report.mjs",
+        prompt: "生成日报",
+        trigger: { kind: "manual" },
+      },
+    ],
+  });
+  await signIn(page);
+  await page.getByRole("link", { name: "任务" }).click();
+  await page.getByTestId("schedule-row-menu-sch-template").click();
+  await expect(page.getByRole("menuitem", { name: "导出自动任务" })).toBeVisible();
+  await page.keyboard.press("Escape");
+  await page.getByTestId("schedule-row-sch-template").click();
+  // 详情顶栏导出收进「更多」菜单，与删除同组。
+  await page.getByTestId("schedule-more-menu").click();
+  await expect(page.getByTestId("schedule-export-template-button")).toBeVisible();
+  await page.keyboard.press("Escape");
+
+  await page.getByRole("link", { name: "任务" }).click();
+  await page.getByTestId("schedules-import-template-input").setInputFiles({
+    name: "daily.task-template.json",
+    mimeType: "application/json",
+    buffer: Buffer.from(
+      JSON.stringify({
+        schemaVersion: 1,
+        title: "导入的日报",
+        triggers: [{ type: "manual" }],
+        executor: { kind: "code", command: "node report.mjs" },
+        files: [{ path: "report.mjs", contentBase64: Buffer.from("console.log('ok')").toString("base64") }],
+      }),
+      "utf8",
+    ),
+  });
+  await expect(page.getByTestId("schedules-import-template-confirm")).toBeVisible();
+  await page.getByTestId("schedules-import-template-confirm").click();
+  await expect(page.getByRole("heading", { name: "导入的日报", level: 1 })).toBeVisible();
 });
 
 test("对话中 Agent 提议新建、编辑与删除定时任务：确认后跨切页持久展示已创建/已更新/已删除状态", async ({
@@ -230,15 +281,16 @@ test("对话中 Agent 提议新建、编辑与删除定时任务：确认后跨�
 
   await expect(createCard).toBeVisible();
   await expect(createCard).toContainText("每日气象脚本拉取");
+  // 默认收起：展开详情后才见依赖文件路径
+  const toggleDetails = createCard.getByTestId("schedule-proposal-toggle-details");
+  await toggleDetails.click();
+  await expect(toggleDetails).toHaveAttribute("aria-expanded", "true");
   await expect(createCard.getByTestId("schedule-proposal-file-chip")).toContainText(
-    "ATTACHMENTS/fetch-weather.mjs",
+    "home/fetch-weather.mjs",
   );
 
-  // 1. 默认已勾选无人值守确认，支持展开完整 Prompt，直接一键创建（生成 sch-1）
+  // 1. 默认已勾选无人值守确认，直接一键创建（生成 sch-1）
   await expect(createCard.getByTestId("schedule-proposal-ack")).toBeChecked();
-  const togglePromptBtn = createCard.getByTestId("schedule-proposal-toggle-prompt");
-  await togglePromptBtn.click();
-  await expect(togglePromptBtn).toHaveAttribute("aria-expanded", "true");
 
   await createCard.getByTestId("schedule-proposal-confirm-button").click();
   await expect(createCard.getByTestId("schedule-proposal-status-created")).toBeVisible();
@@ -254,11 +306,14 @@ test("对话中 Agent 提议新建、编辑与删除定时任务：确认后跨�
 
   // 2. 第 2 张编辑卡片：确认更新 sch-1，切页回来后持久保持「已更新任务」状态
   await expect(updateCard.getByTestId("schedule-proposal-confirm-button")).toContainText("确认更新");
+  // 安全微调可在卡片上直接改标题和每日时间，不必先发起另一轮提议。
+  await updateCard.getByTestId("schedule-proposal-update-title").fill("每日气象脚本拉取（手动微调）");
+  await updateCard.getByTestId("schedule-proposal-update-time").fill("06:45");
   await updateCard.getByTestId("schedule-proposal-confirm-button").click();
   await expect(updateCard.getByTestId("schedule-proposal-status-updated")).toBeVisible();
 
   await updateCard.getByTestId("schedule-proposal-view-button").click();
-  await expect(page.getByRole("heading", { name: "每日气象脚本拉取（早间版）", level: 1 })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "每日气象脚本拉取（手动微调）", level: 1 })).toBeVisible();
   await expect(page.getByTestId("schedule-detail-overview")).toBeVisible();
 
   // 3. 返回消息页，确认删除：删除卡片持久变为「已删除任务」
@@ -332,6 +387,7 @@ test("纯脚本直跑模式（免模型）：对话提议自动识别 script 模
   const card = page.getByTestId("schedule-proposal-card").first();
   await expect(card).toBeVisible();
   await expect(card.getByTestId("schedule-proposal-script-badge")).toContainText("脚本直跑（免模型）");
+  await card.getByTestId("schedule-proposal-toggle-details").click();
   await expect(card.getByTestId("schedule-proposal-command")).toContainText(
     "python3 ATTACHMENTS/check-api.py",
   );

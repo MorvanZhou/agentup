@@ -4,8 +4,11 @@ import {
   ChevronDownIcon,
   ChevronRightIcon,
   ClockIcon,
+  DownloadIcon,
+  EllipsisIcon,
   FileTextIcon,
   FolderOpenIcon,
+  MessageSquareIcon,
   PencilIcon,
   PlayIcon,
   RadarIcon,
@@ -46,17 +49,20 @@ import {
 } from "../../shared/model/ui/reveal-in-folder";
 import { showToast } from "../../shared/model/ui/toast";
 import { t, tf, uiLocale } from "../../shared/model/ui/ui-locale";
+import { setPendingComposerInject } from "../conversation/model/composer/pending-composer-inject";
 import {
   conversationReturnRoute,
   isScheduleFromConversation,
   withScheduleFromConversation,
 } from "./model/schedule-nav";
+import { humanizeJsonSummary, looksLikeJsonSummary } from "./model/run-summary-display";
+import { buildTaskInjectText } from "./model/task-inject-text";
 import {
   formatFileSize,
   formatRunDuration,
   formatScheduleProbeOutcomeLabel,
   formatScheduleProbeSkipReasonLabel,
-  formatScheduleStatusLabel,
+  formatScheduleRunLabel,
   formatScheduleTimestamp,
   parseTriggerToPreset,
   resolveScheduleTargetDisplay,
@@ -116,6 +122,7 @@ const toggling = ref(false);
 const triggering = ref(false);
 const confirmDeleteOpen = ref(false);
 const deleting = ref(false);
+const exporting = ref(false);
 
 const revealLabel = computed(() => revealInFolderLabel(detectDesktopPlatform()));
 const allGroups = computed(() =>
@@ -151,6 +158,13 @@ const targetDisplay = computed(() =>
 
 /** 触发器短标签：只标类型，不写表达式/命令正文 */
 function triggerFlowLabel(tr: ScheduleTriggerDto): { label: string; hint: string; icon: Component } {
+  if (tr.kind === "manual") {
+    return {
+      label: t("schedulesTriggerManualOnly"),
+      hint: t("schedulesSectionTrigger"),
+      icon: ClockIcon,
+    };
+  }
   if (tr.kind === "condition") {
     return {
       label: t("schedulesFlowCondition"),
@@ -370,6 +384,24 @@ function goEdit(): void {
   });
 }
 
+/** 把任务摘要预填进所属会话 Composer，方便用对话继续改（不自动发送） */
+function improveInChat(): void {
+  const cur = schedule.value;
+  if (!cur) return;
+  const text = buildTaskInjectText(cur);
+  const surface = cur.linkedSurfaces?.[0];
+  if (surface?.type === "group") {
+    setPendingComposerInject({ kind: "group", groupId: surface.groupId }, text);
+    void router.push({ name: "conversation", query: { group: surface.groupId } });
+    return;
+  }
+  const agentId = surface?.type === "agent" ? surface.agentId : "personal-assistant";
+  setPendingComposerInject({ kind: "agent", agentId }, text);
+  const agent = conversations.value.find((item) => item.agentId === agentId);
+  if (agent) openAgentChat(agent);
+  void router.push({ name: "conversation" });
+}
+
 async function handleToggle(enabled: boolean): Promise<void> {
   const cur = session.value;
   if (!cur || !schedule.value || toggling.value) return;
@@ -396,7 +428,7 @@ async function handleRunNow(launchTarget: ScheduleLaunchTargetDto = "isolated"):
   if (launchTarget === "thread" && !canRunInThread.value) return;
   triggering.value = true;
   runMenuOpen.value = false;
-  const scope = schedule.value.scope;
+  const surface = schedule.value.linkedSurfaces?.[0];
   try {
     const run = await api.runScheduleNow(
       cur.token,
@@ -415,10 +447,11 @@ async function handleRunNow(launchTarget: ScheduleLaunchTargetDto = "isolated"):
     void pullPulse();
     // thread：跳到所属会话，方便用户看到刚投递的那一轮
     if (launchTarget === "thread") {
-      if (scope.type === "group") {
-        void router.push({ name: "conversation", query: { group: scope.groupId } });
+      if (surface?.type === "group") {
+        void router.push({ name: "conversation", query: { group: surface.groupId } });
       } else {
-        const agent = conversations.value.find((item) => item.agentId === scope.agentId);
+        const agentId = surface?.type === "agent" ? surface.agentId : "";
+        const agent = conversations.value.find((item) => item.agentId === agentId);
         if (agent) openAgentChat(agent);
         void router.push({ name: "conversation" });
       }
@@ -448,6 +481,39 @@ async function confirmDelete(): Promise<void> {
   }
 }
 
+/** 导出可移植任务包：浏览器下载 .task-template.zip，不经过远端市场。 */
+async function exportTemplate(): Promise<void> {
+  const cur = session.value;
+  const current = schedule.value;
+  if (!cur || !current || exporting.value) return;
+  exporting.value = true;
+  try {
+    const packed = await api.exportTaskTemplate(cur.token, cur.userId, current.id, uiLocale.value);
+    const fileCount = packed.fileCount;
+    const blob = new Blob([packed.bytes], { type: "application/zip" });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    const fileStem = (packed.title || current.title || current.id)
+      .replace(/[\\/:*?"<>|]+/g, "-")
+      .trim() || "task-template";
+    link.href = url;
+    link.download = `${fileStem}.task-template.zip`;
+    link.click();
+    URL.revokeObjectURL(url);
+    // 导出包已含 home 依赖文件；toast 提示份数，避免以为只下了空配置
+    showToast(
+      fileCount > 0
+        ? tf("schedulesTemplateExportedWithFiles", { count: String(fileCount) })
+        : t("schedulesTemplateExported"),
+      "success",
+    );
+  } catch (err) {
+    showToast(err instanceof Error ? err.message : t("schedulesTemplateExportFailed"), "error");
+  } finally {
+    exporting.value = false;
+  }
+}
+
 function revealArtifact(art: ScheduleArtifactDto): void {
   const bridge = typeof window !== "undefined" ? window.agentUp : undefined;
   if (typeof bridge?.revealInFolder === "function") {
@@ -471,9 +537,13 @@ function probeOutcomeBadgeClass(outcome: ScheduleProbeDto["outcome"]): string {
   return "bg-muted text-muted-foreground";
 }
 
-function runStatusBadgeClass(status: ScheduleRunDto["status"]): string {
-  if (status === "running") return "bg-accent/15 text-accent";
-  if (status === "failed") return "bg-destructive/15 text-destructive";
+function runStatusBadgeClass(run: Pick<ScheduleRunDto, "status" | "outcome">): string {
+  if (run.status === "running") return "bg-accent/15 text-accent";
+  // 需要看看：有输出但不是框架失败，不用红色
+  if (run.outcome === "attention") return "bg-muted text-foreground";
+  if (run.outcome === "failed" || (run.outcome == null && run.status === "failed")) {
+    return "bg-destructive/15 text-destructive";
+  }
   return "bg-muted text-muted-foreground";
 }
 </script>
@@ -535,6 +605,16 @@ function runStatusBadgeClass(status: ScheduleRunDto["status"]): string {
             </DropdownMenuPortal>
           </DropdownMenuRoot>
         </div>
+        <!-- 让 Agent 修改：注入归属会话 Composer，不自动发送 -->
+        <button
+          type="button"
+          data-testid="schedule-improve-in-chat"
+          class="inline-flex min-h-8 items-center gap-1.5 rounded-lg border border-rule bg-paper px-3 text-sm font-medium text-foreground outline-none transition hover:bg-muted focus-visible:ring-2 focus-visible:ring-accent/40"
+          @click="improveInChat"
+        >
+          <MessageSquareIcon class="size-3.5" aria-hidden="true" />
+          <span>{{ t("schedulesImproveInChat") }}</span>
+        </button>
         <button
           type="button"
           data-testid="schedule-edit-button"
@@ -544,15 +624,43 @@ function runStatusBadgeClass(status: ScheduleRunDto["status"]): string {
           <PencilIcon class="size-3.5" aria-hidden="true" />
           <span>{{ t("schedulesEdit") }}</span>
         </button>
-        <button
-          type="button"
-          data-testid="schedule-delete-button"
-          class="inline-flex min-h-8 items-center gap-1.5 rounded-lg border border-rule bg-paper px-3 text-sm font-medium text-destructive outline-none transition hover:bg-muted focus-visible:ring-2 focus-visible:ring-accent/40"
-          @click="confirmDeleteOpen = true"
-        >
-          <Trash2Icon class="size-3.5" aria-hidden="true" />
-          <span>{{ t("schedulesDelete") }}</span>
-        </button>
+        <!-- 更多：导出自动任务 / 删除 -->
+        <DropdownMenuRoot>
+          <DropdownMenuTrigger
+            data-testid="schedule-more-menu"
+            class="app-no-drag inline-flex min-h-8 w-8 items-center justify-center rounded-lg border border-rule bg-paper text-muted-foreground outline-none transition hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-accent/40"
+            :aria-label="t('schedulesMoreActions')"
+          >
+            <EllipsisIcon class="size-3.5" aria-hidden="true" />
+          </DropdownMenuTrigger>
+          <DropdownMenuPortal>
+            <DropdownMenuContent
+              align="end"
+              :side-offset="6"
+              class="app-no-drag z-50 min-w-40 rounded-lg border border-rule bg-paper p-1 text-foreground shadow-md"
+            >
+              <DropdownMenuItem
+                data-testid="schedule-export-template-button"
+                class="flex min-h-8 cursor-pointer items-center gap-2 rounded-md px-2 text-sm outline-none transition data-[highlighted]:bg-muted data-[disabled]:opacity-50"
+                :disabled="exporting"
+                @select="exportTemplate"
+              >
+                <DownloadIcon class="size-3.5 shrink-0" aria-hidden="true" />
+                <span>{{
+                  exporting ? t("schedulesTemplateExporting") : t("schedulesTemplateExport")
+                }}</span>
+              </DropdownMenuItem>
+              <DropdownMenuItem
+                data-testid="schedule-delete-button"
+                class="flex min-h-8 cursor-pointer items-center gap-2 rounded-md px-2 text-sm text-destructive outline-none transition data-[highlighted]:bg-muted"
+                @select="confirmDeleteOpen = true"
+              >
+                <Trash2Icon class="size-3.5 shrink-0" aria-hidden="true" />
+                <span>{{ t("schedulesDelete") }}</span>
+              </DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenuPortal>
+        </DropdownMenuRoot>
       </template>
     </PageEditorHeader>
 
@@ -917,9 +1025,9 @@ function runStatusBadgeClass(status: ScheduleRunDto["status"]): string {
                     </span>
                     <span
                       class="shrink-0 rounded-md px-1.5 py-0.5 text-[11px] font-medium"
-                      :class="runStatusBadgeClass(run.status)"
+                      :class="runStatusBadgeClass(run)"
                     >
-                      {{ formatScheduleStatusLabel(run.status) }}
+                      {{ formatScheduleRunLabel(run) }}
                     </span>
                   </div>
                   <div class="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px] text-muted-foreground">
@@ -956,9 +1064,9 @@ function runStatusBadgeClass(status: ScheduleRunDto["status"]): string {
                   <div class="flex flex-wrap items-center gap-2">
                     <span
                       class="rounded-md px-2 py-0.5 text-xs font-medium"
-                      :class="runStatusBadgeClass(selectedRun.status)"
+                      :class="runStatusBadgeClass(selectedRun)"
                     >
-                      {{ formatScheduleStatusLabel(selectedRun.status) }}
+                      {{ formatScheduleRunLabel(selectedRun) }}
                     </span>
                     <span class="text-xs text-muted-foreground">
                       {{ formatScheduleTimestamp(selectedRun.startedAt) }}
@@ -988,14 +1096,33 @@ function runStatusBadgeClass(status: ScheduleRunDto["status"]): string {
                     {{ selectedRun.error }}
                   </div>
 
-                  <!-- 终态摘要 -->
+                  <!-- 终态摘要：JSON 时优先人话字段，原始输出可折叠 -->
                   <div class="flex flex-col gap-2">
                     <h3 class="m-0 text-xs font-semibold text-muted-foreground">
                       {{ t("schedulesRunSummary") }}
                     </h3>
-                    <div v-if="selectedRun.summary" class="text-sm leading-relaxed text-foreground">
-                      <MarkdownBody :source="selectedRun.summary" />
-                    </div>
+                    <template v-if="selectedRun.summary">
+                      <div
+                        v-if="looksLikeJsonSummary(selectedRun.summary)"
+                        class="flex flex-col gap-2 text-sm leading-relaxed text-foreground"
+                      >
+                        <MarkdownBody
+                          v-if="humanizeJsonSummary(selectedRun.summary)"
+                          :source="humanizeJsonSummary(selectedRun.summary) || ''"
+                        />
+                        <details class="rounded-lg border border-rule bg-paper px-3 py-2">
+                          <summary class="cursor-pointer text-xs text-muted-foreground">
+                            {{ t("schedulesRunRawJson") }}
+                          </summary>
+                          <pre
+                            class="mt-2 max-h-48 overflow-auto whitespace-pre-wrap break-all text-[11px] text-muted-foreground"
+                          >{{ selectedRun.summary }}</pre>
+                        </details>
+                      </div>
+                      <div v-else class="text-sm leading-relaxed text-foreground">
+                        <MarkdownBody :source="selectedRun.summary" />
+                      </div>
+                    </template>
                     <p v-else class="m-0 text-xs text-muted-foreground">
                       {{ t("schedulesRunNoSummary") }}
                     </p>

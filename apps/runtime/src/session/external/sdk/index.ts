@@ -28,11 +28,17 @@ export {
 export { resultFromSdkMessage } from "./host/result.js";
 export {
   AGENT_SDK_API,
+  AGENT_SDK_FIRST_EVENT_TIMEOUT_MS,
   AGENT_SDK_RUNTIME_IDLE_MS,
   AGENT_SDK_TURN_TIMEOUT_MS,
   type AgentSdkStreamContext,
   type ExternalAgentQuery,
 } from "./host/types.js";
+export {
+  agentSdkChildEnv,
+  pickAgentSdkProxyEnv,
+  AGENT_SDK_PROXY_ENV_KEYS,
+} from "./host/child-env.js";
 export {
   acquireAgentSdkRuntime,
   agentSdkRuntimeKey,

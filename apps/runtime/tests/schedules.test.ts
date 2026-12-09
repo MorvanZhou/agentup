@@ -10,8 +10,12 @@ import { ApprovalBroker } from "../src/session/hitl/approval/index.js";
 import { GroupStore } from "../src/session/group/index.js";
 import { writeSessionModelRef } from "../src/session/model/session-model.js";
 import { computeNextRunAt, validateScheduleTrigger } from "../src/session/schedule/cron.js";
+import { getExecutor } from "../src/session/schedule/executors/registry.js";
+import { executeScheduledScriptRun } from "../src/session/schedule/runner.js";
 import { ScheduleService } from "../src/session/schedule/service.js";
 import { ScheduleStore } from "../src/session/schedule/store.js";
+import { getTrigger } from "../src/session/schedule/triggers/registry.js";
+import { deriveScheduleRunOutcome } from "../src/session/schedule/types.js";
 import { createUnattendedApprovalExtension } from "../src/session/schedule/unattended-policy.js";
 
 let dataRoot = "";
@@ -22,6 +26,68 @@ beforeEach(() => {
 
 afterEach(() => {
   fs.rmSync(dataRoot, { recursive: true, force: true });
+});
+
+it("projects legacy scope into linkedSurfaces and rewrites task.json without scope", () => {
+  const store = new ScheduleStore(dataRoot);
+  const id = "legacy-scope";
+  const dir = store.scheduleDir("guest", id);
+  fs.mkdirSync(dir, { recursive: true });
+  // 旧 task.json 只有 scope，没有 linkedSurfaces。
+  fs.writeFileSync(
+    path.join(dir, "task.json"),
+    `${JSON.stringify(
+      {
+        schemaVersion: 1,
+        id,
+        userId: "guest",
+        title: "旧群任务",
+        enabled: true,
+        scope: { type: "group", groupId: "grp-1", executorAgentId: "agent-1" },
+        triggers: [{ type: "schedule", kind: "interval", expr: "1h", timezone: "UTC" }],
+        executor: { kind: "model", prompt: "汇总消息", model: { mode: "inherit" } },
+        unattendedAckAt: "2026-11-29T08:00:00.000Z",
+        nextRunAt: null,
+        lastRunAt: null,
+        lastRunStatus: null,
+        createdAt: "2026-11-29T08:00:00.000Z",
+        updatedAt: "2026-11-29T08:00:00.000Z",
+      },
+      null,
+      2,
+    )}\n`,
+  );
+
+  const got = store.get("guest", id);
+  expect(got.linkedSurfaces).toEqual([{ type: "group", groupId: "grp-1" }]);
+  expect(got).not.toHaveProperty("scope");
+
+  const disk = JSON.parse(fs.readFileSync(path.join(dir, "task.json"), "utf8")) as Record<
+    string,
+    unknown
+  >;
+  expect(disk.linkedSurfaces).toEqual([{ type: "group", groupId: "grp-1" }]);
+  expect(disk).not.toHaveProperty("scope");
+});
+
+it("stores manual-only tasks without scheduling a future run", () => {
+  const store = new ScheduleStore(dataRoot);
+  const created = store.create({
+    userId: "guest",
+    title: "手动整理",
+    prompt: "整理今天的笔记",
+    linkedSurfaces: [{ type: "agent", agentId: "personal-assistant" }],
+    trigger: { kind: "manual" },
+    unattendedAck: true,
+  });
+
+  expect(created.triggers).toEqual([{ kind: "manual" }]);
+  expect(created.nextRunAt).toBeNull();
+  expect(created.conditionNextAt).toBeNull();
+  const taskDisk = JSON.parse(
+    fs.readFileSync(path.join(store.scheduleDir("guest", created.id), "task.json"), "utf8"),
+  );
+  expect(taskDisk.triggers).toEqual([{ type: "manual" }]);
 });
 
 function seedProviders(root: string) {
@@ -54,6 +120,104 @@ function nodeViaHostCommandTool(args: string[]): string {
   return [process.execPath, ...args].map((a) => JSON.stringify(a)).join(" ");
 }
 
+it("copies a conversation staging tree into the task home directory", () => {
+  const workspace = path.join(dataRoot, "users", "guest", "personal-assistant", "cwd");
+  fs.mkdirSync(path.join(workspace, "WORK", "daily-report", "templates"), { recursive: true });
+  fs.writeFileSync(path.join(workspace, "WORK", "daily-report", "job.mjs"), "console.log('ok')\n");
+  fs.writeFileSync(
+    path.join(workspace, "WORK", "daily-report", "templates", "summary.txt"),
+    "template\n",
+  );
+
+  const schedules = new ScheduleService({ userDataRoot: dataRoot });
+  const created = schedules.create({
+    userId: "guest",
+    title: "日报",
+    executionMode: "script",
+    command: "node job.mjs",
+    prompt: "",
+    // 没有展示挂靠时，收文件回落到私人助理工作区，但不写执行身份。
+    linkedSurfaces: [],
+    trigger: { kind: "interval", expr: "1h", timezone: "UTC" },
+    unattendedAck: true,
+    stagingDir: "WORK/daily-report",
+  });
+
+  const home = schedules.store.homeRoot("guest", created.id);
+  expect(created.linkedSurfaces).toEqual([]);
+  expect(fs.readFileSync(path.join(home, "job.mjs"), "utf8")).toBe("console.log('ok')\n");
+  expect(fs.readFileSync(path.join(home, "templates", "summary.txt"), "utf8")).toBe("template\n");
+});
+
+it("projects legacy files into an empty home directory when a task is read", () => {
+  const store = new ScheduleStore(dataRoot);
+  const created = store.create({
+    userId: "guest",
+    title: "旧任务",
+    executionMode: "script",
+    command: "node job.mjs",
+    prompt: "",
+    linkedSurfaces: [{ type: "agent", agentId: "personal-assistant" }],
+    trigger: { kind: "interval", expr: "1h", timezone: "UTC" },
+    unattendedAck: true,
+  });
+  const legacyFiles = store.filesRoot("guest", created.id);
+  fs.mkdirSync(legacyFiles, { recursive: true });
+  fs.writeFileSync(path.join(legacyFiles, "job.mjs"), "console.log('legacy')\n");
+
+  store.get("guest", created.id);
+
+  expect(fs.readFileSync(path.join(store.homeRoot("guest", created.id), "job.mjs"), "utf8")).toBe(
+    "console.log('legacy')\n",
+  );
+});
+
+it("runs script tasks with their permanent home as cwd", async () => {
+  const workspaceDir = path.join(dataRoot, "run-workspace");
+  const homeDir = path.join(dataRoot, "task-home");
+  fs.mkdirSync(workspaceDir, { recursive: true });
+  fs.mkdirSync(homeDir, { recursive: true });
+
+  const result = await executeScheduledScriptRun({
+    schedule: { id: "task", command: nodeViaHostCommandTool(["-e", "console.log(process.cwd())"]) } as never,
+    runId: "run",
+    workspaceDir,
+    homeDir,
+  });
+
+  expect(fs.realpathSync(result.summary)).toBe(fs.realpathSync(homeDir));
+});
+
+it("marks a non-zero script that printed stdout as attention", async () => {
+  const workspaceDir = path.join(dataRoot, "run-workspace");
+  const homeDir = path.join(dataRoot, "task-home");
+  fs.mkdirSync(workspaceDir, { recursive: true });
+  fs.mkdirSync(homeDir, { recursive: true });
+  const result = await executeScheduledScriptRun({
+    schedule: {
+      id: "task",
+      command: nodeViaHostCommandTool(["-e", "console.log('look'); process.exit(2)"]),
+    } as never,
+    runId: "run",
+    workspaceDir,
+    homeDir,
+  });
+  expect(result.summary).toContain("look");
+  expect(result.needsAttention).toBe(true);
+  expect(result.error).toBeTruthy();
+  expect(deriveScheduleRunOutcome({ status: "failed", needsAttention: true })).toBe("attention");
+  expect(deriveScheduleRunOutcome({ status: "skipped_busy" })).toBe("skipped");
+});
+
+it("registers the built-in trigger and executor kinds", () => {
+  expect(getTrigger("manual")?.schedulesNextRun).toBe(false);
+  expect(getTrigger("cron")?.schedulesNextRun).toBe(true);
+  expect(getTrigger("condition")?.probes).toBe(true);
+  expect(getTrigger("interval")?.summarize({ kind: "interval", expr: "2h", timezone: "UTC" })).toContain("interval");
+  expect(getExecutor("code")?.requiresProvider).toBe(false);
+  expect(getExecutor("model")?.requiresProvider).toBe(true);
+});
+
 it("parses interval and 5-field cron triggers and rejects invalid expressions", () => {
   expect(() => validateScheduleTrigger({ kind: "interval", expr: "0m", timezone: "UTC" })).toThrow();
   expect(() => validateScheduleTrigger({ kind: "cron", expr: "99 * * * *", timezone: "UTC" })).toThrow();
@@ -76,7 +240,7 @@ it("recovers interrupted running tasks on startup and skips missed runs without 
   const created = store.create({
     userId: "u1",
     title: "早报",
-    scope: { type: "agent", agentId: "personal-assistant" },
+    linkedSurfaces: [{ type: "agent", agentId: "personal-assistant" }],
     prompt: "汇总今日待办",
     trigger: { kind: "cron", expr: "0 9 * * *", timezone: "UTC" },
     model: { mode: "inherit" },
@@ -139,20 +303,31 @@ it("unattended approval policy auto-allows regular tools in memory without mutat
   expect(broker.allowsCommand("u1", "a1")).toBe(false);
 });
 
-it("executes due schedules in isolated workspace, resolves inherit/fixed models for agent & group, and records skipped_busy on overlap", async () => {
+it("executes due schedules from a fixed provider without reading chat or group models, and records skipped_busy on overlap", async () => {
   seedProviders(dataRoot);
   const agent = await createLocalAgent(dataRoot, "u1", {
     name: "日报员",
     role: "分析师",
     background: "整理日报",
   });
-  // 给该 Agent 的一对一会话写入 deepseek-r1:8b，验证 inherit 读取它且不产生一对一新会话文件
+  // 会话里放一个不该被隔离跑读到的模型
+  const paSessionFile = path.join(
+    dataRoot,
+    "users",
+    "u1",
+    "personal-assistant",
+    "sessions",
+    "s1.jsonl",
+  );
+  fs.mkdirSync(path.dirname(paSessionFile), { recursive: true });
+  fs.writeFileSync(paSessionFile, "", "utf8");
+  writeSessionModelRef(paSessionFile, { templateId: "ollama", modelId: "should-not-use:1b" });
   const singleSessionFile = path.join(dataRoot, "users", "u1", "agents", agent.agentId, "sessions", "s1.jsonl");
   fs.mkdirSync(path.dirname(singleSessionFile), { recursive: true });
   fs.writeFileSync(singleSessionFile, "", "utf8");
-  writeSessionModelRef(singleSessionFile, { templateId: "ollama", modelId: "deepseek-r1:8b" });
+  writeSessionModelRef(singleSessionFile, { templateId: "ollama", modelId: "should-not-use:1b" });
 
-  // 建一个 unified 模型为 qwen2.5:7b 的群
+  // 群上的模型不参与隔离跑；任务自己带固定 Provider
   const groupStore = new GroupStore(dataRoot);
   const agent2 = await createLocalAgent(dataRoot, "u1", {
     name: "审校员",
@@ -168,7 +343,7 @@ it("executes due schedules in isolated workspace, resolves inherit/fixed models 
     ],
     defaultHolderId: agent.agentId,
   });
-  groupStore.setModel("u1", room.id, { templateId: "ollama", modelId: "qwen2.5:7b" });
+  groupStore.setModel("u1", room.id, { templateId: "ollama", modelId: "should-not-use:1b" });
   groupStore.setModelMode("u1", room.id, "unified");
 
   let unblockFirstRun: (() => void) | undefined;
@@ -195,7 +370,7 @@ it("executes due schedules in isolated workspace, resolves inherit/fixed models 
     service.create({
       userId: "u1",
       title: "未授权任务",
-      scope: { type: "agent", agentId: agent.agentId },
+      linkedSurfaces: [{ type: "agent", agentId: agent.agentId }],
       prompt: "do it",
       trigger: { kind: "interval", expr: "10m", timezone: "UTC" },
       model: { mode: "inherit" },
@@ -207,10 +382,10 @@ it("executes due schedules in isolated workspace, resolves inherit/fixed models 
   const agentSched = service.create({
     userId: "u1",
     title: "单聊日报",
-    scope: { type: "agent", agentId: agent.agentId },
+    linkedSurfaces: [{ type: "agent", agentId: agent.agentId }],
     prompt: "生成单聊日报",
     trigger: { kind: "interval", expr: "10m", timezone: "UTC" },
-    model: { mode: "inherit" },
+    model: { mode: "fixed", ref: { templateId: "ollama", modelId: "deepseek-r1:8b" } },
     unattendedAck: true,
     now: t0,
   });
@@ -218,10 +393,10 @@ it("executes due schedules in isolated workspace, resolves inherit/fixed models 
   const groupSched = service.create({
     userId: "u1",
     title: "群聊周报",
-    scope: { type: "group", groupId: room.id, executorAgentId: agent.agentId },
+    linkedSurfaces: [{ type: "group", groupId: room.id }],
     prompt: "生成群周报",
     trigger: { kind: "interval", expr: "30m", timezone: "UTC" },
-    model: { mode: "inherit" },
+    model: { mode: "fixed", ref: { templateId: "ollama", modelId: "qwen2.5:7b" } },
     unattendedAck: true,
     now: t0,
   });
@@ -234,7 +409,7 @@ it("executes due schedules in isolated workspace, resolves inherit/fixed models 
   // 08:20 再次到点，但上一拍仍在 running → 记录 skipped_busy，不重复执行
   await service.tick(new Date("2026-11-30T08:20:02.000Z"));
   const midRuns = service.listRuns("u1", agentSched.id);
-  expect(midRuns.some((r) => r.status === "skipped_busy")).toBe(true);
+  expect(midRuns.some((r) => r.status === "skipped_busy" && r.outcome === "skipped")).toBe(true);
 
   // 放行第一拍完成
   const release = unblockFirstRun;
@@ -252,12 +427,44 @@ it("executes due schedules in isolated workspace, resolves inherit/fixed models 
   const completedRuns = service.listRuns("u1", groupSched.id);
   expect(completedRuns).toHaveLength(1);
   expect(completedRuns[0]?.status).toBe("completed");
+  expect(completedRuns[0]?.outcome).toBe("completed");
+  expect(seenModels.join(" ")).not.toContain("should-not-use");
   expect(completedRuns[0]?.summary).toBe("已完成：群聊周报");
   expect(completedRuns[0]?.artifacts.map((a) => a.path)).toEqual(["digest.md"]);
 
   // 验证日常一对一 sessions 和群聊天记录完全未被污染
   expect(fs.readdirSync(path.join(dataRoot, "users", "u1", "agents", agent.agentId, "sessions")).filter((f) => f.endsWith(".jsonl"))).toEqual(["s1.jsonl"]);
   expect(groupStore.get("u1", room.id).lines).toHaveLength(0);
+});
+
+it("fails an isolated model run clearly when the provider is inherited", async () => {
+  seedProviders(dataRoot);
+  const seen: string[] = [];
+  const service = new ScheduleService({
+    userDataRoot: dataRoot,
+    executeRun: vi.fn(async () => {
+      seen.push("ran");
+      return { summary: "should-not" };
+    }),
+  });
+  const t0 = new Date("2026-11-30T08:00:00.000Z");
+  const created = service.create({
+    userId: "u1",
+    title: "跟随会话",
+    linkedSurfaces: [{ type: "agent", agentId: "personal-assistant" }],
+    prompt: "do it",
+    trigger: { kind: "interval", expr: "10m", timezone: "UTC" },
+    model: { mode: "inherit" },
+    unattendedAck: true,
+    now: t0,
+  });
+  await service.tick(new Date("2026-11-30T08:10:01.000Z"));
+  await service.waitForIdle();
+  expect(seen).toEqual([]);
+  const runs = service.listRuns("u1", created.id);
+  expect(runs[0]?.status).toBe("failed");
+  expect(runs[0]?.outcome).toBe("failed");
+  expect(runs[0]?.error).toContain("固定的服务商和模型");
 });
 
 it("serves /schedules CRUD, run-now, and /desktop-pulse schedule notices over HTTP", async () => {
@@ -292,7 +499,7 @@ it("serves /schedules CRUD, run-now, and /desktop-pulse schedule notices over HT
       body: JSON.stringify({
         user_id: "guest",
         title: "漏勾任务",
-        scope: { type: "agent", agentId: "personal-assistant" },
+        linkedSurfaces: [{ type: "agent", agentId: "personal-assistant" }],
         prompt: "hi",
         trigger: { kind: "interval", expr: "30m", timezone: "UTC" },
         unattendedAck: false,
@@ -307,10 +514,10 @@ it("serves /schedules CRUD, run-now, and /desktop-pulse schedule notices over HT
       body: JSON.stringify({
         user_id: "guest",
         title: "每日巡检",
-        scope: { type: "agent", agentId: "personal-assistant" },
+        linkedSurfaces: [{ type: "agent", agentId: "personal-assistant" }],
         prompt: "巡检状态",
         trigger: { kind: "cron", expr: "0 9 * * *", timezone: "UTC" },
-        model: { mode: "inherit" },
+        model: { mode: "fixed", ref: { templateId: "ollama", modelId: "deepseek-r1:8b" } },
         unattendedAck: true,
       }),
     });
@@ -399,7 +606,7 @@ it("serves /schedules CRUD, run-now, and /desktop-pulse schedule notices over HT
   }
 });
 
-it("bundles task dependency files from conversation workspace & uploads, blocks traversal/symlinks, and stages them into ATTACHMENTS/ on each run", async () => {
+it("bundles task dependency files from conversation workspace & uploads, blocks traversal/symlinks, and stages them into run workspace root on each run", async () => {
   const { startLocalServer } = await import("../src/local/server.js");
   seedProviders(dataRoot);
   const paCwd = path.join(dataRoot, "users", "guest", "personal-assistant", "cwd");
@@ -414,7 +621,7 @@ it("bundles task dependency files from conversation workspace & uploads, blocks 
   fs.writeFileSync(secretFile, "top-secret", "utf8");
   fs.symlinkSync(secretFile, path.join(paCwd, "WORK", "leak.txt"));
 
-  let observedAttachments: string[] = [];
+  let observedHomeFiles: string[] = [];
   let observedFileBody = "";
   const server = await startLocalServer(
     {
@@ -425,9 +632,12 @@ it("bundles task dependency files from conversation workspace & uploads, blocks 
     },
     {
       scheduleExecuteRun: async ({ workspaceDir }) => {
-        const attDir = path.join(workspaceDir, "ATTACHMENTS");
-        observedAttachments = fs.existsSync(attDir) ? fs.readdirSync(attDir).sort() : [];
-        const p = path.join(attDir, "pipeline.mjs");
+        // home 相对路径投影到 run 工作区根，不再进 ATTACHMENTS/
+        observedHomeFiles = fs
+          .readdirSync(workspaceDir)
+          .filter((name) => fs.statSync(path.join(workspaceDir, name)).isFile())
+          .sort();
+        const p = path.join(workspaceDir, "pipeline.mjs");
         if (fs.existsSync(p)) {
           observedFileBody = fs.readFileSync(p, "utf8");
         }
@@ -449,7 +659,7 @@ it("bundles task dependency files from conversation workspace & uploads, blocks 
       body: JSON.stringify({
         user_id: "guest",
         title: "越界测试",
-        scope: { type: "agent", agentId: "personal-assistant" },
+        linkedSurfaces: [{ type: "agent", agentId: "personal-assistant" }],
         prompt: "run",
         trigger: { kind: "interval", expr: "1h", timezone: "UTC" },
         unattendedAck: true,
@@ -464,7 +674,7 @@ it("bundles task dependency files from conversation workspace & uploads, blocks 
       body: JSON.stringify({
         user_id: "guest",
         title: "软链测试",
-        scope: { type: "agent", agentId: "personal-assistant" },
+        linkedSurfaces: [{ type: "agent", agentId: "personal-assistant" }],
         prompt: "run",
         trigger: { kind: "interval", expr: "1h", timezone: "UTC" },
         unattendedAck: true,
@@ -480,9 +690,10 @@ it("bundles task dependency files from conversation workspace & uploads, blocks 
       body: JSON.stringify({
         user_id: "guest",
         title: "数据管道",
-        scope: { type: "agent", agentId: "personal-assistant" },
+        linkedSurfaces: [{ type: "agent", agentId: "personal-assistant" }],
         prompt: "node ATTACHMENTS/pipeline.mjs",
         trigger: { kind: "interval", expr: "1h", timezone: "UTC" },
+        model: { mode: "fixed", ref: { templateId: "ollama", modelId: "deepseek-r1:8b" } },
         unattendedAck: true,
         workspaceFiles: ["WORK/pipeline.mjs"],
         uploadFiles: [
@@ -502,7 +713,7 @@ it("bundles task dependency files from conversation workspace & uploads, blocks 
     // 修改原会话里的 WORK/pipeline.mjs，验证任务快照独立不受污染
     fs.writeFileSync(path.join(paCwd, "WORK", "pipeline.mjs"), "corrupted draft\n", "utf8");
 
-    // 3. 运行时自动拷入本次 run 的 ATTACHMENTS/
+    // 3. 运行时按 home 相对路径投影到本次 run 工作区根
     const runRes = await fetch(`${server.url}/schedules/${createdJson.schedule.id}/run-now`, {
       method: "POST",
       headers,
@@ -519,7 +730,7 @@ it("bundles task dependency files from conversation workspace & uploads, blocks 
       if (data.run.status !== "running") break;
       await new Promise((res) => setTimeout(res, 20));
     }
-    expect(observedAttachments).toEqual(["README.md", "pipeline.mjs"]);
+    expect(observedHomeFiles).toEqual(["README.md", "pipeline.mjs"]);
     expect(observedFileBody).toBe("console.log('pipeline v1');\n");
 
     // 4. 删除单个依赖文件 & 新增依赖文件
@@ -581,14 +792,14 @@ it("script executionMode runs command directly without any LLM model, captures s
         title: "缺命令脚本任务",
         executionMode: "script",
         command: "   ",
-        scope: { type: "agent", agentId: "personal-assistant" },
+        linkedSurfaces: [{ type: "agent", agentId: "personal-assistant" }],
         trigger: { kind: "interval", expr: "1h", timezone: "UTC" },
         unattendedAck: true,
       }),
     });
     expect(missingCmdRes.status).toBe(400);
 
-    // 2. 创建纯脚本直跑任务（无需 prompt，自动打包 WORK/job.mjs -> ATTACHMENTS/job.mjs）
+    // 2. 创建纯脚本直跑任务（无需 prompt，打包 WORK/job.mjs -> home/job.mjs；旧 ATTACHMENTS/ 命令在执行时剥前缀）
     const createRes = await fetch(`${server.url}/schedules`, {
       method: "POST",
       headers,
@@ -598,7 +809,7 @@ it("script executionMode runs command directly without any LLM model, captures s
         executionMode: "script",
         command: nodeViaHostCommandTool(["ATTACHMENTS/job.mjs"]),
         prompt: "",
-        scope: { type: "agent", agentId: "personal-assistant" },
+        linkedSurfaces: [{ type: "agent", agentId: "personal-assistant" }],
         trigger: { kind: "interval", expr: "1h", timezone: "UTC" },
         unattendedAck: true,
         workspaceFiles: ["WORK/job.mjs"],
@@ -609,7 +820,7 @@ it("script executionMode runs command directly without any LLM model, captures s
       schedule: { id: string; executionMode: string; command: string };
     };
     expect(created.schedule.executionMode).toBe("script");
-    expect(created.schedule.command).toContain("ATTACHMENTS/job.mjs");
+    expect(created.schedule.command).toContain("job.mjs");
 
     // 3. 触发执行：零 LLM 调用，stdout 进入 summary，ARTIFACT 自动归档
     const runRes = await fetch(`${server.url}/schedules/${created.schedule.id}/run-now`, {
@@ -715,10 +926,10 @@ it("manual run-now accepts launch_target: thread for model, rejects for script; 
   const modelTask = service.create({
     userId: "u1",
     title: "模型任务",
-    scope: { type: "agent", agentId: agent.agentId },
+    linkedSurfaces: [{ type: "agent", agentId: agent.agentId }],
     prompt: "说你好",
     trigger: { kind: "interval", expr: "1h", timezone: "UTC" },
-    model: { mode: "inherit" },
+    model: { mode: "fixed", ref: { templateId: "ollama", modelId: "deepseek-r1:8b" } },
     unattendedAck: true,
     now: new Date("2026-12-03T10:00:00.000Z"),
   });
@@ -726,7 +937,7 @@ it("manual run-now accepts launch_target: thread for model, rejects for script; 
   const scriptTask = service.create({
     userId: "u1",
     title: "脚本任务",
-    scope: { type: "agent", agentId: agent.agentId },
+    linkedSurfaces: [{ type: "agent", agentId: agent.agentId }],
     executionMode: "script",
     command: "echo ok",
     prompt: "",
@@ -812,7 +1023,7 @@ it("condition trigger: probe false skips executor; probe true launches isolated 
   const created = service.create({
     userId: "u1",
     title: "条件巡检",
-    scope: { type: "agent", agentId: agent.agentId },
+    linkedSurfaces: [{ type: "agent", agentId: agent.agentId }],
     prompt: "条件为真时跑我",
     triggers: [
       {
@@ -821,7 +1032,7 @@ it("condition trigger: probe false skips executor; probe true launches isolated 
         interval: "1m",
       },
     ],
-    model: { mode: "inherit" },
+    model: { mode: "fixed", ref: { templateId: "ollama", modelId: "deepseek-r1:8b" } },
     unattendedAck: true,
     now: new Date("2026-12-03T12:00:00.000Z"),
   });
@@ -892,7 +1103,7 @@ it("condition probe due while executor running writes skipped_busy and does not 
   const created = service.create({
     userId: "u1",
     title: "忙时条件",
-    scope: { type: "agent", agentId: agent.agentId },
+    linkedSurfaces: [{ type: "agent", agentId: agent.agentId }],
     prompt: "忙时勿叠跑",
     triggers: [
       {
@@ -901,7 +1112,7 @@ it("condition probe due while executor running writes skipped_busy and does not 
         interval: "1m",
       },
     ],
-    model: { mode: "inherit" },
+    model: { mode: "fixed", ref: { templateId: "ollama", modelId: "deepseek-r1:8b" } },
     unattendedAck: true,
     now: new Date("2026-12-03T12:00:00.000Z"),
   });

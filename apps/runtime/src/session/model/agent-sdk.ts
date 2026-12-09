@@ -8,6 +8,7 @@ export type { WorkerResult } from "../external/sdk/contract.js";
 export type { SdkMessage } from "../external/sdk/host/result.js";
 export {
   AGENT_SDK_API,
+  AGENT_SDK_FIRST_EVENT_TIMEOUT_MS,
   AGENT_SDK_TURN_TIMEOUT_MS,
   type AgentSdkApprovalSink,
   type AgentSdkAskUserSink,
