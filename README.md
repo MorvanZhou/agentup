@@ -23,7 +23,7 @@
   <img src="https://img.shields.io/badge/platform-macOS%20%7C%20Windows-blue" alt="Platform">
 </p>
 
-https://github.com/user-attachments/assets/652cb721-8c1a-4974-b0e9-52519f7d7cdf
+https://github.com/user-attachments/assets/10e0dbf4-4961-418f-99e4-23ad29c75e91
 
 ---
 
