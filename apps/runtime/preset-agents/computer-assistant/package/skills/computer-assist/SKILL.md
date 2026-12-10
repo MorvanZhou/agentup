@@ -8,11 +8,12 @@ description: 操作本机原生桌面 App（点击、输入、读界面、Finder
 ## 读屏（必守）
 
 1. **唯一截图来源**：`get_app_state` / `click` / `press_key` 等 toolResult 里的 **inline image**。直接看这张图；**不要**在磁盘找 png，不要假设会写到 `/tmp`。
-2. **看不清时**：再调 `mcp__computer__get_app_state`（可 `include_ax:false` 只要图）。禁止为「放大 / 裁剪 / 高清」另开通道。
-3. **禁止旁路截图与探窗**（会抓到前台 Electron/AgentUp，或 `could not create image from window` / 区域灰块）：
+2. **AX 够用就先动手**：`get_app_state` 已有可用 `element_index` 时直接操作；**不要**仅为再看一张图反复 `get_app_state`，同阶段勿连续 `include_ax:false`。改 UI 后再观察一次即可；禁止无目的连刷截图。
+3. **看不清时**：再调 `mcp__computer__get_app_state`（可 `include_ax:false` 只要图）。禁止为「放大 / 裁剪 / 高清」另开通道。
+4. **禁止旁路截图与探窗**（会抓到前台 Electron/AgentUp，或 `could not create image from window` / 区域灰块）：
    - macOS：`screencapture`、AppleScript、`CGWindowList*`、ScreenCaptureKit、自写 Swift/ObjC crop
    - Windows：盲目全屏截图、自写探窗几何脚本
-4. 点击 / 滚动坐标**一律**取自最近一次带图的 Computer Use 结果（窗口相对坐标）。
+5. 点击 / 滚动坐标**一律**取自最近一次带图的 Computer Use 结果（窗口相对坐标）。
 
 ## 不要抢用户前台（必守）
 

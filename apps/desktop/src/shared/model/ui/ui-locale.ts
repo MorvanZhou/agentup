@@ -97,10 +97,20 @@ export function resolveUiLocale(guest: boolean, device: UiLocale, account?: UiLo
   return device;
 }
 
-/** 切换界面语言（懒加载对应 JSON）。 */
+/** 壳层应用菜单 / 状态栏右键随界面语言；非 Electron 忽略。 */
+function syncNativeUiLocale(locale: UiLocale): void {
+  const bridge = typeof window !== "undefined" ? window.agentUp : undefined;
+  if (typeof bridge?.setUiLocale !== "function") return;
+  void bridge.setUiLocale(locale).catch(() => {
+    /* 主进程不可用时忽略 */
+  });
+}
+
+/** 切换界面语言（懒加载对应 JSON），并同步 Electron 壳层菜单。 */
 export async function applyUiLocale(locale: UiLocale): Promise<void> {
   await setI18nLocale(locale);
   uiLocale.value = locale;
+  syncNativeUiLocale(locale);
 }
 
 /** 组件与非 setup 代码统一走 vue-i18n；读取 uiLocale 以便 computed / 模板随语言切换。 */

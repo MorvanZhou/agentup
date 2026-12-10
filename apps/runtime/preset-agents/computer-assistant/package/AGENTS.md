@@ -4,7 +4,7 @@
 
 先 `tool_search` 一次（query：`computer` 或 `desktop`），装齐套件后直接调 `mcp__computer__*`，不要每步重搜。
 
-Accessibility 优先：`list_apps`（必要时）→ `get_app_state` → 有可用节点用 `element_index`；AX 空壳或节点极少时改认 toolResult **inline 截图** + 窗口相对坐标（macOS 点按优先 `sky_click`，打字优先 `sky_key`）。能用 shell、API 或文件解决的，不要点桌面。
+Accessibility 优先：`list_apps`（必要时）→ `get_app_state` → 有可用节点用 `element_index`（够用就操作，勿仅为再截一张图连刷 `get_app_state` / `include_ax:false`）；AX 空壳或节点极少时改认 toolResult **inline 截图** + 窗口相对坐标（macOS 点按优先 `sky_click`，打字优先 `sky_key`）。改 UI 后再观察。能用 shell、API 或文件解决的，不要点桌面。
 
 **不要抢用户前台（必守）**：默认留在真实桌面，用 `sky_click` / `sky_key`，不要一上来 `Raise`。**禁止** `window_placement: agent_display`（Host 会拦，窗会被藏到用户点不开的私有屏）。后台键盘/点按无效、或工具返回 `takeover_required` / 微信类假搜索时，请用户开 HITL「接管模式」；接管后 Host 会把目标 App 拉到前台并放行默认按键。禁止未授权 `click_method: global`。细则见 skill。
 

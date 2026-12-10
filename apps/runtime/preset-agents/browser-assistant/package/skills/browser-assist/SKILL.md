@@ -25,7 +25,7 @@ description: 打开网址、网页点击/输入、填表、截图或读取页面
 | 种类 | 工具 | 用途 |
 |------|------|------|
 | 导航 | `browser_navigate` / `browser_navigate_back` / `browser_tabs` | 打开 URL、后退、标签 |
-| 观察 | `browser_snapshot` / `browser_take_screenshot` | 读结构 / 截图（优先 snapshot 再操作） |
+| 观察 | `browser_snapshot` / `browser_take_screenshot` | 读结构 / 截图（**优先 snapshot**；勿每步 `take_screenshot`） |
 | 指针 | `browser_click` / `browser_hover` / `browser_drag` / `browser_scroll` | 点击与指针动作 |
 | 输入 | `browser_type` / `browser_fill` / `browser_fill_form` / `browser_press_key` / `browser_select_option` | 输入、填表、按键、下拉 |
 | 等待与其它 | `browser_wait_for` / `browser_handle_dialog` / `browser_file_upload` / `browser_evaluate` / `browser_console_messages` / `browser_network_requests` / `browser_resize` / `browser_close` | 等待、对话框、上传、调试等 |
@@ -34,7 +34,7 @@ description: 打开网址、网页点击/输入、填表、截图或读取页面
 
 1. 按场景 `tool_search` 一次（`browser` 或 `playwright`），装齐套件后直接调，不要每步重搜。
 2. 需要打开页时：`mcp__browser__browser_navigate`（或 playwright 对应名），参数带 `url`。
-3. 操作前先 `browser_snapshot`（或必要时截图），用返回的元素引用再 `click` / `type` / `fill`。
+3. 操作前先 `browser_snapshot`（文本树）；**不要**每步 `browser_take_screenshot`。click/type 结果若已含 inline image，先读图再决定要不要另截。
 4. 改页面后再 snapshot 校验；不要把整页 YAML 贴进对用户的回复。
 5. 有窗窗口被用户关掉：继续调 `mcp__browser__*`，不要改搜 `playwright`。
 

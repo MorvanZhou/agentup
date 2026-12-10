@@ -89,6 +89,8 @@ contextBridge.exposeInMainWorld("agentUp", {
   },
   setMenuBarUnread: (count) => ipcRenderer.invoke("agentup:set-menu-bar-unread", count),
   setMenuBarVisible: (visible) => ipcRenderer.invoke("agentup:set-menu-bar-visible", visible),
+  /** 同步壳层应用菜单 / 状态栏右键语言（zh|en） */
+  setUiLocale: (locale) => ipcRenderer.invoke("agentup:set-ui-locale", locale),
   /** 菜单 / 设置触发的手动检查更新 */
   checkForUpdates: () => ipcRenderer.invoke("agentup:check-for-updates"),
   /** 打开已校验域名的安装包下载链接（系统浏览器） */

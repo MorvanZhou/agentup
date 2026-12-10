@@ -12,7 +12,7 @@
 
 识别 App：`list_apps` 中名称含「微信」或 `WeChat` / `Weixin`（勿选企业微信 / WeCom）。macOS 若出现多个 `WeChat`（如 `xinWeChat` 与 `xinWeChat2`），选 uses / last-used 更高的个人版。未登录或二维码页：请用户本人扫码登录，不要代登、不要读本地数据库。
 
-**读屏唯一源**：`mcp__computer__*` 的 toolResult 里的 **inline image** 就是截图；直接看图识读。禁止为「放大 / 落盘 / 高清」去 `find` 临时 png、写 crop 脚本、或调用 `screencapture` / AppleScript / `CGWindow*` / ScreenCaptureKit / Windows 全屏截图——那些常抓到 AgentUp（Electron）或因 TCC 得到灰块/空窗，且坐标与 Computer Use **窗口相对坐标**不是一套。看不清就再调 `get_app_state`（可 `include_ax:false`）。
+**读屏唯一源**：`mcp__computer__*` 的 toolResult 里的 **inline image** 就是截图；直接看图识读。禁止为「放大 / 落盘 / 高清」去 `find` 临时 png、写 crop 脚本、或调用 `screencapture` / AppleScript / `CGWindow*` / ScreenCaptureKit / Windows 全屏截图——那些常抓到 AgentUp（Electron）或因 TCC 得到灰块/空窗，且坐标与 Computer Use **窗口相对坐标**不是一套。看不清就再调 `get_app_state`（可 `include_ax:false`）。同一界面已有清晰图时勿无目的连刷；**搜人 / 发消息剧本里的确认截图仍按 skill 做**。
 
 **先 `get_app_state`，再决定读法**：Windows 3.9 或 4.x 已暴露 `mmui::*` 控件树时，可用 AX/`element_index`/`query` 读会话名与气泡 Name；若只有 `Qt…QWindow` 空壳或节点极少，与 macOS 一样改走**截图 + 窗口相对坐标**（macOS 点按优先 `sky_click`）。`include_ax:false` 或空壳后不要用旧 `element_index` 滚动或 Raise；先坐标/`sky_click` 点列表区再滚轮或 `Page`/`Next`。列表预览是截断文案，不能当完整消息。
 

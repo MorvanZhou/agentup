@@ -8,14 +8,19 @@ import type { ShellHangBroker } from "../../hitl/shell-hang/index.js";
 import type { AskUserBroker } from "../../tools/ask-user.js";
 import type { AsyncWakeItem } from "../../wake/index.js";
 import { composeGroupHandbackSummary } from "../../group/wave.js";
+import { subscribePlatformPrepare } from "../../mcp/platform-prepare.js";
 import type { DelegationProgressHub } from "../progress.js";
 import { runDelegatedPrompt, type DelegationRunOutcome } from "../run.js";
 import type { DelegationStore } from "../store.js";
 import type { DelegationTask } from "../types.js";
+import { notifyTurnIdleActivityFor } from "../../turn/turn-idle-activity.js";
 import { deliverTaskArtifacts } from "./artifacts.js";
 import { linkAbortSignals } from "./helpers.js";
 import { afterTerminal } from "./notify.js";
 import type { DelegationSlots } from "./slots.js";
+
+/** 同步 wait 期间无 SDK 消息时的父 idle 续命间隔。 */
+const PARENT_IDLE_HEARTBEAT_MS = 30_000;
 
 /** 群任务把 user_summary / next_step 拼进交回摘要；一对一仍只用正文。 */
 function resultSummaryForTask(task: DelegationTask, outcome: DelegationRunOutcome): string {
@@ -102,23 +107,34 @@ export async function executeDelegationTask(
         ...(refreshed.toolCallId ? { toolCallId: refreshed.toolCallId } : {}),
         replyModel,
       });
-      const outcome = await runDelegatedPrompt(
-        visit,
-        model,
-        latestBrief,
-        ctx.approvals,
-        ctx.askUser,
-        {
-          taskId: task.id,
-          parentAgentId: task.fromAgentId,
-          toAgentName: task.toAgentName,
-          groupId: task.groupId,
-          signal: linked,
-          progress: ctx.progress,
-          shellHang: ctx.shellHang,
-          bindSteer: (steer) => ctx.bindSteer(task.id, steer),
-        },
-      );
+      // 同步委托：专员首装 / 冷启期间父 SDK 无消息；心跳 + 准备态续父 idle
+      const bumpParent = () =>
+        notifyTurnIdleActivityFor(refreshed.userId, refreshed.fromAgentId);
+      const heartbeat = setInterval(bumpParent, PARENT_IDLE_HEARTBEAT_MS);
+      const unsubPrepare = subscribePlatformPrepare(() => bumpParent());
+      let outcome: DelegationRunOutcome;
+      try {
+        outcome = await runDelegatedPrompt(
+          visit,
+          model,
+          latestBrief,
+          ctx.approvals,
+          ctx.askUser,
+          {
+            taskId: task.id,
+            parentAgentId: task.fromAgentId,
+            toAgentName: task.toAgentName,
+            groupId: task.groupId,
+            signal: linked,
+            progress: ctx.progress,
+            shellHang: ctx.shellHang,
+            bindSteer: (steer) => ctx.bindSteer(task.id, steer),
+          },
+        );
+      } finally {
+        clearInterval(heartbeat);
+        unsubPrepare();
+      }
       const latest = ctx.store.get(task.id);
       if (latest?.status === "cancelled") {
         afterTerminal(ctx.store, ctx.enqueueWake, latest, ctx.onGroup);

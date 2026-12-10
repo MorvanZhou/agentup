@@ -37,13 +37,16 @@ it("steers models toward dedicated search/read tools instead of the command shel
   // 群成员默认各一页；browser_tabs share/private 切换协作页
   expect(text).toContain('action: "share"');
   expect(text).toContain('action: "private"');
-  // browser 截图只认 tool_result inline image；勿满盘搜；非排障别调 console_messages
+  // browser：优先 snapshot、少 take_screenshot；截图只认 tool_result inline image
+  expect(text).toContain("browser_snapshot");
+  expect(text).toContain("browser_take_screenshot");
   expect(text).toContain("do not search disk for PNGs");
   expect(text).toContain("browser_console_messages");
-  // 本机桌面 Computer Use：读屏只认 inline image，禁 OS 截屏旁路
+  // 本机桌面 Computer Use：AX 够用少重复截图；读屏只认 inline image，禁 OS 截屏旁路
   expect(text).toContain("`computer`");
   expect(text).toContain("mcp__computer__*");
   expect(text).toContain("get_app_state");
+  expect(text).toContain("include_ax:false");
   expect(text).toContain("inline image");
   expect(text).toContain("screencapture");
 });

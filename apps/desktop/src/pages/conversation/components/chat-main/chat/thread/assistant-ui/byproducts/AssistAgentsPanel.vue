@@ -6,6 +6,7 @@ import {
 } from "@lucide/vue";
 import { computed, inject, onUnmounted, ref, watch } from "vue";
 
+import { useDesktop } from "../../../../../../../../app/desktop";
 import { stubAgentCard } from "../../../../../../../../shared/components/agent/agent-profile";
 import { agentProfileHostKey } from "../../../../../../../../shared/components/agent/agent-profile-host";
 import AgentAvatar from "../../../../../../../../shared/components/avatar/AgentAvatar.vue";
@@ -21,6 +22,11 @@ import {
   resolveRosterAgent,
 } from "../../../../../../model/thread/thread-roster";
 import ReplyModelMark from "../ReplyModelMark.vue";
+
+/** 预置电脑操作助手 agent_id（与 runtime preset 对齐）。 */
+const COMPUTER_ASSISTANT_ID = "loc-computerassist";
+/** 预置浏览器操作助手 */
+const BROWSER_ASSISTANT_ID = "loc-browserassist";
 
 const props = withDefaults(
   defineProps<{
@@ -39,6 +45,7 @@ const props = withDefaults(
 const roster = injectThreadRoster();
 const delegation = injectThreadDelegation();
 const profileHost = inject(agentProfileHostKey, null);
+const { platformPrepare } = useDesktop();
 /** 默认展开首个，降低「点开才能懂归属」的成本。 */
 const expandedId = ref<string | null>(props.assists[0]?.agentId ?? null);
 /** 驱动进行中耗时刷新；无 running 时不跑定时器。 */
@@ -91,11 +98,60 @@ function avatarUrl(assist: AssistAgentRef): string | undefined {
 }
 
 function statusLabel(assist: AssistAgentRef): string {
-  if (assist.status === "running") return t("assistStatusRunning");
+  if (assist.status === "running") {
+    const prepare = runningPrepareLabel(assist);
+    if (prepare) return prepare;
+    return t("assistStatusRunning");
+  }
   if (assist.status === "failed") return t("assistStatusFailed");
   // 异步派发：父回合工具已结束，但专家可能仍在跑 → 勿标「已完成」。
   if (assist.asyncDispatched) return t("assistStatusDispatched");
   return t("assistStatusDone");
+}
+
+/** 首装准备态：协助身份行用短白话，替代笼统「协助中」。 */
+function runningPrepareLabel(assist: AssistAgentRef): string | null {
+  const prepare = platformPrepare.value;
+  if (assist.agentId === COMPUTER_ASSISTANT_ID || looksLikeComputerAssist(assist)) {
+    if (prepare.computer === "preparing") return t("assistPreparingComputer");
+    if (prepare.computer === "failed") return t("assistPrepareComputerFailed");
+  }
+  if (assist.agentId === BROWSER_ASSISTANT_ID || looksLikeBrowserAssist(assist)) {
+    if (prepare.browser === "preparing") return t("assistPreparingBrowser");
+    if (prepare.browser === "failed") return t("assistPrepareBrowserFailed");
+  }
+  return null;
+}
+
+function looksLikeComputerAssist(assist: AssistAgentRef): boolean {
+  const name = displayName(assist);
+  return /电脑操作|Computer assistant|computer assist/i.test(name);
+}
+
+function looksLikeBrowserAssist(assist: AssistAgentRef): boolean {
+  const name = displayName(assist);
+  return /浏览器|Browser assistant|browser assist/i.test(name);
+}
+
+/** 过程区「对方回复」进行中文案：准备态优先。 */
+function runningBodyCopy(assist: AssistAgentRef): string {
+  const prepare = runningPrepareLabel(assist);
+  if (prepare) {
+    if (
+      platformPrepare.value.computer === "preparing" &&
+      (assist.agentId === COMPUTER_ASSISTANT_ID || looksLikeComputerAssist(assist))
+    ) {
+      return t("assistPreparingComputerHint");
+    }
+    if (
+      platformPrepare.value.browser === "preparing" &&
+      (assist.agentId === BROWSER_ASSISTANT_ID || looksLikeBrowserAssist(assist))
+    ) {
+      return t("assistPreparingBrowserHint");
+    }
+    return prepare;
+  }
+  return t("assistRunning");
 }
 
 function statusTone(assist: AssistAgentRef): string {
@@ -373,11 +429,12 @@ function openProcess(assist: AssistAgentRef): void {
           >
             {{ t("assistTheirReply") }}
           </p>
+          <!-- 进行中：首装准备态用白话说明在等什么 -->
           <p
             v-if="assist.status === 'running'"
             class="mb-0 text-sm text-muted-foreground"
           >
-            {{ t("assistRunning") }}
+            {{ runningBodyCopy(assist) }}
           </p>
           <!-- 异步派发：无同步回复，提示正在执行并可点开过程 -->
           <div

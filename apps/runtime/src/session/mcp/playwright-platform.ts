@@ -1,7 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { spawn } from "node:child_process";
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -9,6 +8,8 @@ import type { McpServerEntry } from "@earendil-works/pi-coding-agent";
 
 import { resolveNpmRunner } from "../../config/npm-runner.js";
 import { shouldWindowsHideChild } from "../windows-hide.js";
+import { emitPlatformPrepare } from "./platform-prepare.js";
+import { runPlatformNpmInstall } from "./platform-npm-registry.js";
 
 /** 平台注入的 Playwright MCP 名（强制 deferred）。 */
 export const PLAYWRIGHT_MCP_NAME = "playwright";
@@ -136,11 +137,21 @@ export function playwrightUpstreamCrashLooksLikeCorruptInstall(
 export function ensurePlaywrightMcpInstalled(userDataRoot: string): Promise<void> {
   if (mcpInstallPromise) return mcpInstallPromise;
   mcpInstallPromise = (async () => {
-    if (isPlaywrightMcpInstalled(userDataRoot)) return;
-    // 坏树 / 半截安装：先清掉再装，避免 rename 前误用旧 ready
-    const existing = playwrightInstallDir(userDataRoot);
-    if (fs.existsSync(existing)) fs.rmSync(existing, { recursive: true, force: true });
-    await installPlaywrightMcp(userDataRoot);
+    if (isPlaywrightMcpInstalled(userDataRoot)) {
+      emitPlatformPrepare({ kind: "browser", phase: "ready" });
+      return;
+    }
+    emitPlatformPrepare({ kind: "browser", phase: "preparing" });
+    try {
+      // 坏树 / 半截安装：先清掉再装，避免 rename 前误用旧 ready
+      const existing = playwrightInstallDir(userDataRoot);
+      if (fs.existsSync(existing)) fs.rmSync(existing, { recursive: true, force: true });
+      await installPlaywrightMcp(userDataRoot);
+      emitPlatformPrepare({ kind: "browser", phase: "ready" });
+    } catch (error) {
+      emitPlatformPrepare({ kind: "browser", phase: "failed" });
+      throw error;
+    }
   })().catch((error) => {
     mcpInstallPromise = null;
     throw error;
@@ -169,7 +180,16 @@ async function installPlaywrightMcp(userDataRoot: string): Promise<void> {
   );
 
   try {
-    await runNpmInstall(runner, tmp);
+    const { preferred, used } = await runPlatformNpmInstall({
+      runner,
+      prefix: tmp,
+      packageSpec: PLAYWRIGHT_MCP_PACKAGE,
+    });
+    if (preferred !== used) {
+      console.error(
+        `[runtime] @playwright/mcp 已用回落源安装 preferred=${preferred} used=${used}`,
+      );
+    }
     if (!playwrightMcpTreeComplete(tmp)) {
       const missing = PLAYWRIGHT_MCP_INTEGRITY_REL_PATHS.filter(
         (rel) => !fs.existsSync(path.join(tmp, rel)),
@@ -187,44 +207,6 @@ async function installPlaywrightMcp(userDataRoot: string): Promise<void> {
     fs.rmSync(tmp, { recursive: true, force: true });
     throw error;
   }
-}
-
-function runNpmInstall(
-  runner: { command: string; args: string[] },
-  prefix: string,
-): Promise<void> {
-  return new Promise((resolve, reject) => {
-    const execDir = path.dirname(runner.command);
-    const env = {
-      ...process.env,
-      PATH: `${execDir}${path.delimiter}${process.env.PATH ?? ""}`,
-      npm_config_audit: "false",
-      npm_config_fund: "false",
-      ...(process.env.HOME ? {} : { HOME: os.homedir() }),
-    };
-    const child = spawn(
-      runner.command,
-      [
-        ...runner.args,
-        "install",
-        "--prefix",
-        prefix,
-        PLAYWRIGHT_MCP_PACKAGE,
-        "--no-audit",
-        "--no-fund",
-      ],
-      { env, cwd: prefix, stdio: ["ignore", "pipe", "pipe"], windowsHide: shouldWindowsHideChild() },
-    );
-    let stderr = "";
-    child.stderr?.on("data", (chunk) => {
-      stderr += String(chunk);
-    });
-    child.on("error", reject);
-    child.on("close", (code) => {
-      if (code === 0) resolve();
-      else reject(new Error(stderr.trim() || `npm install ${PLAYWRIGHT_MCP_PACKAGE} failed (${code})`));
-    });
-  });
 }
 
 /** 厂商 SDK / Pi 共用的 stdio MCP 形：经启动器，永不 npx。 */

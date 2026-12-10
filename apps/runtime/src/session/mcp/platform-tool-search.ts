@@ -15,6 +15,7 @@ import {
   invalidatePlaywrightMcpInstall,
 } from "./playwright-platform.js";
 import { getPlatformMcpUserDataRoot } from "../workspace/mcp.js";
+import { pruneFeedToolResultImages } from "../history/prune-feed-images.js";
 
 /** 平台 Browser Use / Playwright / Computer Use MCP 工具名前缀。 */
 export const PLATFORM_BROWSER_MCP_PREFIX = "mcp__browser__";
@@ -27,12 +28,11 @@ export const COMPUTER_SUITE_SCREENSHOT_BLURB =
 
 /** 带图的 computer tool_result 前缀；与 usage-prompt 对齐，每回合提醒一次。 */
 export const COMPUTER_SCREENSHOT_RESULT_HINT =
-  "[AgentUp] Screenshot is the inline image part of this tool result — read it here. Do not search disk for PNGs; never OS screencapture / AppleScript / CGWindow / ScreenCaptureKit / custom crop (wrong coordinates; often Electron/AgentUp or blank). If unclear, call get_app_state again.";
+  "[AgentUp] Screenshot is the inline image part of this tool result — read it here for coords/evidence; do not re-screenshot only to reconfirm. Do not search disk for PNGs; never OS screencapture / AppleScript / CGWindow / ScreenCaptureKit / custom crop (wrong coordinates; often Electron/AgentUp or blank). If unclear, call get_app_state again.";
 
 /** 带图的 browser / playwright tool_result 前缀；证据在本条 image，勿满盘搜 PNG。 */
 export const BROWSER_SCREENSHOT_RESULT_HINT =
-  "[AgentUp] Screenshot is the inline image part of this tool result — read it here as evidence. Do not search disk for PNGs with find/shell; keep using mcp__browser__* for web pages — do not switch to mcp__computer__* or OS screencapture for screenshots.";
-
+  "[AgentUp] Screenshot is the inline image part of this tool result — read it here as evidence; do not re-screenshot only to reconfirm. Do not search disk for PNGs with find/shell; keep using mcp__browser__* for web pages — do not switch to mcp__computer__* or OS screencapture for screenshots.";
 /** headed browser suite 加载文案里的截图提醒（与 BROWSER_SCREENSHOT_RESULT_HINT 对齐）。 */
 export const BROWSER_SUITE_SCREENSHOT_BLURB =
   "Screenshots are inline images in tool results — read those; do not search disk for PNGs. Skip browser_console_messages unless debugging JS/network errors (easy to time out).";
@@ -802,6 +802,17 @@ export function mergePinnedIntoLoopContext<T extends { messages?: unknown[]; too
 }
 
 /**
+ * 喂模型视图剥旧截图（账本不动）。prepare* / createContextSnapshot 出口共用。
+ */
+export function applyFeedImagePruneToContext<T extends { messages?: unknown[]; [key: string]: unknown }>(
+  context: T,
+): T {
+  if (!Array.isArray(context.messages)) return context;
+  const messages = pruneFeedToolResultImages(context.messages);
+  if (messages === context.messages) return context;
+  return { ...context, messages };
+}
+/**
  * 会话建好后挂上：pin = 执行权。
  * 在 AgentSession 自身 wrap 之后再包 snapshot / prepareRequest / prepareNextTurn，
  * 保证每次刷新 loop tools 都按 pin∪callables 合并（不被 active.slice() 盖掉）。
@@ -831,7 +842,10 @@ export function installDeferredPlatformToolRescue(
     ensurePinnedPlatformSuites(session, state.pinned);
     const snap = originalSnapshot();
     ensurePinnedPlatformSuites(session, state.pinned);
-    return mergePinnedIntoLoopContext(snap, sessionCallableTools(internals, session), state);
+    // pin 工具后再剥历史截图，只改可喂视图
+    return applyFeedImagePruneToContext(
+      mergePinnedIntoLoopContext(snap, sessionCallableTools(internals, session), state),
+    );
   };
 
   /** ensurePinned 后再读 agent.state.tools，避免仍用 prepare 里那份过期 active.slice()。 */
@@ -839,10 +853,12 @@ export function installDeferredPlatformToolRescue(
     ensurePinnedPlatformSuites(session, state.pinned);
     const agentState = (internals.agent as { state?: { tools?: NamedTool[] } } | undefined)?.state;
     const fresh = Array.isArray(agentState?.tools) ? agentState.tools.slice() : (context.tools ?? []);
-    return mergePinnedIntoLoopContext(
-      { ...context, tools: fresh },
-      sessionCallableTools(internals, session),
-      state,
+    return applyFeedImagePruneToContext(
+      mergePinnedIntoLoopContext(
+        { ...context, tools: fresh },
+        sessionCallableTools(internals, session),
+        state,
+      ),
     );
   };
 

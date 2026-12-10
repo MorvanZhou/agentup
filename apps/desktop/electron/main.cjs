@@ -25,6 +25,11 @@ const {
 const { resolveHostOpenPath, resolveUserWorkspacePath } = require("./runtime/user-workspace-path.cjs");
 const { applicationMenuTemplate } = require("./ui/menu.cjs");
 const {
+  localeFromSystemTag,
+  menuCopy,
+  normalizeUiLocale,
+} = require("./ui/menu-i18n.cjs");
+const {
   CHECK_INTERVAL_MS,
   checkForAppUpdate,
 } = require("./update/app-update.cjs");
@@ -182,6 +187,9 @@ if (process.defaultApp) {
   app.setAsDefaultProtocolClient(DEEP_LINK_SCHEME);
 }
 
+/** 壳层菜单语言：启动先按系统，渲染进程 applyUiLocale 后再对齐 agentup.locale。 */
+let uiLocale = localeFromSystemTag(typeof app.getLocale === "function" ? app.getLocale() : "");
+
 const menuBar = createMenuBarController({
   platform: process.platform,
   Tray,
@@ -189,8 +197,37 @@ const menuBar = createMenuBarController({
   nativeImage,
   iconPath: path.join(__dirname, "assets", "icon.png"),
   productName: appProductName,
+  locale: uiLocale,
   onOpen: focusAppWindows,
 });
+
+function applyApplicationMenu() {
+  Menu.setApplicationMenu(
+    Menu.buildFromTemplate(
+      applicationMenuTemplate({
+        locale: uiLocale,
+        onEraseLocalData: () => {
+          void confirmAndEraseLocalData();
+        },
+        onCheckForUpdates: () => {
+          void runAppUpdateCheck({ interactive: true });
+        },
+      }),
+    ),
+  );
+}
+
+/**
+ * @param {unknown} next
+ * @returns {"zh" | "en"}
+ */
+function applyUiLocale(next) {
+  const normalized = normalizeUiLocale(next) || uiLocale;
+  uiLocale = normalized;
+  menuBar.setLocale(uiLocale);
+  applyApplicationMenu();
+  return uiLocale;
+}
 
 const gotSingleInstanceLock = app.requestSingleInstanceLock();
 if (!gotSingleInstanceLock) {
@@ -599,6 +636,8 @@ app.whenReady().then(async () => {
   ipcMain.handle("agentup:set-menu-bar-visible", (_event, visible) => {
     menuBar.setVisible(visible);
   });
+  // 界面语言 → 应用菜单 / 状态栏右键文案
+  ipcMain.handle("agentup:set-ui-locale", (_event, locale) => applyUiLocale(locale));
   // themeSource 非 system 时 matchMedia 不再反映真实系统外观，故走本机 API
   ipcMain.on("agentup:system-prefers-dark", (event) => {
     event.returnValue = systemPrefersDark();
@@ -625,18 +664,7 @@ app.whenReady().then(async () => {
   } catch (error) {
     logError(`写入 data-root 标记失败：${error instanceof Error ? error.message : String(error)}`);
   }
-  Menu.setApplicationMenu(
-    Menu.buildFromTemplate(
-      applicationMenuTemplate({
-        onEraseLocalData: () => {
-          void confirmAndEraseLocalData();
-        },
-        onCheckForUpdates: () => {
-          void runAppUpdateCheck({ interactive: true });
-        },
-      }),
-    ),
-  );
+  applyApplicationMenu();
   const readyMs = runtimeReadyDeadlineMs({ platform: process.platform, packaged: app.isPackaged });
   logInfo(`等待 runtime 就绪 ${runtimeUrl}（最长 ${readyMs}ms；已预回收端口，失败且秒退会再试）`);
   const guarded = await startRuntimeGuarded({
@@ -724,16 +752,16 @@ async function stopRuntime() {
 
 async function confirmAndEraseLocalData() {
   if (erasingLocalData) return;
+  const copy = menuCopy(uiLocale);
   const parent = BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows()[0] ?? undefined;
   const result = await dialog.showMessageBox(parent, {
     type: "warning",
-    buttons: ["Cancel", "Erase Everything"],
+    buttons: [copy.eraseConfirmCancel, copy.eraseConfirmOk],
     defaultId: 0,
     cancelId: 0,
-    title: "Erase All Local Data?",
-    message: "Erase all AgentUp data on this computer?",
-    detail:
-      "This permanently deletes chat history, local agents, every agent's work files and outputs, saved API keys, sign-in state, and logs. This cannot be undone.",
+    title: copy.eraseConfirmTitle,
+    message: copy.eraseConfirmMessage,
+    detail: copy.eraseConfirmDetail,
   });
   if (result.response !== 1) return;
 
@@ -753,10 +781,10 @@ async function confirmAndEraseLocalData() {
     logError(`全清本机数据失败：${error instanceof Error ? error.message : String(error)}`);
     await dialog.showMessageBox(parent, {
       type: "error",
-      buttons: ["OK"],
+      buttons: [copy.eraseFailedOk],
       defaultId: 0,
-      title: "Erase Failed",
-      message: "Could not erase all local data.",
+      title: copy.eraseFailedTitle,
+      message: copy.eraseFailedMessage,
       detail: error instanceof Error ? error.message : String(error),
     });
     return;
@@ -793,6 +821,8 @@ function spawnRuntime(packagedRuntimeRoot) {
   if (!env.AGENTUP_BACKEND_URL?.trim()) {
     env.AGENTUP_BACKEND_URL = releaseBackendUrl;
   }
+  // 平台 MCP npm 选源：国内友好偏好读界面语言（与时区信号并用）
+  env.AGENTUP_UI_LOCALE = uiLocale;
   const cli = runtimeCliPath(packagedRuntimeRoot);
   logInfo(`spawn runtime cli=${cli} backend=${env.AGENTUP_BACKEND_URL}`);
   if (app.isPackaged) {

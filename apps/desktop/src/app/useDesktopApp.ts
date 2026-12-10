@@ -94,6 +94,11 @@ const emptyPulseFleets = () => ({
   unseenJobs: [] as BackgroundJobDto[],
 });
 
+const emptyPlatformPrepare = () => ({
+  computer: null as "preparing" | "ready" | "failed" | null,
+  browser: null as "preparing" | "ready" | "failed" | null,
+});
+
 
 export function useDesktopApp(api = new DesktopApi()) {
   const session = ref<Session | null>(readSession());
@@ -121,6 +126,8 @@ export function useDesktopApp(api = new DesktopApi()) {
   const attention = ref<AttentionSnapshot>(emptyAttention());
   /** pulse 附带：running / unseen 委托与后台作业（会话页 Fleet / toast 共用）。 */
   const pulseFleets = ref(emptyPulseFleets());
+  /** pulse 附带：Computer / Browser 平台首装准备态（协助卡）。 */
+  const platformPrepare = ref(emptyPlatformPrepare());
   /** pulse 附带：本机群列表（无云 backfill；显式 load 仍走 GET /groups）。 */
   const pulseGroups = ref<GroupRoom[]>([]);
   /** pulse 附带：正在运行的定时任务 ID 列表。 */
@@ -269,6 +276,7 @@ export function useDesktopApp(api = new DesktopApi()) {
       if (!key) {
         attention.value = emptyAttention();
         pulseFleets.value = emptyPulseFleets();
+        platformPrepare.value = emptyPlatformPrepare();
         pulseGroups.value = [];
         runningScheduleIds.value = [];
         pulseActive = false;
@@ -842,6 +850,7 @@ export function useDesktopApp(api = new DesktopApi()) {
     if (!session.value) {
       attention.value = emptyAttention();
       pulseFleets.value = emptyPulseFleets();
+      platformPrepare.value = emptyPlatformPrepare();
       pulseGroups.value = [];
       pulseActive = false;
       return;
@@ -859,6 +868,7 @@ export function useDesktopApp(api = new DesktopApi()) {
         runningJobs: snap.runningJobs,
         unseenJobs: snap.unseenJobs,
       };
+      platformPrepare.value = snap.platformPrepare;
       pulseGroups.value = snap.groups;
       // 远程改模型后 epoch 上涨 → Composer / 群房间对照重拉
       applySessionModelEpoch(snap.sessionModelEpoch);
@@ -1094,6 +1104,7 @@ export function useDesktopApp(api = new DesktopApi()) {
     uiStateReady.value = false;
     attention.value = emptyAttention();
     pulseFleets.value = emptyPulseFleets();
+    platformPrepare.value = emptyPlatformPrepare();
     pulseGroups.value = [];
     pulseActive = false;
     stopPulsePoll();
@@ -1140,6 +1151,7 @@ export function useDesktopApp(api = new DesktopApi()) {
     rememberOpenSurface,
     attention,
     pulseFleets,
+    platformPrepare,
     pulseGroups,
     runningScheduleIds,
     schedulePulseTick,

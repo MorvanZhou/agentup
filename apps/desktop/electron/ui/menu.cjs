@@ -1,14 +1,19 @@
+const { menuCopy, normalizeUiLocale } = require("./menu-i18n.cjs");
+
 /**
  * @param {{
  *   platform?: string,
+ *   locale?: "zh" | "en",
  *   onEraseLocalData?: () => void | Promise<void>,
  *   onCheckForUpdates?: () => void | Promise<void>,
  * }} [options]
  */
 function applicationMenuTemplate(options = {}) {
   const platform = options.platform ?? process.platform;
+  const locale = normalizeUiLocale(options.locale) || "zh";
+  const copy = menuCopy(locale);
   const checkForUpdatesItem = {
-    label: "Check for Updates…",
+    label: copy.checkForUpdates,
     click: () => {
       if (typeof options.onCheckForUpdates === "function") {
         void options.onCheckForUpdates();
@@ -16,15 +21,15 @@ function applicationMenuTemplate(options = {}) {
     },
   };
   const viewMenu = {
-    label: "Developer",
+    label: copy.developer,
     submenu: [
-      { label: "Reload", role: "reload" },
-      { label: "Force Reload", role: "forceReload" },
+      { label: copy.reload, role: "reload" },
+      { label: copy.forceReload, role: "forceReload" },
       { type: "separator" },
-      { label: "Developer Tools", role: "toggleDevTools" },
+      { label: copy.developerTools, role: "toggleDevTools" },
       { type: "separator" },
       {
-        label: "Erase All Local Data…",
+        label: copy.eraseLocalData,
         click: () => {
           if (typeof options.onEraseLocalData === "function") {
             void options.onEraseLocalData();
@@ -38,27 +43,27 @@ function applicationMenuTemplate(options = {}) {
       {
         label: "AgentUp",
         submenu: [
-          { role: "about" },
+          { label: copy.about, role: "about" },
           { type: "separator" },
           checkForUpdatesItem,
           { type: "separator" },
-          { role: "quit" },
+          { label: copy.quit, role: "quit" },
         ],
       },
-      { role: "editMenu" },
+      { label: copy.edit, role: "editMenu" },
       viewMenu,
-      { role: "windowMenu" },
+      { label: copy.window, role: "windowMenu" },
     ];
   }
   // Windows / Linux：About 与检查更新放在窗口 Help 菜单（左上角菜单栏）
   return [
-    { role: "fileMenu" },
-    { role: "editMenu" },
+    { label: copy.file, role: "fileMenu" },
+    { label: copy.edit, role: "editMenu" },
     viewMenu,
-    { role: "windowMenu" },
+    { label: copy.window, role: "windowMenu" },
     {
-      label: "Help",
-      submenu: [{ role: "about" }, { type: "separator" }, checkForUpdatesItem],
+      label: copy.help,
+      submenu: [{ label: copy.about, role: "about" }, { type: "separator" }, checkForUpdatesItem],
     },
   ];
 }

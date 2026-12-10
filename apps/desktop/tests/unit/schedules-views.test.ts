@@ -521,6 +521,35 @@ describe("schedules L0 helpers & proposal parser contracts", () => {
       timezone: "UTC",
     });
     expect(fromSdkParts?.proposals[0]?.files[0]?.bundlePath).toBe("check.mjs");
+
+    // 工具成功摘要里的展示引号不得进确认卡 expr（否则点确认才报 Cron 数值越界："0）
+    const fromQuotedTriggerBrief = resolveMessageScheduleProposals(undefined, [
+      {
+        type: "dynamic-tool",
+        toolName: "mcp__agentup__propose_task",
+        state: "output-available",
+        input: {
+          title: "每天七点签到",
+          execution_mode: "script",
+          command: "python job.py",
+          preset: "cron",
+          cron_expr: "0 7 * * *",
+          timezone: "Asia/Shanghai",
+        },
+        output: [
+          "Task proposal prepared (wb-sign): 每天七点签到",
+          "mode: script",
+          'trigger: cron "0 7 * * *" (Asia/Shanghai)',
+          "command: python job.py",
+        ].join("\n"),
+      },
+    ]);
+    expect(fromQuotedTriggerBrief?.proposals).toHaveLength(1);
+    expect(fromQuotedTriggerBrief?.proposals[0]?.trigger).toEqual({
+      kind: "cron",
+      expr: "0 7 * * *",
+      timezone: "Asia/Shanghai",
+    });
   });
 
   it("supports schedule banner deep links and active pulse detection", () => {

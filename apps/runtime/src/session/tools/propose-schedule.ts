@@ -4,7 +4,11 @@ import path from "node:path";
 import { Type } from "@earendil-works/pi-ai";
 import { defineTool, type ExtensionFactory } from "@earendil-works/pi-coding-agent";
 
-import { defaultLocalTimezone, validateScheduleTrigger } from "../schedule/cron.js";
+import {
+  defaultLocalTimezone,
+  stripWrappingQuotes,
+  validateScheduleTrigger,
+} from "../schedule/cron.js";
 import { ScheduleStore, normalizeScheduleBundlePath } from "../schedule/store.js";
 import {
   MAX_SCHEDULE_FILES,
@@ -176,7 +180,7 @@ const ProposeScheduleParams = Type.Object({
   cron_expr: Type.Optional(
     Type.String({
       description:
-        "Standard 5-field cron expression when `preset='cron'` (minute hour day-of-month month day-of-week), e.g. '0 9 * * 1-5'.",
+        "Bare 5-field cron when `preset='cron'` (minute hour day-of-month month day-of-week), e.g. 0 9 * * 1-5. Do not wrap in quotes. Prefer preset='daily' + time='HH:mm' for everyday clock times.",
     }),
   ),
   condition_command: Type.Optional(
@@ -1014,9 +1018,22 @@ export function buildProposedSchedule(
     return {
       ok: false,
       error: message,
-      text: `Error: ${message}`,
+      text: formatProposeScheduleToolError(message),
     };
   }
+}
+
+/** 失败结果留给模型改参重调：须以 Error: 开头，并带可操作提示。 */
+function formatProposeScheduleToolError(message: string): string {
+  const base = message.trim() || "invalid schedule proposal";
+  let text = `Error: ${base}`;
+  if (!/[.!?。！？]$/.test(text)) text += ".";
+  text += " Fix the propose_task arguments and call again.";
+  if (/cron|数值越界|字段无效|须为标准|timezone|时区/i.test(base)) {
+    text +=
+      " For everyday times prefer preset='daily' with time='HH:mm'; cron_expr must be a bare 5-field value like 0 7 * * * with no surrounding quotes.";
+  }
+  return text;
 }
 
 export function parseScheduleProposalEntryData(
@@ -1124,7 +1141,8 @@ function parseTriggerLineFromOutput(outText: string): ScheduleTrigger | null {
   try {
     return validateScheduleTrigger({
       kind: match[1] as "cron" | "interval",
-      expr: match[2]!.trim(),
+      // 兼容旧摘要 cron "0 7 * * *"；校验侧也会再剥一层
+      expr: stripWrappingQuotes(match[2] ?? ""),
       timezone: match[3]!.trim(),
     });
   } catch {
@@ -1318,9 +1336,11 @@ export function createProposeScheduleExtension(
           details: { proposal: result.proposal },
         };
       }
+      // isError: true 才能让模型把校验失败当工具错误并自行改参；勿只写 Error: 文案
       return {
         content: [{ type: "text" as const, text: result.text }],
         details: { error: result.error },
+        isError: true,
       };
     }
 

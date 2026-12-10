@@ -1,4 +1,5 @@
 const { normalizeCount } = require("./app-badge.cjs");
+const { formatMenuCopy, menuCopy, normalizeUiLocale } = require("./menu-i18n.cjs");
 
 /** 菜单栏内容高度约 22pt，图标用 18pt，避免顶满状态栏。 */
 const MENU_BAR_POINT_SIZE = 18;
@@ -99,6 +100,7 @@ function menuBarImage(nativeImage, iconPath) {
  *   nativeImage: Parameters<typeof menuBarImage>[0],
  *   iconPath: string,
  *   productName?: string,
+ *   locale?: "zh" | "en",
  *   onOpen?: () => void,
  * }} options
  */
@@ -108,25 +110,38 @@ function createStatusItem(options) {
   const image = menuBarImage(options.nativeImage, options.iconPath);
   if (!image) return null;
   const productName = options.productName || "AgentUp";
+  /** @type {"zh" | "en"} */
+  let locale = normalizeUiLocale(options.locale) || "zh";
   const tray = new options.Tray(image);
   tray.setToolTip(productName);
-  const menu = options.Menu.buildFromTemplate([
-    {
-      label: `Show ${productName}`,
-      click: () => {
-        if (typeof options.onOpen === "function") options.onOpen();
+  function buildContextMenu() {
+    const copy = menuCopy(locale);
+    return options.Menu.buildFromTemplate([
+      {
+        label: formatMenuCopy(copy.showApp, { name: productName }),
+        click: () => {
+          if (typeof options.onOpen === "function") options.onOpen();
+        },
       },
-    },
-    { type: "separator" },
-    { role: "quit" },
-  ]);
+      { type: "separator" },
+      { label: copy.quit, role: "quit" },
+    ]);
+  }
   tray.on("click", () => {
     if (typeof options.onOpen === "function") options.onOpen();
   });
   tray.on("right-click", () => {
-    tray.popUpContextMenu(menu);
+    tray.popUpContextMenu(buildContextMenu());
   });
-  return tray;
+  return Object.assign(tray, {
+    /**
+     * 右键菜单随界面语言重建（下次弹出时生效）。
+     * @param {unknown} next
+     */
+    setLocale(next) {
+      locale = normalizeUiLocale(next) || locale;
+    },
+  });
 }
 
 /**
@@ -134,22 +149,35 @@ function createStatusItem(options) {
  * @param {Parameters<typeof createStatusItem>[0]} options
  */
 function createMenuBarController(options) {
-  /** @type {ReturnType<typeof createStatusItem> & { destroy?: () => void } | null} */
+  /** @type {ReturnType<typeof createStatusItem> & { destroy?: () => void; setLocale?: (next: unknown) => void } | null} */
   let tray = null;
   let unread = 0;
   let visible = true;
+  /** @type {"zh" | "en"} */
+  let locale = normalizeUiLocale(options.locale) || "zh";
 
   return {
     attach() {
       if (!visible) return null;
       if (tray) return tray;
-      tray = createStatusItem(options);
+      tray = createStatusItem({ ...options, locale });
       applyMenuBarUnread(unread, tray);
       return tray;
     },
     setUnread(count) {
       unread = normalizeCount(count);
       return applyMenuBarUnread(unread, tray);
+    },
+    /**
+     * 同步状态栏右键菜单语言。
+     * @param {unknown} next
+     */
+    setLocale(next) {
+      const normalized = normalizeUiLocale(next);
+      if (!normalized) return locale;
+      locale = normalized;
+      if (tray && typeof tray.setLocale === "function") tray.setLocale(locale);
+      return locale;
     },
     /**
      * 显示或销毁状态栏图标；关闭时仍记住未读，再次打开时补上。

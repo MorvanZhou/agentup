@@ -139,7 +139,8 @@ function proposeTaskTool(input: ScheduleMcpToolsInput, name: string, alias: bool
         },
         cron_expr: {
           type: "string",
-          description: "5-field cron when `preset='cron'` (e.g. '0 9 * * 1-5').",
+          description:
+            "Bare 5-field cron when `preset='cron'` (e.g. 0 9 * * 1-5). Do not wrap in quotes; prefer preset='daily' + time='HH:mm' for everyday clock times.",
         },
         condition_command: {
           type: "string",

@@ -112,7 +112,8 @@ export function formatTriggerBrief(trigger: ScheduleTrigger): string {
   if (isConditionTrigger(trigger)) {
     return `condition "${trigger.command}" every ${trigger.interval}`;
   }
-  return `${trigger.kind} "${trigger.expr}" (${trigger.timezone})`;
+  // cron/interval 与 registry 一致：expr 不包展示引号，避免回落建卡吃进引号
+  return `${trigger.kind} ${trigger.expr} (${trigger.timezone})`;
 }
 
 export type ScheduleModelSpec =

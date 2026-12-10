@@ -222,6 +222,15 @@ it("parses interval and 5-field cron triggers and rejects invalid expressions", 
   expect(() => validateScheduleTrigger({ kind: "interval", expr: "0m", timezone: "UTC" })).toThrow();
   expect(() => validateScheduleTrigger({ kind: "cron", expr: "99 * * * *", timezone: "UTC" })).toThrow();
   expect(() => validateScheduleTrigger({ kind: "cron", expr: "0 9 * * *", timezone: "Mars/Phobos" })).toThrow();
+  // 模型/摘要常给整段包引号；校验前剥掉，勿把 "0 当成字段
+  expect(
+    validateScheduleTrigger({ kind: "cron", expr: '"0 7 * * *"', timezone: "Asia/Shanghai" }),
+  ).toEqual({ kind: "cron", expr: "0 7 * * *", timezone: "Asia/Shanghai" });
+  expect(validateScheduleTrigger({ kind: "interval", expr: "'2h'", timezone: "UTC" })).toEqual({
+    kind: "interval",
+    expr: "2h",
+    timezone: "UTC",
+  });
 
   const base = new Date("2026-11-30T08:30:00.000Z");
   const nextInterval = computeNextRunAt({ kind: "interval", expr: "30m", timezone: "UTC" }, base);

@@ -1,7 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { spawn } from "node:child_process";
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -9,6 +7,8 @@ import type { McpServerEntry } from "@earendil-works/pi-coding-agent";
 
 import { resolveNpmRunner } from "../../config/npm-runner.js";
 import { ensureComputerTheaterAssets } from "./computer-theater/ensure-assets.js";
+import { emitPlatformPrepare } from "./platform-prepare.js";
+import { runPlatformNpmInstall } from "./platform-npm-registry.js";
 
 /** 平台 Computer Use MCP 名（本机桌面 AX；强制 deferred）。 */
 export const COMPUTER_MCP_NAME = "computer";
@@ -141,10 +141,20 @@ export function invalidateComputerUseInstall(userDataRoot: string): void {
 export function ensureComputerUseInstalled(userDataRoot: string): Promise<void> {
   if (installPromise) return installPromise;
   installPromise = (async () => {
-    if (isComputerUseInstalled(userDataRoot)) return;
-    const existing = computerInstallDir(userDataRoot);
-    if (fs.existsSync(existing)) fs.rmSync(existing, { recursive: true, force: true });
-    await installComputerUse(userDataRoot);
+    if (isComputerUseInstalled(userDataRoot)) {
+      emitPlatformPrepare({ kind: "computer", phase: "ready" });
+      return;
+    }
+    emitPlatformPrepare({ kind: "computer", phase: "preparing" });
+    try {
+      const existing = computerInstallDir(userDataRoot);
+      if (fs.existsSync(existing)) fs.rmSync(existing, { recursive: true, force: true });
+      await installComputerUse(userDataRoot);
+      emitPlatformPrepare({ kind: "computer", phase: "ready" });
+    } catch (error) {
+      emitPlatformPrepare({ kind: "computer", phase: "failed" });
+      throw error;
+    }
   })().catch((error) => {
     installPromise = null;
     throw error;
@@ -175,7 +185,17 @@ async function installComputerUse(userDataRoot: string): Promise<void> {
   );
 
   try {
-    await runNpmInstall(runner, tmp);
+    const { preferred, used } = await runPlatformNpmInstall({
+      runner,
+      prefix: tmp,
+      packageSpec: COMPUTER_MCP_PACKAGE,
+      windowsHide: true,
+    });
+    if (preferred !== used) {
+      console.error(
+        `[runtime] open-computer-use 已用回落源安装 preferred=${preferred} used=${used}`,
+      );
+    }
     if (!computerUseTreeComplete(tmp)) {
       throw new Error("open-computer-use 安装完成但不完整（缺 CLI 或当前平台原生二进制），已回滚");
     }
@@ -188,44 +208,6 @@ async function installComputerUse(userDataRoot: string): Promise<void> {
     fs.rmSync(tmp, { recursive: true, force: true });
     throw error;
   }
-}
-
-function runNpmInstall(
-  runner: { command: string; args: string[] },
-  prefix: string,
-): Promise<void> {
-  return new Promise((resolve, reject) => {
-    const execDir = path.dirname(runner.command);
-    const env = {
-      ...process.env,
-      PATH: `${execDir}${path.delimiter}${process.env.PATH ?? ""}`,
-      npm_config_audit: "false",
-      npm_config_fund: "false",
-      ...(process.env.HOME ? {} : { HOME: os.homedir() }),
-    };
-    const child = spawn(
-      runner.command,
-      [
-        ...runner.args,
-        "install",
-        "--prefix",
-        prefix,
-        COMPUTER_MCP_PACKAGE,
-        "--no-audit",
-        "--no-fund",
-      ],
-      { env, cwd: prefix, stdio: ["ignore", "pipe", "pipe"], windowsHide: true },
-    );
-    let stderr = "";
-    child.stderr?.on("data", (chunk) => {
-      stderr += String(chunk);
-    });
-    child.on("error", reject);
-    child.on("close", (code) => {
-      if (code === 0) resolve();
-      else reject(new Error(stderr.trim() || `npm install ${COMPUTER_MCP_PACKAGE} failed (${code})`));
-    });
-  });
 }
 
 /**

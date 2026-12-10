@@ -1,6 +1,7 @@
 import type { UIMessageChunk } from "ai";
 
 import type { AgentUpReplyModel } from "../history/reply-model.js";
+import { notifyTurnIdleActivityFor } from "../turn/turn-idle-activity.js";
 
 export type DelegationStartedEvent = {
   taskId: string;
@@ -25,6 +26,9 @@ type StreamSlot = {
   closed: boolean;
   /** 关闭后仍保留缓冲一段时间，便于弹窗晚开。 */
   retainUntil: number;
+  /** 父回合续 idle 用 */
+  userId?: string;
+  fromAgentId?: string;
 };
 
 const RETAIN_MS = 5 * 60_000;
@@ -38,7 +42,11 @@ export class DelegationProgressHub {
   private readonly startedListeners = new Set<StartedListener>();
 
   emitStarted(event: DelegationStartedEvent): void {
-    this.ensure(event.taskId);
+    const slot = this.ensure(event.taskId);
+    slot.userId = event.userId;
+    slot.fromAgentId = event.fromAgentId;
+    // 同步 wait：父 SDK 卡在 tool 上无消息；started 先续一次 idle
+    notifyTurnIdleActivityFor(event.userId, event.fromAgentId);
     for (const listener of this.startedListeners) {
       try {
         listener(event);
@@ -60,6 +68,7 @@ export class DelegationProgressHub {
     const slot = this.ensure(taskId);
     if (slot.closed) return;
     slot.chunks.push(...chunks);
+    notifyTurnIdleActivityFor(slot.userId, slot.fromAgentId);
     for (const listener of slot.listeners) {
       for (const chunk of chunks) {
         try {

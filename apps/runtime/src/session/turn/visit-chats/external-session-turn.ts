@@ -5,6 +5,7 @@ import type { DelegationStartedEvent } from "../../delegation/index.js";
 import { compactTurnOptions } from "../../model/agent-sdk.js";
 import { userDataRootFromVisit } from "../../context/user-data-root.js";
 import { runExternalSessionTurn as runExternalPromptTurn } from "../external-turn.js";
+import { turnIdleKey } from "../turn-idle-activity.js";
 import type { VisitChatsHost } from "./host.js";
 import type { Slot } from "./types.js";
 
@@ -54,6 +55,7 @@ export async function runExternalSessionTurn(
       prefer: input.slot.model,
       ...(turnSignal ? { signal: turnSignal } : {}),
     });
+    const visit = input.slot.visit;
     await runExternalPromptTurn({
       session: input.slot.session,
       text: input.text,
@@ -72,7 +74,9 @@ export async function runExternalSessionTurn(
       },
       ...(input.delegationStarted ? { delegationStarted: input.delegationStarted } : {}),
       model: input.slot.model,
-      userDataRoot: userDataRootFromVisit(input.slot.visit),
+      userDataRoot: userDataRootFromVisit(visit),
+      // 同步委托时专员活动可续本父回合空闲窗
+      idleActivityKey: turnIdleKey(visit.userId, visit.agentId),
       ...compact,
     });
     return true;

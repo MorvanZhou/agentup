@@ -354,11 +354,24 @@ function parseTriggerLine(outText: string): ScheduleTriggerDto | null {
   }
   const match = outText.match(/^trigger:\s*(cron|interval)\s+(.+?)\s+\(([^)]+)\)$/m);
   if (!match) return null;
+  // 旧工具摘要可能是 cron "0 7 * * *"；剥掉成对引号，避免确认时 Cron 数值越界："0
   return {
     kind: match[1] as "cron" | "interval",
-    expr: match[2]!.trim(),
+    expr: stripWrappingQuotes(match[2] ?? ""),
     timezone: match[3]!.trim() || localTimezone(),
   };
+}
+
+/** 剥一层成对 " 或 '，与 runtime stripWrappingQuotes 对齐。 */
+function stripWrappingQuotes(raw: string): string {
+  const trimmed = raw.trim();
+  if (trimmed.length < 2) return trimmed;
+  const start = trimmed[0];
+  const end = trimmed[trimmed.length - 1];
+  if ((start === '"' && end === '"') || (start === "'" && end === "'")) {
+    return trimmed.slice(1, -1).trim();
+  }
+  return trimmed;
 }
 
 /**
@@ -584,10 +597,11 @@ function triggerFromFlatInput(
   }
 
   if (presetRaw === "cron") {
-    const cronExpr =
+    const cronExpr = stripWrappingQuotes(
       (typeof input.cron_expr === "string" && input.cron_expr.trim()) ||
-      (typeof input.cronExpr === "string" && input.cronExpr.trim()) ||
-      "";
+        (typeof input.cronExpr === "string" && input.cronExpr.trim()) ||
+        "",
+    );
     if (!cronExpr) return null;
     return { kind: "cron", expr: cronExpr, timezone };
   }

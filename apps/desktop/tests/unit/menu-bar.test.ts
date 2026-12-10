@@ -73,10 +73,12 @@ const {
     };
     iconPath: string;
     productName: string;
+    locale?: "zh" | "en";
     onOpen: () => void;
   }) => {
     attach: () => unknown;
     setUnread: (count: unknown) => { count: number; title: string };
+    setLocale: (next: unknown) => "zh" | "en";
     setVisible: (visible: unknown) => unknown;
   };
 };
@@ -236,6 +238,7 @@ it("opens the app on click and keeps a quit menu on right-click", () => {
     nativeImage,
     iconPath: "/assets/icon.png",
     productName: "AgentUp",
+    locale: "en",
     onOpen,
   });
 
@@ -246,17 +249,26 @@ it("opens the app on click and keeps a quit menu on right-click", () => {
   expect(attached).toBe(tray);
   expect(tray.setToolTip).toHaveBeenCalledWith("AgentUp");
   expect(title).toBe("2");
+
+  handlers["right-click"]?.();
+  expect(popped).toHaveLength(1);
   expect(template.map((item) => item.label ?? item.role ?? item.type)).toEqual([
     "Show AgentUp",
     "separator",
-    "quit",
+    "Quit AgentUp",
   ]);
 
   handlers.click?.();
   template[0]?.click?.();
   expect(onOpen).toHaveBeenCalledTimes(2);
+
+  controller.setLocale("zh");
   handlers["right-click"]?.();
-  expect(popped).toHaveLength(1);
+  expect(template.map((item) => item.label ?? item.role ?? item.type)).toEqual([
+    "显示 AgentUp",
+    "separator",
+    "退出 AgentUp",
+  ]);
 });
 
 it("hides and restores the menu bar status item, keeping unread for reattach", () => {

@@ -27,8 +27,9 @@ registerTrigger({
   id: "cron",
   schedulesNextRun: true,
   probes: false,
+  // 勿给 expr 包展示引号：MCP/SDK 从工具输出回落建卡时会把引号吃进 expr
   summarize: (trigger) =>
-    trigger.kind === "cron" ? `cron "${trigger.expr}" (${trigger.timezone})` : "cron",
+    trigger.kind === "cron" ? `cron ${trigger.expr} (${trigger.timezone})` : "cron",
 });
 
 registerTrigger({
@@ -36,7 +37,7 @@ registerTrigger({
   schedulesNextRun: true,
   probes: false,
   summarize: (trigger) =>
-    trigger.kind === "interval" ? `interval "${trigger.expr}" (${trigger.timezone})` : "interval",
+    trigger.kind === "interval" ? `interval ${trigger.expr} (${trigger.timezone})` : "interval",
 });
 
 registerTrigger({

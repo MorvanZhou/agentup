@@ -2,6 +2,7 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { ref } from "vue";
 
+import { desktopKey } from "../../src/app/desktop.js";
 import AssistAgentsPanel from "../../src/pages/conversation/components/chat-main/chat/thread/assistant-ui/byproducts/AssistAgentsPanel.vue";
 import { resetAssistStartMsCacheForTests } from "../../src/pages/conversation/model/message/assist-elapsed.js";
 import type { AssistAgentRef } from "../../src/pages/conversation/model/message/message-assistants.js";
@@ -16,7 +17,13 @@ import {
 import { agentProfileHostKey } from "../../src/shared/components/agent/agent-profile-host.js";
 import { mountView } from "./mount-view.js";
 
+const platformPrepare = ref({
+  computer: null as "preparing" | "ready" | "failed" | null,
+  browser: null as "preparing" | "ready" | "failed" | null,
+});
+
 afterEach(() => {
+  platformPrepare.value = { computer: null, browser: null };
   resetAssistStartMsCacheForTests();
   vi.useRealTimers();
 });
@@ -51,6 +58,7 @@ function mountPanel(
   resolveReplyModel: ThreadDelegationApi["resolveReplyModel"] = () => undefined,
 ): HTMLElement {
   const provide: Array<[symbol | string, unknown]> = [
+    [desktopKey, { platformPrepare }],
     [threadRosterKey, ref(roster)],
     [
       threadDelegationKey,
@@ -228,4 +236,25 @@ it("无 startedAt 时切走再挂回面板，耗时仍从首次起点累计（�
   const second = mountPanel(emptyRoster, () => undefined, [runningAssist]);
   expect(second.textContent).toMatch(/5\.0s/);
   expect(second.textContent).not.toMatch(/<1s/);
+});
+
+it("电脑助手首装准备态显示白话提示", () => {
+  platformPrepare.value = { computer: "preparing", browser: null };
+  const host = mountPanel(
+    { agents: [], openAgent: () => "opened" },
+    () => undefined,
+    [
+      {
+        agentId: "loc-computerassist",
+        nameHint: "电脑操作助手",
+        brief: "打开计算器",
+        reply: "",
+        status: "running",
+        toolCallId: "tc-cu",
+        taskId: "task-cu",
+      },
+    ],
+  );
+  expect(host.textContent).toContain("准备桌面操控");
+  expect(host.textContent).toContain("正在准备桌面操控");
 });

@@ -2,6 +2,7 @@ import type { Hono } from "hono";
 
 import type { BackgroundJob } from "../../session/background/index.js";
 import type { DelegationTask } from "../../session/delegation/index.js";
+import { platformPrepareSnapshot } from "../../session/mcp/platform-prepare.js";
 import { sessionModelEpoch } from "../../session/model/notify.js";
 import { TRANSCRIPT_PAGE_SIZE } from "../../session/transcript-page.js";
 import {
@@ -95,6 +96,7 @@ export function registerDesktopPulseRoutes(app: Hono<LocalAppEnv>, deps: LocalAp
       ? schedules.consumePulse(userId)
       : { runningIds: [] as string[], recentFinished: [] as unknown[] };
 
+    const prepare = platformPrepareSnapshot();
     return json(c, 200, {
       attention: buildAttentionPayload(deps, userId),
       delegations: {
@@ -110,6 +112,11 @@ export function registerDesktopPulseRoutes(app: Hono<LocalAppEnv>, deps: LocalAp
       groups,
       // 远程 / 本机改会话模型后 bump；Desktop Composer 对照重拉
       session_model_epoch: sessionModelEpoch(),
+      // Computer / Browser 平台首装准备态（协助卡白话提示）
+      platform_prepare: {
+        computer: prepare.computer,
+        browser: prepare.browser,
+      },
     });
   });
 }

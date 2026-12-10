@@ -8,11 +8,12 @@ description: 在本机个人微信桌面端搜通讯录、打开联系人/群、
 ## 读屏（必守，先于一切旁路）
 
 1. **唯一截图来源**：`get_app_state` / `click` / `press_key` 等 toolResult 里的 **inline image**。模型直接看这张图；**不要**在磁盘上找 png、不要假设 Computer Use 会把图写到 `/tmp`。
-2. **看不清时**：再调一次 `mcp__computer__get_app_state`（可 `include_ax:false` 只要图）。禁止为「放大列表 / 高清裁剪」另开通道。
-3. **禁止旁路截图与探窗**（真实踩坑：会抓到前台 Electron/AgentUp 黑窗，或 `could not create image from window` / 区域灰块）：
+2. **勿无目的连刷**：同一界面状态已有清晰图时先读图再动手，不要连续多次 `get_app_state` / `include_ax:false`「再确认一遍」。**搜人 / 发消息剧本里的确认截图仍要做**（搜索框焦点与关键字、标题、底栏输入区）——那是流程必守，不是浪费。
+3. **看不清时**：再调一次 `mcp__computer__get_app_state`（可 `include_ax:false` 只要图）。禁止为「放大列表 / 高清裁剪」另开通道。
+4. **禁止旁路截图与探窗**（真实踩坑：会抓到前台 Electron/AgentUp 黑窗，或 `could not create image from window` / 区域灰块）：
    - macOS：`screencapture`、AppleScript、`CGWindowList*`、ScreenCaptureKit、自写 Swift/ObjC crop
    - Windows：盲目全屏截图、自写探窗几何脚本
-4. 点击 / 滚动坐标**一律**取自最近一次带图的 Computer Use 结果（窗口相对坐标），不要用屏幕绝对坐标。
+5. 点击 / 滚动坐标**一律**取自最近一次带图的 Computer Use 结果（窗口相对坐标），不要用屏幕绝对坐标。
 
 ## 键盘优先（必守，替代坐标点搜索）
 

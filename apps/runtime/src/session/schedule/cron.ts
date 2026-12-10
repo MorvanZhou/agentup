@@ -143,6 +143,21 @@ export function validateConditionTrigger(
   return { kind: "condition", command, interval };
 }
 
+/**
+ * 剥掉模型/摘要常包的一层成对引号。`"0 7 * * *"` → `0 7 * * *`，
+ * 避免第一段变成 `"0` 后 Number 为 NaN 报「数值越界」。
+ */
+export function stripWrappingQuotes(raw: string): string {
+  const trimmed = raw.trim();
+  if (trimmed.length < 2) return trimmed;
+  const start = trimmed[0];
+  const end = trimmed[trimmed.length - 1];
+  if ((start === '"' && end === '"') || (start === "'" && end === "'")) {
+    return trimmed.slice(1, -1).trim();
+  }
+  return trimmed;
+}
+
 export function validateScheduleTrigger(trigger: ScheduleTrigger): ScheduleTrigger {
   if (isManualTrigger(trigger)) {
     return { kind: "manual" };
@@ -154,7 +169,7 @@ export function validateScheduleTrigger(trigger: ScheduleTrigger): ScheduleTrigg
     throw new ScheduleError("未知的触发器类型", 400);
   }
   const timezone = validateTimezone(trigger.timezone || defaultLocalTimezone());
-  const expr = trigger.expr.trim();
+  const expr = stripWrappingQuotes(trigger.expr);
   if (trigger.kind === "interval") {
     parseIntervalMs(expr);
     return { kind: "interval", expr, timezone };

@@ -146,8 +146,11 @@ it("append 含 AgentUp Preview 指引（MCP 全名，无 Pi bg_run）", () => {
   expect(append).toContain("whole suite");
   expect(append).toContain("relaunches");
   expect(append).toContain("Never switch to headless `mcp__playwright__*`");
-  // Computer Use 读屏：inline image，禁 OS 截屏旁路（与 API usage-prompt 对齐）
+  // Browser / Computer：少重复截图 + inline image，禁 OS 截屏旁路（与 API usage-prompt 对齐）
+  expect(append).toContain("browser_snapshot");
+  expect(append).toContain("browser_take_screenshot");
   expect(append).toContain("inline image");
+  expect(append).toContain("get_app_state");
   expect(append).toContain("screencapture");
   // 定时任务：需登录态 Browser Use 时走 agent，禁止 script 抠 Cookie / 自起无头
   expect(append).toContain("mcp__agentup__propose_task");

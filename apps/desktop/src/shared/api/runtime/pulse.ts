@@ -14,6 +14,14 @@ import {
 } from "./schedules";
 import { DesktopApiError } from "./error";
 
+/** Computer / Browser 平台首装准备态（协助卡白话）。 */
+export type PlatformPreparePhaseDto = "preparing" | "ready" | "failed";
+
+export type PlatformPrepareSnapshotDto = {
+  computer: PlatformPreparePhaseDto | null;
+  browser: PlatformPreparePhaseDto | null;
+};
+
 export type DesktopPulseSnapshot = {
   attention: AttentionSnapshot;
   runningDelegations: DelegationTaskDto[];
@@ -25,6 +33,7 @@ export type DesktopPulseSnapshot = {
   groups: GroupRoom[];
   /** 会话 / 群模型变更代数；缺省 0（旧 runtime） */
   sessionModelEpoch: number;
+  platformPrepare: PlatformPrepareSnapshotDto;
 };
 
 function readTaskBucket(value: unknown, key: "running" | "unseen"): unknown[] {
@@ -62,5 +71,22 @@ export async function desktopPulse(
     recentFinishedSchedules: schedulePulse.recentFinished,
     groups: parseGroupsPayload(payload.groups),
     sessionModelEpoch,
+    platformPrepare: parsePlatformPrepare(payload.platform_prepare),
   };
+}
+
+function parsePlatformPrepare(raw: unknown): PlatformPrepareSnapshotDto {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    return { computer: null, browser: null };
+  }
+  const row = raw as Record<string, unknown>;
+  return {
+    computer: asPreparePhase(row.computer),
+    browser: asPreparePhase(row.browser),
+  };
+}
+
+function asPreparePhase(value: unknown): PlatformPreparePhaseDto | null {
+  if (value === "preparing" || value === "ready" || value === "failed") return value;
+  return null;
 }

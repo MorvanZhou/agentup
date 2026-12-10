@@ -34,6 +34,7 @@ import { assistantFailureNotice } from "../model/unavailable.js";
 import { sanitizeToolResultForContext } from "../history/sanitize-tool-result.js";
 import { sanitizeStreamText } from "../stream-guard.js";
 import type { AskUserRequest, AskUserResolved } from "../tools/ask-user.js";
+import { registerTurnIdleBump } from "./turn-idle-activity.js";
 import type { TurnErrorPolicy, TurnHitlLabel } from "./turn-runner.js";
 import type { PromptSession } from "./types.js";
 
@@ -102,6 +103,11 @@ export type ExternalTurnInput = {
   }) => void;
   /** 本轮回复模型；写入流式 start metadata。 */
   replyModel?: AgentUpReplyModel;
+  /**
+   * 父回合 idle 续命键（`turnIdleKey(userId, agentId)`）。
+   * 同步委托 / 平台首装无 SDK 消息时由子活动 bump。
+   */
+  idleActivityKey?: string;
   /** 本轮 driver 的 todo 投影（来自 ExternalAgentQuery）。 */
   todoProjector?: ExternalTodoProjector;
   /**
@@ -241,7 +247,7 @@ export async function runExternalTurn(input: ExternalTurnInput): Promise<Externa
           ? input.firstEventTimeoutMs
           : input.timeoutMs;
       // 与 abort 竞态：OpenCode SSE 挂死时不能干等 next()，否则群聊卡「进行中」
-      const next = await nextExternalMessage(iterator, waitMs, input.signal);
+      const next = await nextExternalMessage(iterator, waitMs, input.signal, input.idleActivityKey);
       if (next === "aborted") {
         aborted = true;
         interruptVendor();
@@ -396,6 +402,8 @@ export async function runExternalSessionTurn(input: {
   model?: ModelConfig;
   /** 解析模型展示名用的本机数据根。 */
   userDataRoot?: string;
+  /** 父回合 idle 续命（同步委托时子活动 bump）。 */
+  idleActivityKey?: string;
 }): Promise<ExternalTurnResult | null> {
   if (!input.session.externalQuery) return null;
   const replyModel = input.model
@@ -478,6 +486,7 @@ export async function runExternalSessionTurn(input: {
           writeBack,
           holdContextOverflow: true,
           ...(replyModel ? { replyModel } : {}),
+          ...(input.idleActivityKey ? { idleActivityKey: input.idleActivityKey } : {}),
         });
       }
       const failed = (async function* () {
@@ -496,6 +505,7 @@ export async function runExternalSessionTurn(input: {
         delegationStarted: input.delegationStarted,
         writeBack,
         ...(replyModel ? { replyModel } : {}),
+        ...(input.idleActivityKey ? { idleActivityKey: input.idleActivityKey } : {}),
       });
     }
     const abortExternal = () => {
@@ -525,6 +535,7 @@ export async function runExternalSessionTurn(input: {
         ...(replyModel ? { replyModel } : {}),
         ...(query.todoProjector ? { todoProjector: query.todoProjector } : {}),
         ...(query.normalizeResult ? { normalizeResult: query.normalizeResult } : {}),
+        ...(input.idleActivityKey ? { idleActivityKey: input.idleActivityKey } : {}),
       });
     } finally {
       input.signal?.removeEventListener("abort", abortExternal);
@@ -547,6 +558,7 @@ async function nextExternalMessage(
   iterator: AsyncIterator<unknown>,
   timeoutMs: number | undefined,
   signal?: AbortSignal,
+  idleActivityKey?: string,
 ): Promise<IteratorResult<unknown> | "timeout" | "aborted"> {
   if (signal?.aborted) return "aborted";
   if (timeoutMs !== undefined && timeoutMs <= 0) return "timeout";
@@ -554,6 +566,7 @@ async function nextExternalMessage(
 
   let timer: ReturnType<typeof setTimeout> | undefined;
   let onAbort: (() => void) | undefined;
+  let unregisterIdle: (() => void) | undefined;
   try {
     return await new Promise<IteratorResult<unknown> | "timeout" | "aborted">((resolve, reject) => {
       let settled = false;
@@ -565,7 +578,15 @@ async function nextExternalMessage(
       onAbort = () => finish("aborted");
       signal?.addEventListener("abort", onAbort, { once: true });
       if (timeoutMs !== undefined) {
-        timer = setTimeout(() => finish("timeout"), timeoutMs);
+        const armIdle = () => {
+          if (timer) clearTimeout(timer);
+          timer = setTimeout(() => finish("timeout"), timeoutMs);
+        };
+        armIdle();
+        // 子委托进度 / 平台首装心跳可续本等待窗
+        if (idleActivityKey) {
+          unregisterIdle = registerTurnIdleBump(idleActivityKey, armIdle);
+        }
       }
       void iterator.next().then(
         (result) => finish(result),
@@ -577,6 +598,7 @@ async function nextExternalMessage(
       );
     });
   } finally {
+    unregisterIdle?.();
     if (timer) clearTimeout(timer);
     if (onAbort) signal?.removeEventListener("abort", onAbort);
   }

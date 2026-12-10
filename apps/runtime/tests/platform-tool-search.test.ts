@@ -6,10 +6,13 @@ import { describe, expect, it, vi } from "vitest";
 import type { AgentSession } from "@earendil-works/pi-coding-agent";
 
 import { setPlatformMcpUserDataRoot } from "../src/session/workspace/mcp.js";
+import { OMITTED_OLDER_SCREENSHOT_NOTE } from "../src/session/history/prune-feed-images.js";
 import {
+  applyFeedImagePruneToContext,
   createPlatformPinState,
   ensurePinnedPlatformSuites,
   expandPlatformMcpSuites,
+  installDeferredPlatformToolRescue,
   mergePinnedIntoLoopContext,
   parsePlatformToolNotFound,
   pinnedPlatformToolsReady,
@@ -790,5 +793,78 @@ describe("resolvePinnedPlatformLoopTools / prepare 盖写", () => {
     expect(recovered.tools.map((t) => t.name)).toEqual(
       expect.arrayContaining(["mcp__browser__browser_navigate", "mcp__browser__browser_tabs"]),
     );
+  });
+});
+
+describe("applyFeedImagePruneToContext / installDeferredPlatformToolRescue", () => {
+  function shotMessages() {
+    return [
+      {
+        role: "toolResult",
+        toolName: "mcp__computer__get_app_state",
+        content: [
+          { type: "text", text: "ax-1" },
+          { type: "image", data: "img-1", mimeType: "image/png" },
+        ],
+      },
+      {
+        role: "toolResult",
+        toolName: "mcp__computer__click",
+        content: [
+          { type: "text", text: "ax-2" },
+          { type: "image", data: "img-2", mimeType: "image/png" },
+        ],
+      },
+      {
+        role: "toolResult",
+        toolName: "mcp__computer__get_app_state",
+        content: [
+          { type: "text", text: "ax-3" },
+          { type: "image", data: "img-3", mimeType: "image/png" },
+        ],
+      },
+    ];
+  }
+
+  it("applyFeedImagePruneToContext 剥旧图、保留最近两张", () => {
+    const messages = shotMessages();
+    const out = applyFeedImagePruneToContext({ messages, tools: [{ name: "bash" }] });
+    expect(JSON.stringify(out.messages?.[0])).toContain(OMITTED_OLDER_SCREENSHOT_NOTE);
+    expect(JSON.stringify(out.messages?.[0])).not.toContain("img-1");
+    expect(JSON.stringify(out.messages?.[1])).toContain("img-2");
+    expect(JSON.stringify(out.messages?.[2])).toContain("img-3");
+    expect(out.tools).toEqual([{ name: "bash" }]);
+  });
+
+  it("createContextSnapshot / prepareRequest 出口剥旧截图且不改账本引用", async () => {
+    const ledger = shotMessages();
+    const agent = {
+      createContextSnapshot: () => ({ messages: ledger, tools: [{ name: "bash" }] }),
+      prepareRequest: async (request: { context?: { messages?: unknown[]; tools?: unknown[] } }) => ({
+        context: request.context,
+      }),
+      state: { tools: [{ name: "bash" }] },
+    };
+    const session = {
+      agent,
+      messages: ledger,
+      getActiveToolNames: () => ["bash"],
+      getAllTools: () => [{ name: "bash" }],
+      getActiveTools: () => ["bash"],
+      setActiveToolsByName: vi.fn(),
+      subscribe: () => () => {},
+    } as unknown as AgentSession;
+
+    installDeferredPlatformToolRescue(session, createPlatformPinState());
+
+    const snap = agent.createContextSnapshot();
+    expect(JSON.stringify(snap.messages[0])).toContain(OMITTED_OLDER_SCREENSHOT_NOTE);
+    expect(JSON.stringify(ledger[0])).toContain("img-1");
+
+    const prepared = await agent.prepareRequest({
+      context: { messages: ledger, tools: [{ name: "bash" }] },
+    });
+    expect(JSON.stringify(prepared?.context?.messages?.[0])).toContain(OMITTED_OLDER_SCREENSHOT_NOTE);
+    expect(JSON.stringify(ledger[0])).toContain("img-1");
   });
 });

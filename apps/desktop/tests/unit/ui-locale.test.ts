@@ -144,3 +144,15 @@ it("loads English messages on demand", async () => {
   expect(t("loginCardTitle")).toBe("Continue");
   await applyUiLocale("zh");
 });
+
+it("applyUiLocale 同步壳层菜单语言", async () => {
+  const setUiLocale = vi.fn(async (locale: "zh" | "en") => locale);
+  Object.defineProperty(globalThis, "window", {
+    value: { agentUp: { setUiLocale } },
+    configurable: true,
+  });
+  await applyUiLocale("en");
+  expect(setUiLocale).toHaveBeenCalledWith("en");
+  await applyUiLocale("zh");
+  expect(setUiLocale).toHaveBeenCalledWith("zh");
+});

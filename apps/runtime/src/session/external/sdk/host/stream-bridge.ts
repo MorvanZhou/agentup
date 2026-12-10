@@ -19,6 +19,10 @@ import { transcriptToPrompt } from "./prompt.js";
 import { resultFromSdkMessage } from "./result.js";
 import { externalContextOf } from "./context-of.js";
 import {
+  registerTurnIdleBump,
+  turnIdleKey,
+} from "../../../turn/turn-idle-activity.js";
+import {
   AGENT_SDK_FIRST_EVENT_TIMEOUT_MS,
   AGENT_SDK_TURN_TIMEOUT_MS,
   type AgentSdkStreamContext,
@@ -78,6 +82,12 @@ export function createAgentSdkStreamSimple(ctx: AgentSdkStreamContext): AgentSdk
       timer = setTimeout(() => settleIdle?.("timeout"), timeoutMs);
     };
     bumpIdle();
+    // 同步委托 / 平台首装无 SDK 消息时，由子活动续命
+    const idleKey =
+      ctx.userId && ctx.agentId ? turnIdleKey(ctx.userId, ctx.agentId) : null;
+    const unregisterIdle = idleKey
+      ? registerTurnIdleBump(idleKey, bumpIdle)
+      : undefined;
     // 首包更短：无事件时走 network，避免干等 10 分钟
     firstTimer = setTimeout(() => {
       if (!sawMessage) settleIdle?.("first_timeout");
@@ -200,6 +210,7 @@ export function createAgentSdkStreamSimple(ctx: AgentSdkStreamContext): AgentSdk
         ctx,
       );
     } finally {
+      unregisterIdle?.();
       if (timer) clearTimeout(timer);
       if (firstTimer) clearTimeout(firstTimer);
       signal?.removeEventListener("abort", onAbort);

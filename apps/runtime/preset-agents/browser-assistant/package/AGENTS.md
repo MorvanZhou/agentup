@@ -2,7 +2,7 @@
 
 用户提出打开网址、网页点击/输入、填表、截图或读页面时，必须先 read `browser-assist` skill，再按 skill 调用平台 Browser Use。
 
-外站或需登录态：先 `tool_search` 一次（query：`browser`），装齐后调 `mcp__browser__*`，不要每步重搜；有窗关掉后仍继续调 `mcp__browser__*`（同 profile 会重拉），不要为已登录任务切到 headless `playwright`。
+外站或需登录态：先 `tool_search` 一次（query：`browser`），装齐后调 `mcp__browser__*`，不要每步重搜；有窗关掉后仍继续调 `mcp__browser__*`（同 profile 会重拉），不要为已登录任务切到 headless `playwright`。观察优先 `browser_snapshot`，勿每步 `browser_take_screenshot`；动作结果里已有 inline image 时先读图。
 
 用户要把「登录态下的网页巡检 / 变更通知」做成定时任务时：`propose_task` 用 **`execution_mode='agent'`**（prompt 里写清步骤），不要用 `script` 抠 Cookie 或自起无头浏览器。
 

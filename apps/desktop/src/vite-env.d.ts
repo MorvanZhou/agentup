@@ -128,6 +128,8 @@ interface Window {
     setMenuBarUnread?(count: number): Promise<void>;
     /** 显示或隐藏 macOS 菜单栏图标（含未读提示）。非 darwin 主进程忽略。 */
     setMenuBarVisible?(visible: boolean): Promise<void>;
+    /** 同步壳层应用菜单 / 状态栏右键语言。 */
+    setUiLocale?(locale: "zh" | "en"): Promise<"zh" | "en">;
     /** 触发一次应用更新检查（与系统菜单同一路径）。 */
     checkForUpdates?(): Promise<void>;
     /** 打开已校验域名的安装包下载链接。 */

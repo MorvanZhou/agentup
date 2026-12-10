@@ -595,3 +595,88 @@ it("propose_task supports cron / condition / weekdays / OR triggers matching cur
     });
   }
 });
+
+it("keeps propose_task validation errors for the model and normalizes quoted cron_expr", async () => {
+  // 模型常把展示引号写进 cron_expr；应收成裸 5 段，勿让确认卡带着 "0
+  const quoted = buildProposedSchedule(
+    { workspaceRoot: os.tmpdir() },
+    {
+      title: "带引号的 cron",
+      execution_mode: "script",
+      command: "python job.py",
+      preset: "cron",
+      cron_expr: '"0 7 * * *"',
+      timezone: "Asia/Shanghai",
+    },
+  );
+  expect(quoted.ok).toBe(true);
+  if (quoted.ok) {
+    expect(quoted.proposal.trigger).toEqual({
+      kind: "cron",
+      expr: "0 7 * * *",
+      timezone: "Asia/Shanghai",
+    });
+    // 成功摘要勿再包一层引号，否则 MCP/SDK 回落建卡会把引号吃进 expr
+    expect(quoted.text).toContain("trigger: cron 0 7 * * * (Asia/Shanghai)");
+    expect(quoted.text).not.toContain('cron "0 7 * * *"');
+  }
+
+  const bad = buildProposedSchedule(
+    { workspaceRoot: os.tmpdir() },
+    {
+      title: "非法 cron",
+      prompt: "run",
+      preset: "cron",
+      cron_expr: "99 9 * * *",
+      timezone: "UTC",
+    },
+  );
+  expect(bad.ok).toBe(false);
+  if (!bad.ok) {
+    expect(bad.text.startsWith("Error:")).toBe(true);
+    expect(bad.error.length).toBeGreaterThan(0);
+    // 失败文案须提示模型改参重调，而不是静默成功
+    expect(bad.text).toMatch(/propose_task|call again|再次调用/i);
+  }
+
+  const tools = proposeScheduleTools({ workspaceRoot: os.tmpdir() });
+  const proposeTool = tools.find((t) => t.name === "propose_task")!;
+  const mcpBad = await proposeTool.handler({
+    title: "MCP 非法 cron",
+    prompt: "run",
+    preset: "cron",
+    cron_expr: "abc",
+    timezone: "UTC",
+  });
+  expect(mcpBad.isError).toBe(true);
+  expect(mcpBad.text.startsWith("Error:")).toBe(true);
+
+  // 旧摘要若仍带展示引号，parts 回落须剥掉，确认时不再炸给用户
+  const fromQuotedBrief = scheduleProposalsFromParts([
+    {
+      type: "dynamic-tool",
+      toolName: "mcp__agentup__propose_task",
+      state: "output-available",
+      input: {
+        title: "回落剥引号",
+        execution_mode: "script",
+        command: "node job.mjs",
+        preset: "cron",
+        cron_expr: "0 7 * * *",
+        timezone: "Asia/Shanghai",
+      },
+      output: [
+        "Task proposal prepared (strip-quotes): 回落剥引号",
+        "mode: script",
+        'trigger: cron "0 7 * * *" (Asia/Shanghai)',
+        "command: node job.mjs",
+      ].join("\n"),
+    },
+  ]);
+  expect(fromQuotedBrief?.proposals).toHaveLength(1);
+  expect(fromQuotedBrief?.proposals[0]?.trigger).toEqual({
+    kind: "cron",
+    expr: "0 7 * * *",
+    timezone: "Asia/Shanghai",
+  });
+});
