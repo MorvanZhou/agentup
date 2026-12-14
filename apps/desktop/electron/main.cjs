@@ -22,6 +22,10 @@ const {
   resolveAgentDataRoot,
   writeDataRootMarker,
 } = require("./runtime/erase-local-data.cjs");
+const {
+  defaultExportZipName,
+  exportDiagnosticsBundle,
+} = require("./runtime/export-diagnostics.cjs");
 const { resolveHostOpenPath, resolveUserWorkspacePath } = require("./runtime/user-workspace-path.cjs");
 const { applicationMenuTemplate } = require("./ui/menu.cjs");
 const {
@@ -29,6 +33,10 @@ const {
   menuCopy,
   normalizeUiLocale,
 } = require("./ui/menu-i18n.cjs");
+const {
+  shouldHideInsteadOfClose,
+  shouldQuitWhenAllWindowsClosed,
+} = require("./ui/window-lifecycle.cjs");
 const {
   CHECK_INTERVAL_MS,
   checkForAppUpdate,
@@ -209,6 +217,9 @@ function applyApplicationMenu() {
         onEraseLocalData: () => {
           void confirmAndEraseLocalData();
         },
+        onExportLogs: () => {
+          void confirmAndExportLogs();
+        },
         onCheckForUpdates: () => {
           void runAppUpdateCheck({ interactive: true });
         },
@@ -298,6 +309,9 @@ function focusAppWindows() {
 /** 互动列 WebContentsView 宿主；createWindow 后挂上。 */
 let guestBrowserHost = null;
 
+/** macOS ⌘Q / 全清退出时为 true，关窗不再 hide。 */
+let isQuitting = false;
+
 function createWindow() {
   const darwin = process.platform === "darwin";
   const window = new BrowserWindow({
@@ -319,6 +333,12 @@ function createWindow() {
       contextIsolation: true,
       preload: path.join(__dirname, "preload.cjs"),
     },
+  });
+  // macOS：⌘W / 红灯 → hide，保留 Vue 与会话内存；⌘Q 才销毁。
+  window.on("close", (event) => {
+    if (!shouldHideInsteadOfClose(process.platform, isQuitting)) return;
+    event.preventDefault();
+    window.hide();
   });
   window.webContents.on("did-fail-load", (_event, code, description, url) => {
     logError(`did-fail-load code=${code} desc=${description} url=${url}`);
@@ -750,6 +770,77 @@ async function stopRuntime() {
   }
 }
 
+let exportingLogs = false;
+
+async function confirmAndExportLogs() {
+  if (exportingLogs) return;
+  const copy = menuCopy(uiLocale);
+  const parent = BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows()[0] ?? undefined;
+  const confirm = await dialog.showMessageBox(parent, {
+    type: "info",
+    buttons: [copy.exportLogsConfirmCancel, copy.exportLogsConfirmOk],
+    defaultId: 1,
+    cancelId: 0,
+    title: copy.exportLogsConfirmTitle,
+    message: copy.exportLogsConfirmMessage,
+    detail: copy.exportLogsConfirmDetail,
+  });
+  if (confirm.response !== 1) return;
+
+  const save = await dialog.showSaveDialog(parent, {
+    title: copy.exportLogs,
+    defaultPath: defaultExportZipName(),
+    filters: [{ name: "ZIP", extensions: ["zip"] }],
+  });
+  if (save.canceled || !save.filePath) return;
+
+  const zipPath = save.filePath.toLowerCase().endsWith(".zip")
+    ? save.filePath
+    : `${save.filePath}.zip`;
+
+  exportingLogs = true;
+  try {
+    await exportDiagnosticsBundle({
+      agentDataRoot: dataRoot(),
+      logsPath: path.dirname(logPath()),
+      zipPath,
+      meta: {
+        appVersion: app.getVersion(),
+        electronVersion: process.versions.electron,
+        locale: uiLocale,
+        packaged: app.isPackaged,
+        platform: process.platform,
+        arch: process.arch,
+      },
+    });
+    logInfo(`exported diagnostics ${zipPath}`);
+    const done = await dialog.showMessageBox(parent, {
+      type: "info",
+      buttons: [copy.exportLogsDoneOk, copy.exportLogsDoneReveal],
+      defaultId: 0,
+      cancelId: 0,
+      title: copy.exportLogsDoneTitle,
+      message: copy.exportLogsDoneMessage,
+      detail: zipPath,
+    });
+    if (done.response === 1) {
+      shell.showItemInFolder(zipPath);
+    }
+  } catch (error) {
+    logError(`导出日志失败：${error instanceof Error ? error.message : String(error)}`);
+    await dialog.showMessageBox(parent, {
+      type: "error",
+      buttons: [copy.exportLogsFailedOk],
+      defaultId: 0,
+      title: copy.exportLogsFailedTitle,
+      message: copy.exportLogsFailedMessage,
+      detail: error instanceof Error ? error.message : String(error),
+    });
+  } finally {
+    exportingLogs = false;
+  }
+}
+
 async function confirmAndEraseLocalData() {
   if (erasingLocalData) return;
   const copy = menuCopy(uiLocale);
@@ -793,6 +884,8 @@ async function confirmAndEraseLocalData() {
 }
 
 app.on("before-quit", (event) => {
+  // 先打退出标，后续 close 不再 hide，否则 ⌘Q 会被 hide 挡住。
+  isQuitting = true;
   if (erasingLocalData) return;
   if (!runtime || !childAlive(runtime) || stoppingRuntime) return;
   event.preventDefault();
@@ -803,7 +896,13 @@ app.on("before-quit", (event) => {
 });
 
 app.on("window-all-closed", () => {
-  app.quit();
+  // macOS 关窗多为 hide，此回调少见；Windows/Linux 关光即退。
+  if (shouldQuitWhenAllWindowsClosed()) app.quit();
+});
+
+// 点 Dock 图标：已 hide 的窗 show；若无窗则新建（focusAppWindows）
+app.on("activate", () => {
+  focusAppWindows();
 });
 
 app.on("will-quit", () => {

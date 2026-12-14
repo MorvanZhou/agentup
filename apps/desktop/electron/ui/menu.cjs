@@ -5,6 +5,7 @@ const { menuCopy, normalizeUiLocale } = require("./menu-i18n.cjs");
  *   platform?: string,
  *   locale?: "zh" | "en",
  *   onEraseLocalData?: () => void | Promise<void>,
+ *   onExportLogs?: () => void | Promise<void>,
  *   onCheckForUpdates?: () => void | Promise<void>,
  * }} [options]
  */
@@ -27,6 +28,14 @@ function applicationMenuTemplate(options = {}) {
       { label: copy.forceReload, role: "forceReload" },
       { type: "separator" },
       { label: copy.developerTools, role: "toggleDevTools" },
+      {
+        label: copy.exportLogs,
+        click: () => {
+          if (typeof options.onExportLogs === "function") {
+            void options.onExportLogs();
+          }
+        },
+      },
       { type: "separator" },
       {
         label: copy.eraseLocalData,
@@ -37,6 +46,11 @@ function applicationMenuTemplate(options = {}) {
         },
       },
     ],
+  };
+  // role:close 注册系统 Cmd/Ctrl+W；仅靠 windowMenu 时 macOS 默认不含关闭项。
+  const fileMenu = {
+    label: copy.file,
+    submenu: [{ label: copy.close, role: "close" }],
   };
   if (platform === "darwin") {
     return [
@@ -50,6 +64,7 @@ function applicationMenuTemplate(options = {}) {
           { label: copy.quit, role: "quit" },
         ],
       },
+      fileMenu,
       { label: copy.edit, role: "editMenu" },
       viewMenu,
       { label: copy.window, role: "windowMenu" },
@@ -57,7 +72,14 @@ function applicationMenuTemplate(options = {}) {
   }
   // Windows / Linux：About 与检查更新放在窗口 Help 菜单（左上角菜单栏）
   return [
-    { label: copy.file, role: "fileMenu" },
+    {
+      label: copy.file,
+      submenu: [
+        { label: copy.close, role: "close" },
+        { type: "separator" },
+        { label: copy.quit, role: "quit" },
+      ],
+    },
     { label: copy.edit, role: "editMenu" },
     viewMenu,
     { label: copy.window, role: "windowMenu" },
